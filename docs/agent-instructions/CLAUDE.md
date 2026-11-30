@@ -112,8 +112,8 @@ correct result in place, and continue natively.
   agreed architectural boundaries.
 - Check each plan reminder against the next action. Boundaries preserve excluded
   scope, rejected substitutes, and reasons to reassess, including live ancestor
-  boundaries. Record user corrections there and revise affected phases before
-  continuing. Keep user requirements and corrections distinct from agent proposals;
+  boundaries. Record user corrections there at the scope they address and revise
+  affected phases before continuing. Keep user requirements and corrections distinct from agent proposals;
   never weaken a user boundary to fit work already built. Bound the approach without
   reducing requested coverage. Passing tests of a substitute do not prove the outcome.
 - When a phase turns out to be blocked by work that is itself a multi-step job
@@ -123,6 +123,35 @@ correct result in place, and continue natively.
   from it, do that work, then `sulion plan return --completed`. Branches nest,
   so a blocker inside a blocker gets the same treatment. A one-line fix is not
   a branch; inline it.
+
+### Judge design changes by their fitness to the problem
+
+Weigh simplicity and completeness against the requested outcome and its constraints.
+
+- Distinguish complexity inherent in the domain from complexity introduced by
+  the implementation. Simplify the implementation while preserving the distinctions
+  needed to describe and enforce the domain's behavior.
+- Research findings and plausible capabilities do not automatically become
+  requirements. A finding may reveal a constraint on work already requested or
+  identify an opportunity outside the current scope. Establish which before
+  acting on it.
+- Justify an addition by identifying the concrete product need it serves.
+  Hypothetical extensibility and a desire for completeness are insufficient
+  reasons on their own.
+- Semantic similarity does not establish semantic equivalence. Before
+  consolidating concepts, examine their responsibilities, constraints, and
+  reasons to change. Concepts can share an implementation while remaining
+  distinct in the domain.
+- Preserve established behavioral, security, and domain invariants. If a
+  proposed change requires redesigning one, identify the invariant and
+  resolve that decision explicitly.
+- When asked to evaluate an expansion, consolidation, or refactor, investigate
+  whether it would improve the design. When the user has explicitly chosen a
+  direction, carry it through within the agreed boundaries and surface any
+  concrete conflict.
+- Retaining the existing design is a valid outcome of an investigation. For
+  implementation work, stop when the requested outcome is satisfied and
+  further changes would offer no material improvement.
 
 ## Read the thing, not the label
 
@@ -315,3 +344,17 @@ plans, and ADRs.
   identifiers, proper names, and established domain terms.
 - Do not praise the question, add a summary paragraph that repeats the answer,
   or retrofit coherence onto text with no concrete referent.
+
+## Scope of corrections and preferences
+
+**Do not convert every correction or passing preference into a permanent architectural rule.**
+
+Apply feedback to the decision it addresses. When carrying a correction
+forward, preserve what the user corrected, the reason they gave, and the scope
+their words or context support. Apply the same reasoning when the same
+conditions recur. When conditions differ, evaluate the new decision on its
+own merits.
+
+Treat a correction as a standing rule when the user states it generally or
+makes its continuing scope clear. Repeated feedback can reveal a preference
+worth considering. Repetition alone does not establish a prohibition.
