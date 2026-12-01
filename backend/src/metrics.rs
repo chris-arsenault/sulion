@@ -274,18 +274,34 @@ fn catalog_price(model: &str) -> Option<CatalogPrice> {
             };
             Some(estimate)
         }
-        // https://developers.openai.com/api/docs/models/gpt-6.1-sol, checked 2026-10-09.
-        "gpt-6.1-sol" => Some(price(2.0, 0.1, 2.5, 2.5, 10.0)),
+        // Sakana priced v1.1 the same as v1.0 (fugu-ultra-20260615).
+        // https://sakana.ai/fugu-1-1-claude-code-interface/
+        // https://openrouter.ai/api/v1/models/sakana/fugu-ultra/endpoints
+        "fugu-ultra-v1.1" => Some(price(5.0, 0.5, 5.0, 5.0, 30.0)),
+        // https://developers.openai.com/api/docs/pricing, checked 2026-12-01.
+        // Codex reports one cache-write count. Use the default 30-minute rate.
+        "gpt-6.2-astra" => Some(price(8.0, 0.4, 10.0, 10.0, 40.0)),
+        "gpt-6.2-sol" | "gpt-6.1-sol" => Some(price(2.0, 0.1, 2.5, 2.5, 10.0)),
         // https://developers.openai.com/api/docs/models/<model>, checked 2026-09-11.
-        // OpenAI cache writes cost 1.25 times standard input.
         "gpt-6-astra" => Some(price(10.0, 1.0, 12.5, 12.5, 50.0)),
         "gpt-5.6-sol" | "gpt-5.6" => Some(price(4.0, 0.4, 5.0, 5.0, 20.0)),
         "gpt-5.6-terra" => Some(price(2.0, 0.2, 2.5, 2.5, 12.0)),
         "gpt-5.6-luna" => Some(price(0.2, 0.02, 0.25, 0.25, 1.2)),
-        // https://platform.claude.com/docs/en/about-claude/pricing, checked 2026-10-09.
+        // https://developers.openai.com/api/docs/models/<model>, checked 2026-12-01.
+        // Before GPT-5.6, writing to the cache carries no surcharge over input.
+        "gpt-5.5" => Some(price(5.0, 0.5, 5.0, 5.0, 30.0)),
+        "gpt-5.4" => Some(price(2.5, 0.25, 2.5, 2.5, 15.0)),
+        "gpt-5.4-mini" => Some(price(0.75, 0.075, 0.75, 0.75, 4.5)),
+        // https://platform.claude.com/docs/en/about-claude/pricing, checked 2026-12-01.
+        "claude-fable-5-2" => Some(price(8.0, 0.2, 10.0, 16.0, 40.0)),
         "claude-opus-5-5" => Some(price(4.0, 0.2, 5.0, 8.0, 20.0)),
-        // https://platform.claude.com/docs/en/about-claude/pricing, checked 2026-09-11.
-        "claude-opus-5" | "claude-opus-4-8" => Some(price(5.0, 0.5, 6.25, 10.0, 25.0)),
+        "claude-sonnet-5-5" => Some(price(2.0, 0.1, 2.5, 4.0, 10.0)),
+        "claude-haiku-5-5" => Some(price(0.1, 0.01, 0.125, 0.2, 0.5)),
+        "claude-opus-5" | "claude-opus-4-8" | "claude-opus-4-7" => {
+            Some(price(5.0, 0.5, 6.25, 10.0, 25.0))
+        }
+        "claude-sonnet-5" => Some(price(2.0, 0.2, 2.5, 4.0, 10.0)),
+        "claude-sonnet-4-6" => Some(price(3.0, 0.3, 3.75, 6.0, 15.0)),
         "claude-fable-5" => Some(price(10.0, 1.0, 12.5, 20.0, 50.0)),
         // Fable 5.1 cache reads are 0.025x base input, not the usual 0.1x.
         "claude-fable-5-1" => Some(price(10.0, 0.25, 12.5, 20.0, 50.0)),
@@ -459,7 +475,7 @@ async fn usage_metrics(pool: &Pool) -> anyhow::Result<UsageMetrics> {
         daily,
         pricing: UsagePricingMetadata {
             basis: "API list price (standard tier), with marked approximate rates",
-            as_of: NaiveDate::from_ymd_opt(2026, 10, 9).unwrap_or(now),
+            as_of: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap_or(now),
             openai_source_url: "https://developers.openai.com/api/docs/pricing",
             anthropic_source_url: "https://platform.claude.com/docs/en/about-claude/pricing",
             note: "Current catalog rates apply to all dates, not historical invoices. Approximate model rates are marked and included in totals. Subscription fees, service-tier and long-context multipliers are excluded. Unknown models make estimates incomplete.",
@@ -572,14 +588,26 @@ mod tests {
         };
         for (model, expected) in [
             ("fugu", 46.0),
+            ("fugu-ultra-v1.1", 46.0),
+            ("gpt-6.2-astra", 68.8),
+            ("gpt-6.2-sol", 17.2),
             ("gpt-6.1-sol", 17.2),
             ("gpt-6-astra", 87.0),
             ("gpt-5.6-sol", 34.8),
             ("gpt-5.6", 34.8),
             ("gpt-5.6-terra", 19.4),
             ("gpt-5.6-luna", 1.94),
+            ("gpt-5.5", 46.0),
+            ("gpt-5.4", 23.0),
+            ("gpt-5.4-mini", 6.9),
+            ("claude-fable-5-2", 74.4),
             ("claude-opus-5-5", 37.4),
+            ("claude-sonnet-5-5", 18.7),
+            ("claude-haiku-5-5", 0.945),
             ("claude-opus-4-8", 47.25),
+            ("claude-opus-4-7", 47.25),
+            ("claude-sonnet-5", 18.9),
+            ("claude-sonnet-4-6", 28.35),
             ("claude-fable-5-1", 93.0),
             ("claude-haiku-4-5-20251001", 9.45),
         ] {

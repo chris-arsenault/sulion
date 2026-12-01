@@ -351,6 +351,10 @@ All notable user-visible changes to Sulion are recorded here.
 
 ### Metrics and background work
 
+- Usage estimates now include GPT-6.2 Astra and Sol, Claude Fable 5.2,
+  Sonnet 5.5, and Haiku 5.5. All-time estimates also include archived usage
+  for GPT-5.5, GPT-5.4, GPT-5.4 mini, Claude Opus 4.7, Sonnet 5, Sonnet 4.6,
+  and Fugu Ultra v1.1.
 - Replaced ambiguous token totals with separate input, cached-input, and
   output categories, daily usage, and per-model API cost estimates. Cache
   writes retain their provider-specific rates; unknown prices leave totals
