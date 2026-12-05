@@ -352,6 +352,14 @@ durable architecture, usage documentation, ADRs and changelogs when needed;
 these are not a reason to create a report. A request to finish, test, deploy or
 document a feature does not authorize a separate verification report.
 
+When an ADR is superseded, overtaken by events or replaced, tombstone it. Reduce
+the file to its title and one line that says which of those happened, what
+replaced it and the commit to read the full text at: the commit that superseded
+it, or the last one before the tombstone. For example,
+`Superseded by ADR 0015. Full text: commit 1a2b3c4.` Keep the file and its index
+row so numbering and links hold. A superseded decision left in place under a
+banner still loads into context and reads as current.
+
 These rules apply to chat, documentation, commit messages, code comments,
 plans, and ADRs.
 
