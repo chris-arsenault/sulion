@@ -2,7 +2,7 @@
 // manually — a small enough surface that codegen would be overkill.
 
 export type SessionState = "live" | "dead" | "deleted" | "orphaned";
-export type AgentLaunchType = "claude" | "codex" | "fugu";
+export type AgentLaunchType = "claude" | "codex" | "fugu" | "antigravity";
 export type AgentRuntimeState = "none" | "starting" | "running" | "exited";
 export type SessionActivityState =
   | "shell"
@@ -1157,6 +1157,7 @@ export interface MetricsUsagePricing {
   as_of: string;
   openai_source_url: string;
   anthropic_source_url: string;
+  google_source_url?: string;
   note: string;
 }
 

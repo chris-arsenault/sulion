@@ -72,6 +72,19 @@ if [[ -d "${CLAUDE_SEED_DIR}" && ! -x "${CLAUDE_LAUNCHER}" ]]; then
   fi
 fi
 
+# The native updater owns the executable in the persistent home.
+AGY_SEED="/opt/sulion/seed/agy"
+AGY_LAUNCHER="${HOME_DIR}/.local/bin/agy"
+if [[ -x "${AGY_SEED}" && ! -x "${AGY_LAUNCHER}" ]]; then
+  AGY_STAGED="$(mktemp "${AGY_LAUNCHER}.XXXXXX")"
+  install -m 0755 "${AGY_SEED}" "${AGY_STAGED}"
+  if [[ -x "${AGY_LAUNCHER}" ]]; then
+    rm -- "${AGY_STAGED}"
+  else
+    mv -T -- "${AGY_STAGED}" "${AGY_LAUNCHER}"
+  fi
+fi
+
 # Minimal bashrc seed: PATH for user-local installs, enough aliases
 # to stop a new PTY feeling bare. Never overwrites an existing file
 # (the user may have customised theirs). Only shell CONFIG — no

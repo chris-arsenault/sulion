@@ -32,6 +32,9 @@ All notable user-visible changes to Sulion are recorded here.
 
 ### Sessions and navigation
 
+- Launch and resume Google Antigravity from Sulion. The timeline shows its
+  prompts, tool calls, and replies. Metrics use the model and token counts
+  reported by the CLI.
 - Added **Open**, **Sessions**, and **Full** sidebar views. Open lists live
   sessions with repo context, Sessions groups every session by repo and
   meta-repo, and Full keeps the complete repository tools. Mobile defaults to

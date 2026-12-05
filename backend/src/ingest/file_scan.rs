@@ -68,9 +68,24 @@ pub(super) async fn dirty_transcript_files(
 }
 
 fn discover_transcript_files(root: &Path, source: TranscriptSource) -> Vec<TranscriptFile> {
-    WalkDir::new(root)
-        .follow_links(false)
+    let mut walker = WalkDir::new(root).follow_links(false);
+    if source == TranscriptSource::Antigravity {
+        walker = walker.max_depth(4);
+    }
+    walker
         .into_iter()
+        .filter_entry(|entry| {
+            source != TranscriptSource::Antigravity
+                || match entry.depth() {
+                    1 => entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| Uuid::parse_str(name).is_ok()),
+                    2 => entry.file_name() == ".system_generated",
+                    3 => entry.file_name() == "logs",
+                    _ => true,
+                }
+        })
         .filter_map(Result::ok)
         .filter(|entry| entry.file_type().is_file())
         .filter(|entry| entry.path().extension().and_then(|e| e.to_str()) == Some("jsonl"))

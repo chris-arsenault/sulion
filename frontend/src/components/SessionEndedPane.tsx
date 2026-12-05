@@ -69,6 +69,9 @@ export function SessionEndedPane({ session }: Props) {
   })();
 
   const resumeTitle = (() => {
+    if (resumeAgent === "antigravity") {
+      return "Open a new PTY and resume this Antigravity conversation";
+    }
     if (resumeAgent === "fugu") {
       return "Spawn a new PTY and run `sulion-agent --type fugu --mode real -- resume` against this Fugu session";
     }

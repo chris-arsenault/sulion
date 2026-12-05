@@ -326,6 +326,24 @@ RUN cd /tmp \
   && test -n "${seed}" \
   && "${seed}" --version
 
+# Seed the native Antigravity CLI so it can update in the persistent home.
+RUN agy_release=1.5.25-4542227695927296 \
+  && case "$(uname -m)" in \
+       x86_64) \
+         agy_archive=linux-x64/cli_linux_x64.tar.gz \
+         agy_sha=b14aeb6be86ba4111ed327e18c6b7b624bb17d34dbf9d72b9e3abb77af7caf1108a45fe6f480764f1e95adeb684bc4112642bc0ce4d5a7637a6eef74edf85e0a ;; \
+       aarch64) \
+         agy_archive=linux-arm/cli_linux_arm64.tar.gz \
+         agy_sha=dc0b974affde9623b159eec34d72fd48f0d220538a7fa60c68ff78615e65b732a3e02069f0c46c3c7d25493a19f9a6da6fe60dd71d35dc3eb1dc5718b747d446 ;; \
+       *) exit 1 ;; \
+     esac \
+  && curl -fsSL "https://storage.googleapis.com/antigravity-public/antigravity-cli/${agy_release}/${agy_archive}" -o /tmp/agy.tar.gz \
+  && printf '%s  %s\n' "${agy_sha}" /tmp/agy.tar.gz | sha512sum --check \
+  && tar -xzf /tmp/agy.tar.gz -C /tmp antigravity \
+  && install -D -m 0755 /tmp/antigravity /opt/sulion/seed/agy \
+  && rm /tmp/antigravity /tmp/agy.tar.gz \
+  && /opt/sulion/seed/agy --version
+
 # 7321 is a deliberately unusual UID/GID to avoid colliding with the
 # ~1000 range that most consumer apps claim. Must match the ownership of the
 # bind-mounted home dataset. One identity everywhere: the account is named
@@ -383,6 +401,7 @@ RUN ln -s /run/sulion/bin/sulion /usr/local/bin/sulion
 COPY bin/sulion-agent /opt/sulion/bin/sulion-agent
 COPY bin/cl /opt/sulion/bin/cl
 COPY bin/co /opt/sulion/bin/co
+COPY --chmod=0755 bin/sulion-agy /opt/sulion/bin/sulion-agy
 COPY bin/fugu /opt/sulion/bin/fugu
 COPY bin/docker /opt/sulion/bin/docker
 COPY bin/docker-compose /opt/sulion/bin/docker-compose

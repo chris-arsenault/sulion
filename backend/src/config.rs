@@ -23,6 +23,7 @@ pub struct Config {
     pub library_root: PathBuf,
     pub claude_projects_dir: PathBuf,
     pub codex_sessions_dir: PathBuf,
+    pub antigravity_brain_dir: PathBuf,
     pub correlate_sock_path: PathBuf,
     pub standalone_node: Option<StandaloneNodeConfig>,
     pub auth: Option<AuthConfig>,
@@ -76,6 +77,9 @@ impl Config {
                     .to_string_lossy()
                     .into_owned()
             }));
+        let antigravity_brain_dir = std::env::var_os("SULION_ANTIGRAVITY_BRAIN")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dirs_home().join(".gemini/antigravity-cli/brain"));
         // Persist resolved paths back to the process env so pty.rs
         // forwards them into spawned shells even when the operator
         // didn't set them explicitly.
@@ -96,6 +100,7 @@ impl Config {
             library_root,
             claude_projects_dir,
             codex_sessions_dir,
+            antigravity_brain_dir,
             correlate_sock_path,
             standalone_node,
             auth,

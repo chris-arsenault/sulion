@@ -97,7 +97,7 @@ for rename / pin / colour / open-timeline /
 delete actions, including the shortcut to manage secrets for that PTY.
 New agent sessions can target one repo or every member of a meta-repository.
 Collection sessions use canonical checkouts only. The primary repo supplies the
-cwd; Claude and Codex receive the other current member roots as additional
+cwd. Claude, Codex, and Antigravity receive the other current member roots as additional
 directories. No member worktrees are created.
 Right-click a repo for repo-level actions (open plans, open
 repo timeline, repo diff, go to the GitHub repo, open the latest CI run).
@@ -129,9 +129,15 @@ when the tree is tall.
 
 ## Create and resume sessions
 
-Use a repo's new-session action to launch Claude Code, Codex, Fugu, or a shell.
+Use a repo's new-session action to launch Claude Code, Codex, Antigravity,
+Fugu, or a shell.
 Fugu is a Codex profile launched through `codex-fugu`; it uses the same
 transcript format and timeline support as Codex.
+
+Choose **Launch Antigravity** and complete Google's sign-in in the terminal
+the first time. Use `/model` in the Antigravity terminal to choose a model.
+The timeline shows the model reported by Antigravity alongside the conversation.
+From a shell, `sulion-agy --model <name>` starts with a selected model.
 
 For a single repo, choose the canonical checkout (`main`) or an isolated Git
 worktree. File and diff tabs opened for that session follow its workspace.

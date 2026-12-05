@@ -525,8 +525,9 @@ fn validate_repo_name(name: &str) -> Result<(), RuntimeError> {
 }
 
 fn parse_agent(value: &str) -> Result<AgentType, RuntimeError> {
-    AgentType::parse(value)
-        .map_err(|_| RuntimeError::BadRequest("agent must be claude, codex, or fugu".into()))
+    AgentType::parse(value).map_err(|_| {
+        RuntimeError::BadRequest("agent must be claude, codex, fugu, or antigravity".into())
+    })
 }
 
 /// What a toolset upgrade restarts: an agent that was starting or running
@@ -569,18 +570,15 @@ fn agent_launch_command(
     let mut agent_args = match agent {
         AgentType::Claude => vec!["--dangerously-skip-permissions".to_string()],
         AgentType::Codex | AgentType::Fugu => vec!["--yolo".to_string()],
+        AgentType::Antigravity => vec![],
     };
     if let Some(session_id) = resume_session_uuid {
-        match agent {
-            AgentType::Claude => {
-                agent_args.push("--resume".into());
-                agent_args.push(session_id.to_string());
-            }
-            AgentType::Codex | AgentType::Fugu => {
-                agent_args.push("resume".into());
-                agent_args.push(session_id.to_string());
-            }
-        }
+        let resume_arg = match agent {
+            AgentType::Claude => "--resume",
+            AgentType::Codex | AgentType::Fugu => "resume",
+            AgentType::Antigravity => "--conversation",
+        };
+        agent_args.extend([resume_arg.to_string(), session_id.to_string()]);
     }
     let mut parts = vec![
         shell_quote(&crate::agent::binary_path()),
@@ -719,6 +717,19 @@ mod tests {
             Some((conversation, "codex")),
         )));
         assert_eq!(resumed(launch), Some(("codex".into(), Some(conversation))));
+
+        let launch = upgrade_launch(Some(&session(
+            "running",
+            Some("antigravity"),
+            Some((conversation, "antigravity")),
+        )));
+        assert_eq!(
+            resumed(launch),
+            Some(("antigravity".into(), Some(conversation)))
+        );
+        let command = agent_launch_command(AgentType::Antigravity, Some(conversation), false);
+        assert!(command.ends_with(&format!("'--conversation' '{conversation}'")));
+        assert!(!command.contains("skip-permissions"));
     }
 
     #[test]

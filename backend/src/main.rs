@@ -38,7 +38,8 @@ async fn main() -> anyhow::Result<()> {
 
     let ingester = std::sync::Arc::new(Ingester::new());
     let ingester_cfg = IngesterConfig::new(cfg.claude_projects_dir.clone())
-        .with_codex_sessions_dir(cfg.codex_sessions_dir.clone());
+        .with_codex_sessions_dir(cfg.codex_sessions_dir.clone())
+        .with_antigravity_brain_dir(cfg.antigravity_brain_dir.clone());
 
     let state = AppState::new_with_auth(
         pool.clone(),
@@ -229,6 +230,7 @@ async fn dispatch_cli(argv: &[std::ffi::OsString]) -> anyhow::Result<Option<i32>
             let cfg = sulion::agent::parse_launcher_args(args)?;
             sulion::agent::run_launcher(cfg).await?
         }
+        "antigravity-title" => sulion::agent::report_antigravity_title().await?,
         "codex-launcher" => {
             let cfg = sulion::codex::parse_launcher_args(args)?;
             sulion::codex::run_launcher(cfg).await?

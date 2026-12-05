@@ -795,6 +795,9 @@ function TimelinePromptBar({
   const onStartFugu = useCallback(() => {
     void startAgent("fugu");
   }, [startAgent]);
+  const onStartAntigravity = useCallback(() => {
+    void startAgent("antigravity");
+  }, [startAgent]);
 
   return (
     <div className="timeline-prompt" aria-label="Agent prompt controls">
@@ -913,6 +916,14 @@ function TimelinePromptBar({
             disabled={!canLaunch || pending != null}
           >
             {pending === "fugu" ? "Starting…" : "Start Fugu"}
+          </button>
+          <button
+            type="button"
+            className="timeline-prompt__button"
+            onClick={onStartAntigravity}
+            disabled={!canLaunch || pending != null}
+          >
+            {pending === "antigravity" ? "Starting…" : "Start Antigravity"}
           </button>
         </div>
       )}
@@ -1059,6 +1070,7 @@ function agentDisplayName(agent: string): string {
   if (agent === "claude" || agent === "claude-code") return "Claude";
   if (agent === "codex") return "Codex";
   if (agent === "fugu") return "Fugu";
+  if (agent === "antigravity") return "Antigravity";
   return agent;
 }
 

@@ -36,6 +36,7 @@ Sulion installs executable wrapper shortcuts for agent sessions:
 cl
 co
 fugu
+sulion-agy
 ```
 
 They expand to Sulion-managed agent launchers:
@@ -44,9 +45,17 @@ They expand to Sulion-managed agent launchers:
 - `co`: Codex with Sulion correlation hooks
 - `fugu`: Codex running Sakana's Fugu model (`codex-fugu`) with Sulion
   correlation hooks
+- `sulion-agy`: Google Antigravity CLI with Sulion conversation and activity
+  reporting
 
-Use the wrappers instead of invoking raw `claude` or `codex` when you want the
-session to appear correctly in Sulion timelines.
+Use the wrappers to associate the agent conversation with its Sulion terminal.
+
+Antigravity is also available in the session creation and timeline launch
+controls. Complete Google's sign-in in the terminal on first use. Choose a
+model with `/model` in a running session, or use `agy models` to list choices
+and `sulion-agy --model <name>` to select one at launch. For a saved
+conversation, run `sulion-agy --conversation <uuid>`. Managed launches use a
+session-only title command for reporting.
 
 ## Agent CLI Updates
 
@@ -60,6 +69,11 @@ upgrade itself from a PTY and shadows the self-updating one.
 
 Codex upgrades itself the same way, into `~/.codex/packages` with a
 `~/.local/bin/codex` link. The npm copy in the image is the first-run fallback.
+
+The toolset image carries a checksum-verified Antigravity CLI. At startup,
+the entrypoint seeds `~/.local/bin/agy` if the home lacks a working copy.
+The user-owned binary and state persist across image rolls. Run `agy update`
+to update the installed copy.
 
 ## Workspaces
 

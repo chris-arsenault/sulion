@@ -289,6 +289,7 @@ export function NewSessionForm({
         <option value="claude">Launch Claude</option>
         <option value="codex">Launch Codex</option>
         <option value="fugu">Launch Fugu</option>
+        <option value="antigravity">Launch Antigravity</option>
       </select>
       <div className="sidebar__form-actions">
         <button type="button" onClick={onCancel} disabled={pending}>

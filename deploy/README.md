@@ -44,8 +44,11 @@ The dedicated host uses one system Docker daemon for both Sulion services and
 development containers. Only `sulion-node` receives `/home/sulion` and
 `/var/run/docker.sock`. This is intentional on the single-user dedicated host.
 There is no control process, broker, retrieval service, frontend, or
-constrained runner on this host. The ingester receives only read-only Claude
-and Codex transcript mounts. Because the node uses host networking and mounts
+constrained runner on this host. The ingester receives read-only Claude,
+Codex, and Antigravity transcript mounts. On a generic split node, create
+`.gemini/antigravity-cli/brain` and its parents in the Sulion home as the
+Sulion user before starting Compose. The NixOS node declares these directories
+through systemd tmpfiles. Because the node uses host networking and mounts
 `/home/sulion` at the same path, ordinary Docker bind
 mounts, published ports, Compose, BuildKit, and interactive commands retain
 normal Docker semantics.

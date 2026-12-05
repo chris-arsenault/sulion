@@ -15,7 +15,8 @@ export function isResumableSession(session: SessionView): boolean {
     session.current_session_uuid != null &&
     (session.current_session_agent === "claude-code" ||
       session.current_session_agent === "codex" ||
-      session.current_session_agent === "fugu")
+      session.current_session_agent === "fugu" ||
+      session.current_session_agent === "antigravity")
   );
 }
 

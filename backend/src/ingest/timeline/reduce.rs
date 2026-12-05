@@ -508,7 +508,11 @@ impl<B: Backend> Reducer<B> {
     /// links its spawning call in the parent; a Codex spawn event names the
     /// child thread it started.
     fn record_links(&mut self, event: &StoredEvent) {
-        if let (Some(parent), Some(pair_id)) = (self.child_of, &event.related_tool_use_id) {
+        if let (Some(parent), Some(pair_id), false) = (
+            self.child_of,
+            &event.related_tool_use_id,
+            event.agent == "antigravity",
+        ) {
             self.links.insert(ChildLink {
                 session_uuid: parent,
                 pair_id: pair_id.clone(),
@@ -516,11 +520,13 @@ impl<B: Backend> Reducer<B> {
                 child_turn_id: -1,
             });
         }
-        if event.agent == "codex"
+        if (event.agent == "codex"
             && matches!(
                 event.subtype.as_deref(),
                 Some("collab_agent_spawn_end" | "item_completed")
-            )
+            ))
+            || (event.agent == "antigravity"
+                && event.subtype.as_deref() == Some("antigravity_subagent_started"))
         {
             let child = event
                 .event_uuid

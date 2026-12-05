@@ -82,12 +82,13 @@ pub async fn replay_session_lines(
 ) -> anyhow::Result<ReplayStats> {
     let source = match agent {
         "codex" => TranscriptSource::Codex,
+        "antigravity" => TranscriptSource::Antigravity,
         _ => TranscriptSource::ClaudeCode,
     };
     let mut stats = ReplayStats::default();
     let mut codex_ctx = match source {
         TranscriptSource::Codex => Some(load_codex_context(pool, session_uuid).await?),
-        TranscriptSource::ClaudeCode => None,
+        TranscriptSource::ClaudeCode | TranscriptSource::Antigravity => None,
     };
     for line in &lines {
         match insert_event(

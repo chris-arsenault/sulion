@@ -163,6 +163,7 @@ async fn link_parent_session(
     let parent = match source {
         TranscriptSource::ClaudeCode => detect_compaction_parent(value, session_uuid),
         TranscriptSource::Codex => detect_codex_parent_session(value, session_uuid),
+        TranscriptSource::Antigravity => super::super::canonical::antigravity_parent(value),
     };
     if let Some(parent) = parent {
         if let Err(err) = set_parent_session(pool, session_uuid, parent).await {
@@ -256,6 +257,7 @@ pub(super) fn parse_canonical_event(
     use crate::ingest::canonical::EventParser;
     let mut parsed = match agent {
         "codex" => crate::ingest::canonical::CodexParser.parse(value),
+        "antigravity" => crate::ingest::canonical::AntigravityParser.parse(value),
         _ => crate::ingest::canonical::ClaudeParser.parse(value),
     };
     if agent == "codex" {
@@ -266,7 +268,7 @@ pub(super) fn parse_canonical_event(
 
 fn stored_event_kind(source: TranscriptSource, value: &Value, _parsed: &CanonicalEvent) -> String {
     match source {
-        TranscriptSource::ClaudeCode => value
+        TranscriptSource::ClaudeCode | TranscriptSource::Antigravity => value
             .get("type")
             .and_then(|v| v.as_str())
             .unwrap_or("unknown")
@@ -291,6 +293,7 @@ fn parse_event_timestamp(value: &Value) -> Option<DateTime<Utc>> {
     value
         .get("timestamp")
         .or_else(|| value.get("ts"))
+        .or_else(|| value.get("created_at"))
         .and_then(|v| v.as_str())
         .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
         .map(|dt| dt.with_timezone(&Utc))

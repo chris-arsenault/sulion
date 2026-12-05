@@ -31,7 +31,7 @@ The common graph now has eight runtime service roles:
 - `node` — dedicated PTY management, correlation, repo, worktree, file,
   Git, upload, and direct-Docker runtime; launched devenv containers own shells
   and shadow emulators
-- `ingester` — sole node-local Claude/Codex JSONL reader
+- `ingester` — sole node-local Claude, Codex, and Antigravity JSONL reader
 - `broker` — secret broker, separate container and UID
 - `retrieval` — agent-facing transcript/timeline retrieval API
 - `code-intel` — agent-facing structural source navigation API
@@ -52,7 +52,8 @@ Across the production split:
   home, code-intelligence, runner, or Docker bind;
 - the node alone mounts `/home/sulion`, its root-owned identity key, the
   correlation run directory, and the dedicated host's Docker socket;
-- the ingester mounts only the two transcript roots read-only; and
+- the ingester mounts the Claude and Codex transcript roots and the Antigravity
+  CLI `brain` directory read-only; and
 - code intelligence reads the local repo/workspace roots on that host.
 
 ## One-time cross-repo registration

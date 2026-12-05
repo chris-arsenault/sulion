@@ -56,6 +56,72 @@ async fn wait_for_socket(path: &Path) {
     panic!("socket never created: {}", path.display());
 }
 
+#[tokio::test]
+async fn antigravity_title_callback_binds_the_foreground_conversation_and_activity() {
+    let pool = fresh_pool().await;
+    let pty = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO pty_sessions (id, repo, working_dir, state, agent_runtime_agent, agent_runtime_state) \
+         VALUES ($1, 'repo', '/tmp', 'live', 'antigravity', 'running')",
+    ).bind(pty).execute(&pool).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("correlate.sock");
+    let server = tokio::spawn(correlate::run(pool.clone(), sock.clone()));
+    wait_for_socket(&sock).await;
+
+    let first = Uuid::new_v4();
+    let resumed = Uuid::new_v4();
+    for (session, waiting, expected_state) in [
+        (first, true, "needs_input"),
+        (resumed, false, "awaiting_prompt"),
+    ] {
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_sulion"))
+            .arg("antigravity-title")
+            .env("SULION_PTY_ID", pty.to_string())
+            .env("SULION_CORRELATE_SOCK", &sock)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(
+                serde_json::json!({
+                    "conversation_id": session,
+                    "conversation_title": "Example conversation",
+                    "agent_state": "idle",
+                    "tool_confirmation_pending": waiting,
+                })
+                .to_string()
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let output = child.wait_with_output().await.unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"Example conversation\n");
+        let state: (Uuid, String, String) = sqlx::query_as(
+            "SELECT p.current_session_uuid, p.current_session_agent, a.state FROM pty_sessions p \
+             JOIN session_activity_state a ON a.pty_session_id = p.id WHERE p.id = $1",
+        )
+        .bind(pty)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            state,
+            (
+                session,
+                "antigravity".to_string(),
+                expected_state.to_string()
+            )
+        );
+    }
+    server.abort();
+}
+
 fn write_fake_codex(path: &Path) {
     std::fs::write(
         path,

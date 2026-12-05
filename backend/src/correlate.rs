@@ -150,6 +150,11 @@ pub enum ControlRequest {
     },
     ActivityClear,
     ActivityGet,
+    AntigravityStatus {
+        session_uuid: Option<Uuid>,
+        activity: crate::activity::ActivityState,
+        reason: Option<String>,
+    },
     /// Agent-chosen terminal name. `None` clears it. Complements the
     /// user's label — never overwrites it.
     SessionNameSet {
@@ -293,6 +298,27 @@ async fn handle_conn(pool: &Pool, stream: UnixStream) -> anyhow::Result<()> {
 }
 
 async fn dispatch_control(pool: &Pool, msg: ControlMsg) -> anyhow::Result<Value> {
+    if let ControlRequest::AntigravityStatus {
+        session_uuid,
+        activity,
+        reason,
+    } = &msg.control
+    {
+        crate::agent::apply_antigravity_status(
+            pool,
+            msg.pty_id,
+            *session_uuid,
+            *activity,
+            reason.as_deref(),
+        )
+        .await?;
+        Ok(Value::Null)
+    } else {
+        dispatch_pty_control(pool, msg).await
+    }
+}
+
+async fn dispatch_pty_control(pool: &Pool, msg: ControlMsg) -> anyhow::Result<Value> {
     let (actor, repo_name) = plans::PlanActor::for_pty(pool, msg.pty_id).await?;
     match msg.control {
         ControlRequest::PlanStart {

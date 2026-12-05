@@ -4,7 +4,7 @@
 
 *Quenya **súlë** (breath, spirit, emanation) bound to Aulë, Vala of craftsmanship — "vibe-forge."*
 
-Browser workspace for Claude Code, Codex, and the Fugu Codex profile. Sulion
+Browser workspace for Claude Code, Codex, Google Antigravity, and the Fugu Codex profile. Sulion
 combines persistent server terminals, transcript review, repository tools, and
 agent supervision. A Rust backend and React frontend share Postgres-backed
 history; the standard deployment separates the control plane from a dedicated

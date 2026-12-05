@@ -14,10 +14,14 @@ Code and process ownership are split:
 - `backend/src/ingest/projection.rs` — the projection batch writer and `timeline_*` readers
 - `backend/src/ingest/ingester.rs` — polling + orchestration
 
-Claude and Codex write into the same canonical event model, share
-`ingester_state`, event storage, block storage, and projection behavior. The
-one ingester receives both read-only transcript roots. Splitting by agent
-family would duplicate ownership without buying failure isolation.
+Claude, Codex, and Antigravity write into the same canonical event model and
+share `ingester_state`, event storage, block storage, and projection behavior.
+Antigravity's conversation UUID comes from the directory containing
+`.system_generated/logs/transcript.jsonl` under `~/.gemini/antigravity-cli/brain`.
+The ingester reads the compact transcript once per conversation. Google can
+truncate long fields in that file. The parser keeps raw records, strips the
+prompt envelope for display, and uses the native step order to pair calls with
+results. The timeline follows persisted steps as they append.
 
 ## Live projection
 
@@ -95,6 +99,12 @@ receipt replaces the earlier contribution, including downward corrections and
 changes to its day or model. Prior receipts remain in `events`; an indexed
 lookup makes the correction survive restarts and interleaved responses.
 
+Antigravity counts each measured model step once using its native step number
+within the conversation. Its fresh input and cache reads are disjoint, and its
+output includes thinking. Sulion preserves the reported model identifier,
+including reasoning effort when present. Older transcripts can omit the model
+or usage fields.
+
 Usage projection version 3 rebuilds retained sessions from stored events during
 control startup, correcting older Claude totals and excluding inherited Codex
 history. It preserves archived rollups. Daily projections and response
@@ -134,8 +144,9 @@ from the last committed byte offset.
 ## Binary and deployment
 
 `backend/src/bin/sulion_ingester.rs` is mapped into the shared workbench image.
-The dedicated Compose role invokes it directly and mounts only
-`~/.claude/projects` and `~/.codex/sessions`. API readiness depends on
+The dedicated Compose role invokes it directly and mounts
+`~/.claude/projects`, `~/.codex/sessions`, and `~/.gemini/antigravity-cli/brain`.
+API readiness depends on
 Postgres/migrations, not ingester liveness; ingester failures are visible in
 its independent service logs. Failure and compatibility semantics are in
 [`node-protocol.md`](node-protocol.md).

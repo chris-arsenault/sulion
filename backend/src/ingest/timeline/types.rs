@@ -109,10 +109,9 @@ pub struct StoredEvent {
     pub is_meta: bool,
     pub subtype: Option<String>,
     /// Token accounting extracted from the raw payload at load time:
-    /// claude per-message usage, codex cumulative session totals.
+    /// Claude per-message usage, Antigravity per-step usage, or Codex cumulative totals.
     pub usage_json: Option<Value>,
-    /// Claude message id the usage belongs to; streamed records repeat
-    /// a message, so per-turn sums dedupe on it.
+    /// Receipt identity used to deduplicate per-turn usage.
     pub usage_message_id: Option<String>,
     /// Set when this event was merged in from a descendant session
     /// during parent projection. Subagent transcripts restart byte

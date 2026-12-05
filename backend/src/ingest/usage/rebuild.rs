@@ -22,6 +22,7 @@ pub(crate) async fn rebuild_usage_projection(
         rebuild_legacy(&mut tx).await?;
     }
     let mut sessions = records::rebuild(&mut tx).await?;
+    sessions += rebuild_antigravity(&mut tx).await?;
     if from_version < 3 {
         let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_session_usage")
             .fetch_one(&mut *tx)
@@ -30,6 +31,46 @@ pub(crate) async fn rebuild_usage_projection(
     }
     tx.commit().await?;
     Ok(sessions)
+}
+
+async fn rebuild_antigravity(tx: &mut Transaction<'_, Postgres>) -> Result<u64, sqlx::Error> {
+    let sessions: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT session_uuid FROM claude_sessions WHERE agent = 'antigravity' AND purged_at IS NULL",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    for session in &sessions {
+        for table in [
+            "agent_session_usage",
+            "agent_usage_daily",
+            "agent_model_usage_daily",
+        ] {
+            sqlx::query(&format!("DELETE FROM {table} WHERE session_uuid = $1"))
+                .bind(session)
+                .execute(&mut **tx)
+                .await?;
+        }
+        let events: Vec<(i64, DateTime<Utc>, Value)> = sqlx::query_as(
+            "SELECT byte_offset, timestamp, payload FROM events WHERE session_uuid = $1 \
+             AND agent = 'antigravity' AND kind IN ('PLANNER_RESPONSE','CHECKPOINT') \
+             AND payload ? 'input_tokens' ORDER BY byte_offset",
+        )
+        .bind(session)
+        .fetch_all(&mut **tx)
+        .await?;
+        for (offset, timestamp, payload) in events {
+            upsert_from_event(
+                tx,
+                *session,
+                TranscriptSource::Antigravity,
+                offset,
+                timestamp,
+                &payload,
+            )
+            .await?;
+        }
+    }
+    Ok(sessions.len() as u64)
 }
 
 async fn rebuild_legacy(tx: &mut Transaction<'_, Postgres>) -> Result<(), sqlx::Error> {

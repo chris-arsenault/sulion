@@ -351,6 +351,14 @@ function TokensSection({ data }: { data: MetricsResponse }) {
         <a href={usage.pricing.anthropic_source_url} target="_blank" rel="noreferrer">
           Anthropic
         </a>
+        {usage.pricing.google_source_url && (
+          <>
+            {" · "}
+            <a href={usage.pricing.google_source_url} target="_blank" rel="noreferrer">
+              Google
+            </a>
+          </>
+        )}
         .
       </p>
     </section>

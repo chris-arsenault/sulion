@@ -87,10 +87,10 @@ pub(super) async fn upsert_from_event(
     {
         return records::update_context(tx, session_uuid, byte_offset, observed_at, &usage).await;
     }
-    if response_record
-        && !records::claim_response(tx, session_uuid, usage.message_id.as_deref().unwrap()).await?
-    {
-        return Ok(());
+    if let Some(message_id) = usage.message_id.as_deref() {
+        if !records::claim_response(tx, session_uuid, message_id).await? {
+            return Ok(());
+        }
     }
     let daily_delta = usage.daily_delta(previous.as_ref());
     let recorded_model: Option<String> =
@@ -374,7 +374,39 @@ fn extract_usage(source: TranscriptSource, value: &Value) -> Option<UsageUpdate>
     match source {
         TranscriptSource::Codex => extract_codex_usage(value),
         TranscriptSource::ClaudeCode => extract_claude_usage(value),
+        TranscriptSource::Antigravity => extract_antigravity_usage(value),
     }
+}
+
+fn extract_antigravity_usage(value: &Value) -> Option<UsageUpdate> {
+    let model = super::canonical::antigravity_model(value);
+    if !(value["type"] == "PLANNER_RESPONSE" && value["source"] == "MODEL"
+        || value["type"] == "CHECKPOINT" && value["source"] == "SYSTEM")
+    {
+        return None;
+    }
+    let step = value["step_index"].as_u64()?;
+    let input_tokens = value["input_tokens"].as_i64().filter(|value| *value >= 0)?;
+    let output_tokens = value["output_tokens"]
+        .as_i64()
+        .filter(|value| *value >= 0)?;
+    let cached_input_tokens = token_at(value, "cache_read_tokens");
+    Some(UsageUpdate {
+        mode: UsageMode::Delta,
+        message_id: Some(format!("step-{step}")),
+        model: model.map(str::to_string),
+        input_tokens,
+        cached_input_tokens,
+        cache_write_input_tokens: 0,
+        cache_write_1h_input_tokens: 0,
+        output_tokens,
+        reasoning_output_tokens: 0,
+        total_tokens: input_tokens
+            .saturating_add(cached_input_tokens)
+            .saturating_add(output_tokens),
+        context_tokens: None,
+        model_context_window: None,
+    })
 }
 
 fn extract_codex_usage(value: &Value) -> Option<UsageUpdate> {

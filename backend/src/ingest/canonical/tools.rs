@@ -5,21 +5,21 @@ use super::code_mode::{parse_tool_calls, shell_executable};
 pub fn canonicalize_tool_name(raw: &str) -> String {
     match raw.rsplit('.').next().unwrap_or(raw) {
         // Claude Code builtins
-        "Read" | "read_file" => "read",
-        "Write" | "write_file" => "write",
-        "Edit" | "apply_diff" => "edit",
+        "Read" | "read_file" | "view_file" => "read",
+        "Write" | "write_file" | "write_to_file" => "write",
+        "Edit" | "apply_diff" | "replace_file_content" => "edit",
         "MultiEdit" => "multi_edit",
-        "Bash" | "shell" | "execute_shell" => "bash",
+        "Bash" | "shell" | "execute_shell" | "run_command" => "bash",
         "Grep" | "grep_search" => "grep",
         "Glob" | "glob_files" => "glob",
         // `Agent` is the background-agent successor to Task: same
         // description/subagent_type/prompt input, same delegation
         // semantics, so the whole task pipeline (category, badges,
         // subagent projection) applies.
-        "Task" | "Agent" | "spawn_agent" => "task",
+        "Task" | "Agent" | "spawn_agent" | "invoke_subagent" => "task",
         "TodoWrite" | "todo_update" => "todo_write",
         "WebFetch" | "fetch_url" => "web_fetch",
-        "WebSearch" | "web_search_query" => "web_search",
+        "WebSearch" | "web_search_query" | "search_web" => "web_search",
         "NotebookEdit" => "notebook_edit",
         "BashOutput" => "bash_output",
         "KillShell" | "killShell" => "kill_shell",

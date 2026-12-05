@@ -48,6 +48,75 @@ async fn snapshot(pool: &db::Pool, session: Uuid) -> Value {
 }
 
 #[tokio::test]
+async fn antigravity_transcript_projects_native_history_and_rebuilds_usage() {
+    let pool = fresh_pool().await;
+    let session = Uuid::new_v4();
+    let brain = tempfile::tempdir().unwrap();
+    let logs = brain
+        .path()
+        .join(session.to_string())
+        .join(".system_generated/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let rows = [
+        json!({"step_index": 0, "source": "SYSTEM", "type": "CONVERSATION_HISTORY"}),
+        json!({"step_index": 1, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+            "created_at": "2026-12-03T12:00:00Z", "content": "<USER_REQUEST>\nRun the checks.\n</USER_REQUEST>\n<ADDITIONAL_METADATA> internal"}),
+        json!({"step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+            "created_at": "2026-12-03T12:00:01Z", "model": "gemini-4-neon-high", "input_tokens": 100,
+            "cache_read_tokens": 400, "output_tokens": 16, "thinking": "I will use the test command.",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": "\"cargo test\""}}]}),
+        json!({"step_index": 3, "source": "MODEL", "type": "GENERIC", "status": "ERROR",
+            "created_at": "2026-12-03T12:00:02Z", "content": "A check failed"}),
+        json!({"step_index": 4, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+            "created_at": "2026-12-03T12:00:03Z", "model": "gemini-4-neon-high", "input_tokens": 30,
+            "cache_read_tokens": 600, "output_tokens": 12, "content": "One check failed."}),
+    ];
+    let content = rows
+        .iter()
+        .map(|row| format!("{row}\n"))
+        .collect::<String>();
+    std::fs::write(logs.join("transcript.jsonl"), &content).unwrap();
+    std::fs::write(logs.join("transcript_full.jsonl"), &content).unwrap();
+
+    let config = IngesterConfig::new(brain.path().join("unused-claude"))
+        .with_antigravity_brain_dir(brain.path().to_path_buf());
+    let ingester = Ingester::new();
+    assert_eq!(
+        ingester.tick(&pool, &config).await.unwrap().events_inserted,
+        5
+    );
+    assert_eq!(
+        Ingester::new()
+            .tick(&pool, &config)
+            .await
+            .unwrap()
+            .events_inserted,
+        0
+    );
+
+    let turn: (String, i64, i64) = sqlx::query_as(
+        "SELECT user_prompt_text, input_tokens, output_tokens FROM timeline_turns WHERE session_uuid = $1",
+    ).bind(session).fetch_one(&pool).await.unwrap();
+    assert_eq!(turn, ("Run the checks.".to_string(), 1130, 28));
+    let (model,): (String,) = sqlx::query_as(
+        "SELECT model FROM agent_session_metadata WHERE session_uuid = $1 AND agent = 'antigravity'",
+    ).bind(session).fetch_one(&pool).await.unwrap();
+    assert_eq!(model, "gemini-4-neon-high");
+    let (input, result): (Value, String) = sqlx::query_as(
+        "SELECT input, result_content FROM timeline_operations WHERE session_uuid = $1 AND pair_id = 'step-3'",
+    ).bind(session).fetch_one(&pool).await.unwrap();
+    assert_eq!(input["command"], "cargo test");
+    assert_eq!(result, "A check failed");
+
+    let usage = snapshot(&pool, session).await;
+    assert_eq!(usage["session"]["input_tokens"], 130);
+    assert_eq!(usage["session"]["cached_input_tokens"], 1000);
+    assert_eq!(usage["models"][0]["model"], "gemini-4-neon-high");
+    rebuild_ingest_derivatives(&pool).await.unwrap();
+    assert_eq!(snapshot(&pool, session).await, usage);
+}
+
+#[tokio::test]
 async fn response_usage_includes_compaction_and_preserves_legacy_prefix_across_rebuild() {
     let pool = fresh_pool().await;
     let fx = CodexFixture::new();

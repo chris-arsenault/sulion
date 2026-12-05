@@ -136,6 +136,7 @@ pub struct UsagePricingMetadata {
     pub as_of: NaiveDate,
     pub openai_source_url: &'static str,
     pub anthropic_source_url: &'static str,
+    pub google_source_url: &'static str,
     pub note: &'static str,
 }
 
@@ -279,6 +280,15 @@ fn price(
 }
 
 fn catalog_price(model: &str) -> Option<CatalogPrice> {
+    // Antigravity includes the selected reasoning effort in transcript model IDs.
+    let model = match model.rsplit_once('-') {
+        Some((base, "low" | "medium" | "high" | "xhigh" | "max"))
+            if base.starts_with("gemini-") || base.starts_with("claude-") =>
+        {
+            base
+        }
+        _ => model,
+    };
     match model {
         "fugu" => {
             let mut estimate = price(5.0, 0.5, 5.0, 5.0, 30.0);
@@ -321,6 +331,13 @@ fn catalog_price(model: &str) -> Option<CatalogPrice> {
         // Fable 5.1 cache reads are 0.025x base input, not the usual 0.1x.
         "claude-fable-5-1" => Some(price(10.0, 0.25, 12.5, 20.0, 50.0)),
         "claude-haiku-4-5" | "claude-haiku-4-5-20251001" => Some(price(1.0, 0.1, 1.25, 2.0, 5.0)),
+        // https://aistudio.google.com/docs/pricing, checked 2026-12-05.
+        // Antigravity receipts report cache reads, without cache-write or storage usage.
+        "gemini-4-argon" | "gemini-4-carbon" => Some(price(4.0, 0.2, 4.0, 4.0, 20.0)),
+        "gemini-4-neon" => Some(price(3.0, 0.15, 3.0, 3.0, 15.0)),
+        "gemini-4-hydrogen" => Some(price(1.5, 0.075, 1.5, 1.5, 7.5)),
+        "gemini-3.6-flash" | "gemini-3.8-flash" => Some(price(0.75, 0.075, 0.75, 0.75, 3.75)),
+        "gemini-3.5-flash-lite" => Some(price(0.3, 0.03, 0.3, 0.3, 2.5)),
         _ => None,
     }
 }
@@ -490,9 +507,10 @@ async fn usage_metrics(pool: &Pool) -> anyhow::Result<UsageMetrics> {
         daily,
         pricing: UsagePricingMetadata {
             basis: "API list price (standard tier), with marked approximate rates",
-            as_of: NaiveDate::from_ymd_opt(2026, 12, 1).unwrap_or(now),
+            as_of: NaiveDate::from_ymd_opt(2026, 12, 5).unwrap_or(now),
             openai_source_url: "https://developers.openai.com/api/docs/pricing",
             anthropic_source_url: "https://platform.claude.com/docs/en/about-claude/pricing",
+            google_source_url: "https://aistudio.google.com/docs/pricing",
             note: "Current catalog rates apply to all dates, not historical invoices. Approximate model rates are marked and included in totals. Subscription fees, service-tier and long-context multipliers are excluded. Unknown models make estimates incomplete.",
         },
     })
@@ -625,6 +643,7 @@ mod tests {
             ("claude-sonnet-4-6", 28.35),
             ("claude-fable-5-1", 93.0),
             ("claude-haiku-4-5-20251001", 9.45),
+            ("gemini-4-neon-high", 24.3),
         ] {
             let mut total = UsageAccumulator::default();
             total.add(usage, Some(model));

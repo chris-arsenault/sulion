@@ -145,13 +145,19 @@ the scan waits while that process holds the startup cleanup coordination lock.
 Historical lock probes and read-only history browsing must not rebind the PTY.
 Fugu uses the same path.
 
+Antigravity reports the conversation currently shown by its CLI through a
+session-scoped title callback. Sulion uses the conversation UUID to bind the
+PTY and the CLI state to report work and permission prompts.
+
 ### Compaction
 
 Schema carries a nullable `parent_session_uuid` so a compacted child agent session links to its parent. Compaction records classify as maintenance: they keep the session's activity and turn timing intact and do not seed turns.
 
 ### Dead and orphaned sessions
 
-Dead PTYs are marked in the UI and cannot be resurrected. "Orphaned" agent sessions (transcript present, no owning PTY) get a `Resume from orphaned` action that spawns a fresh PTY and runs `claude --resume <uuid>`.
+Dead PTYs are marked in the UI and cannot be resurrected. Orphaned agent
+sessions with a conversation UUID can resume in a fresh PTY using their
+harness's native resume command.
 
 ## Ingestion
 
@@ -162,7 +168,7 @@ mount. See [`ingestion.md`](ingestion.md).
 Code boundary:
 
 - `backend/src/ingest/ingester.rs` — transcript polling + orchestration
-- `backend/src/ingest/canonical/` — source-specific (Claude, Codex) translation into the canonical event schema
+- `backend/src/ingest/canonical/` — Claude, Codex, and Antigravity translation into the canonical event schema
 - `backend/src/ingest/timeline/` — event interpretation and the incremental timeline reducer
 - `backend/src/ingest/projection.rs` — the projection batch writer and `timeline_*` readers
 - `backend/src/ingest/usage.rs` — cache-aware session spend, exact daily model attribution, and latest context-pressure projection
@@ -326,6 +332,7 @@ last-writer-wins (single-user tool).
 The node launches PTYs with Sulion-managed wrapper tools on `PATH`:
 
 - `cl` / `co` for correlated Claude/Codex startup
+- `sulion-agy` for correlated Antigravity startup
 - `sulion-retrieve` for transcript/timeline retrieval
 - `sulion-code` for structural code navigation
 - `sulion plan` / `sulion activity` for published progress and operational state
@@ -546,7 +553,8 @@ contract. The production Compose selections divide the graph by ownership:
 - `node` owns `/home/sulion`, PTY management, filesystem/worktree state, correlation, and
   the dedicated host's Docker socket, which it passes only to its launched
   devenv containers; and
-- `ingester` mounts only Claude and Codex transcript roots read-only.
+- `ingester` mounts Claude and Codex transcript roots and the Antigravity CLI
+  `brain` directory read-only.
 
 Code intelligence mounts local repos/workspaces on the node host. Broker and
 retrieval remain durable services backed by TrueNAS Postgres. The standalone

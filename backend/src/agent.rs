@@ -7,8 +7,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use uuid::Uuid;
 
+mod antigravity;
 mod mock_transcripts;
 
+pub(crate) use antigravity::apply_status as apply_antigravity_status;
+pub use antigravity::report_title as report_antigravity_title;
 use mock_transcripts::{emit_mock_claude_roundtrip, emit_mock_codex_roundtrip};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +22,7 @@ pub enum AgentType {
     /// Codex's transcript format and launcher correlation, but carries its own
     /// identity so the UI can badge it distinctly.
     Fugu,
+    Antigravity,
 }
 
 impl AgentType {
@@ -28,6 +32,7 @@ impl AgentType {
             "claude" => Ok(Self::Claude),
             "codex" => Ok(Self::Codex),
             "fugu" => Ok(Self::Fugu),
+            "antigravity" | "agy" => Ok(Self::Antigravity),
             other => bail!("unknown agent type: {other}"),
         }
     }
@@ -37,6 +42,7 @@ impl AgentType {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Fugu => "fugu",
+            Self::Antigravity => "antigravity",
         }
     }
 
@@ -45,6 +51,7 @@ impl AgentType {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Fugu => "codex-fugu",
+            Self::Antigravity => "agy",
         }
     }
 }
@@ -219,7 +226,7 @@ async fn report_runtime(
 }
 
 async fn run_real(cfg: LauncherConfig, env: LauncherEnv) -> anyhow::Result<i32> {
-    let args = agent_args_with_additional_dirs(cfg.agent_type, &cfg.args, &env.repo_paths);
+    let mut args = agent_args_with_additional_dirs(cfg.agent_type, &cfg.args, &env.repo_paths);
     match (cfg.agent_type, env.pty_id) {
         (AgentType::Codex | AgentType::Fugu, Some(pty_id)) => {
             let sessions_dir = env.codex_sessions_dir.ok_or_else(|| {
@@ -237,6 +244,10 @@ async fn run_real(cfg: LauncherConfig, env: LauncherEnv) -> anyhow::Result<i32> 
                 args,
             })
             .await
+        }
+        (AgentType::Antigravity, Some(_)) => {
+            antigravity::configure_title(&mut args);
+            run_raw_agent(cfg.agent_type, &args).await
         }
         _ => run_raw_agent(cfg.agent_type, &args).await,
     }
@@ -288,10 +299,16 @@ fn raw_agent_binary(agent_type: AgentType) -> PathBuf {
         AgentType::Fugu => std::env::var_os("SULION_REAL_FUGU")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("codex-fugu")),
+        AgentType::Antigravity => std::env::var_os("SULION_REAL_AGY")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("agy")),
     }
 }
 
 async fn run_mock(cfg: LauncherConfig, env: LauncherEnv) -> anyhow::Result<i32> {
+    if cfg.agent_type == AgentType::Antigravity {
+        bail!("Antigravity requires the real launcher");
+    }
     let pty_id = env
         .pty_id
         .ok_or_else(|| anyhow::anyhow!("mock mode requires SULION_PTY_ID"))?;
@@ -358,6 +375,7 @@ async fn run_mock(cfg: LauncherConfig, env: LauncherEnv) -> anyhow::Result<i32> 
                 )
                 .await?
             }
+            AgentType::Antigravity => unreachable!(),
         };
 
         stdout

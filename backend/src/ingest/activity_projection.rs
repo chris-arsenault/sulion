@@ -32,6 +32,8 @@ async fn project_from_event(
     let transition = match source {
         TranscriptSource::ClaudeCode => claude_transition(value),
         TranscriptSource::Codex => codex_transition(value),
+        // The native title callback reports state even when no transcript step is written.
+        TranscriptSource::Antigravity => None,
     };
     let Some((state, summary, confidence)) = transition else {
         return Ok(());

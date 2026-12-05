@@ -50,6 +50,7 @@ services:
     volumes: !override
       - ${SULION_HOME_HOST_PATH:-/home/sulion}/.claude/projects:/home/sulion/.claude/projects:ro
       - ${SULION_HOME_HOST_PATH:-/home/sulion}/.codex/sessions:/home/sulion/.codex/sessions:ro
+      - ${SULION_HOME_HOST_PATH:-/home/sulion}/.gemini/antigravity-cli/brain:/home/sulion/.gemini/antigravity-cli/brain:ro
 
   broker:
     profiles:

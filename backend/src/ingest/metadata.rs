@@ -71,6 +71,10 @@ pub async fn upsert_from_event(
 fn extract_metadata(agent: &str, value: &Value) -> MetadataPatch {
     match agent {
         "codex" => extract_codex_metadata(value),
+        "antigravity" => MetadataPatch {
+            model: super::canonical::antigravity_model(value).map(str::to_string),
+            ..MetadataPatch::default()
+        },
         _ => extract_claude_metadata(value),
     }
 }

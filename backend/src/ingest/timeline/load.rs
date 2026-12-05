@@ -85,8 +85,14 @@ pub async fn load_session_events(
         "SELECT byte_offset, timestamp, kind, agent, speaker, content_kind, \
                 event_uuid, parent_event_uuid, related_tool_use_id, is_sidechain, is_meta, subtype, \
                 CASE WHEN agent = 'codex' THEN payload #> '{payload,info,total_token_usage}' \
+                     WHEN agent = 'antigravity' AND kind = 'PLANNER_RESPONSE' \
+                          AND payload ->> 'source' = 'MODEL' AND payload ? 'input_tokens' THEN \
+                          jsonb_build_object('input_tokens', payload -> 'input_tokens', \
+                                             'cache_read_input_tokens', payload -> 'cache_read_tokens', \
+                                             'output_tokens', payload -> 'output_tokens') \
                      ELSE payload #> '{message,usage}' END, \
-                payload #>> '{message,id}' \
+                CASE WHEN agent = 'antigravity' THEN 'step-' || (payload ->> 'step_index') \
+                     ELSE payload #>> '{message,id}' END \
            FROM events \
           WHERE session_uuid = $1 AND byte_offset > $2 AND ($3::TEXT IS NULL OR kind = $3) \
           ORDER BY byte_offset ASC \

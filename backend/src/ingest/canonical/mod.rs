@@ -11,6 +11,7 @@
 //! as a forensic fallback and as the source for re-derivation should
 //! the block shape evolve.
 
+mod antigravity;
 mod claude;
 mod claude_text;
 mod code_mode;
@@ -20,6 +21,8 @@ mod tests;
 mod tools;
 mod types;
 
+pub use antigravity::AntigravityParser;
+pub(crate) use antigravity::{antigravity_model, antigravity_parent};
 pub(crate) use claude::claude_compaction_subtype;
 pub use claude::ClaudeParser;
 pub use codex::{codex_record_kind, CodexParser};

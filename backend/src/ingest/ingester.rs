@@ -85,6 +85,7 @@ use super::tail::{next_line_boundary, MAX_READ_BYTES};
 pub struct IngesterConfig {
     pub claude_projects_dir: PathBuf,
     pub codex_sessions_dir: Option<PathBuf>,
+    pub antigravity_brain_dir: Option<PathBuf>,
     pub poll_interval: Duration,
 }
 
@@ -93,6 +94,7 @@ impl IngesterConfig {
         Self {
             claude_projects_dir,
             codex_sessions_dir: None,
+            antigravity_brain_dir: None,
             poll_interval: Duration::from_millis(500),
         }
     }
@@ -101,12 +103,18 @@ impl IngesterConfig {
         self.codex_sessions_dir = Some(codex_sessions_dir);
         self
     }
+
+    pub fn with_antigravity_brain_dir(mut self, brain_dir: PathBuf) -> Self {
+        self.antigravity_brain_dir = Some(brain_dir);
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum TranscriptSource {
     ClaudeCode,
     Codex,
+    Antigravity,
 }
 
 impl TranscriptSource {
@@ -114,6 +122,7 @@ impl TranscriptSource {
         match self {
             TranscriptSource::ClaudeCode => "claude-code",
             TranscriptSource::Codex => "codex",
+            TranscriptSource::Antigravity => "antigravity",
         }
     }
 }
@@ -179,6 +188,7 @@ impl Ingester {
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "(disabled)".to_string()),
             codex_exists,
+            antigravity_brain = ?cfg.antigravity_brain_dir,
             poll_ms = cfg.poll_interval.as_millis() as u64,
             "ingester starting",
         );
@@ -280,7 +290,11 @@ impl Ingester {
         // A previous process may have died mid-drain and left its
         // catch-up rows running; close them once before the first tick.
         if !self.interrupted_stale_jobs.swap(true, Ordering::Relaxed) {
-            for source in [TranscriptSource::ClaudeCode, TranscriptSource::Codex] {
+            for source in [
+                TranscriptSource::ClaudeCode,
+                TranscriptSource::Codex,
+                TranscriptSource::Antigravity,
+            ] {
                 if let Err(err) =
                     super::jobs::interrupt_running(pool, &catchup_job_name(source)).await
                 {
@@ -298,6 +312,10 @@ impl Ingester {
         .await;
         if let Some(codex_dir) = &cfg.codex_sessions_dir {
             self.tick_root(pool, codex_dir, TranscriptSource::Codex, &mut summary)
+                .await;
+        }
+        if let Some(brain_dir) = &cfg.antigravity_brain_dir {
+            self.tick_root(pool, brain_dir, TranscriptSource::Antigravity, &mut summary)
                 .await;
         }
         Ok(summary)
@@ -585,7 +603,7 @@ async fn process_file(
     let mut first_inserted_offset: Option<i64> = None;
     let mut codex_ctx = match source {
         TranscriptSource::Codex => Some(load_codex_context(pool, file.session_uuid).await?),
-        TranscriptSource::ClaudeCode => None,
+        TranscriptSource::ClaudeCode | TranscriptSource::Antigravity => None,
     };
     let mut admitted = 0usize;
     let admission_started = Instant::now();
@@ -730,6 +748,15 @@ pub(super) fn parse_session_uuid(path: &Path, source: TranscriptSource) -> Optio
     match source {
         TranscriptSource::ClaudeCode => parse_claude_session_uuid(path),
         TranscriptSource::Codex => parse_codex_session_uuid(path),
+        TranscriptSource::Antigravity => {
+            let mut parts = path.components().rev();
+            for expected in ["transcript.jsonl", "logs", ".system_generated"] {
+                if parts.next()?.as_os_str() != expected {
+                    return None;
+                }
+            }
+            Uuid::parse_str(parts.next()?.as_os_str().to_str()?).ok()
+        }
     }
 }
 
@@ -752,7 +779,7 @@ pub(super) fn parse_project_hash(path: &Path, source: TranscriptSource) -> Optio
             .and_then(|p| p.file_name())
             .and_then(|s| s.to_str())
             .map(|s| s.to_string()),
-        TranscriptSource::Codex => None,
+        TranscriptSource::Codex | TranscriptSource::Antigravity => None,
     }
 }
 
