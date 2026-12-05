@@ -61,7 +61,7 @@ sulion-code def <path:line[:col] | symbol-id>
 sulion-code refs <path:line[:col] | symbol-id>
 sulion-code search <lang> <pattern> [path]
 sulion-code patch <lang> <pattern> <rewrite> [path]
-sulion-code pack <path:line-line | symbol-id>
+sulion-code pack <file | path:line-line | symbol-id> [lines | block=N]
 ```
 
 ### help
@@ -132,6 +132,20 @@ sulion-code outline backend/src/main.rs
 sulion-code outline backend/src/api --budget small
 ```
 
+### locate
+
+`sulion-code locate 'when can a queued prompt be sent?'` ranks source
+passages and returns ranges that `pack` can open. The service ranks lexical
+candidates by term coverage and rarity. Python modules, including .pyi files,
+participate in discovery, outline, structural search and edit proposals.
+Set `SULION_CODE_JUDGE_URL` to a
+trusted local chat-completions endpoint and `SULION_CODE_JUDGE_MODEL` to
+the served model to screen the workspace paths for likely implementations.
+The judge scores source passages from those files alongside the lexical
+candidates. Results include relevance scores and how much source it reviewed.
+With no judge or an
+unusable ranking, the result identifies the lexical candidates.
+
 ### find
 
 Finds matching symbols by name. The response is ranked and range-addressable.
@@ -186,28 +200,63 @@ sulion-code search tsx '<$COMP $$$ />' frontend/src
 
 ### patch
 
-Runs a structural rewrite and returns a unified diff. It does not apply the
-diff.
+Previews a structural rewrite. The JSON result also carries snapshot-bound
+replacements for the matched files. Pipe it to the same native edit preparation
+command used for semantic renames. Apply its output with the native editor.
 
 Example:
 
 ```sh
-sulion-code patch rust 'foo($A)' 'bar($A)' backend/src
+sulion-code patch rust 'foo($A)' 'bar($A)' backend/src --json | sulion-code prepare -
 ```
 
 ### pack
 
-Returns a token-budgeted context bundle for a symbol or range.
-The bundle includes the primary signature/range, containing symbols, important
-imports, a clipped source excerpt, and useful reference or test-reference rows
-when available.
+For a live file read, use `sulion-code pack <path>`. Multiline function bodies
+fold while method declarations keep their original line numbers. Supply
+`2-6,19-21` to read disjoint lines or `block=19` to read the closest
+syntax block enclosing line 19. A budgeted overview keeps control-flow
+boundaries and the ending, and lists omitted line ranges for further reads.
+The result includes that file's parse status.
+An indexed outline or pack for a file also reports health at file scope.
 
-Examples:
+File selections, indexed ranges and symbols all return a SHA-256 snapshot of
+the source file. To replace a block whose opening line was 7, pass
+`sulion-code prepare PATH SNAPSHOT '[{"block":7,"new":"..."}]'`.
+For an inclusive line range, use `{"start":7,"end":10,"new":"..."}`.
+The CLI keeps the latest verified read of each path in its PTY-local cache
+so a moved target can be matched against its original text. Explicit
+`old` text is also supported. Supply multiple replacements
+for the same file in one array. The command reads the current file and emits a
+single Codex patch and exact-string replacements. Apply the chosen representation
+with the harness's native editor. A unique relocated block can follow an indentation
+shift. Ambiguous targets, overlaps, and changes to relative indentation require
+a fresh read. The editor performs its own final context check at write time.
 
-```sh
-sulion-code pack backend/src/retrieval.rs:130-230
-sulion-code pack sym_01J... --budget large
-```
+For a symbol or `path:line-line`, the bundle also includes the primary
+signature, containing symbols, imports, and reference or test-reference rows.
+
+### Semantic navigation and edits
+
+Use `sulion-code implementation`, `type-def` or `hover` with a position or
+symbol ID for language-server results. Structural search and rewrite previews
+also accept Python, Bash and SQL. A JSON member query such as `"name": $V` captures
+the complete matching value.
+
+`sulion-code rename TARGET NEW_NAME` requests an LSP WorkspaceEdit, and
+`actions TARGET` lists code actions at a position. Edit ranges in these
+server responses are zero-based UTF-16 positions. Use the native editor
+to apply a selected change. Pipe `rename --json` output to `sulion-code prepare -`,
+or pipe `actions --json` to `sulion-code prepare - --action N` to select a
+one-based action. Preparation checks all proposed files against their original
+snapshots and returns one Codex patch covering them together, plus exact-string
+replacements grouped by file for Claude. A file
+operation or unsupported target includes the reason a native proposal is
+unavailable. `diagnostics PATH:1` synchronizes the file
+and compares the server's findings with the previous report from that
+server process. Findings can be baseline, new, unchanged or resolved.
+Push-only servers may omit their document version. The report identifies
+that case and includes the snapshot of the source sent to the server.
 
 ## Text Output Contract
 

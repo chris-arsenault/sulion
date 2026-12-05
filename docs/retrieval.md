@@ -47,6 +47,14 @@ semantic results may lag even though lexical history is available.
 
 ## Plan lookup and source turns
 
+Use `sulion-retrieve search "the user's phrase" --include user-only --mode lexical`
+to search just the user's words, including retained prompts from archived turns.
+The existing `--include user` search also considers plans and digests.
+Turn output lists operation numbers. Open one result with
+`sulion-retrieve operation <session> <turn> <number>`. Pipe its text to
+`rg` to locate a diagnostic, or use `--json` for the structured payload.
+Archived, pending and missing output have distinct statuses.
+
 Text searches put matching plans first within the requested scope and limit.
 Lexical and hybrid search match plan and phase content, including authored
 implementation details and linked user prompts. A matching transcript hit

@@ -219,6 +219,49 @@ pub(super) struct TurnQuery {
     turn_id: i64,
 }
 
+#[derive(Deserialize)]
+pub(super) struct OperationQuery {
+    agent_session_uuid: Uuid,
+    turn_id: i64,
+    operation_ord: i32,
+}
+
+pub(super) async fn operation_route(
+    State(state): State<Arc<RetrievalState>>,
+    Query(query): Query<OperationQuery>,
+) -> Result<Json<Value>, RetrievalError> {
+    let pair = crate::ingest::turn_stream::operation_by_number(
+        &state.pool,
+        query.agent_session_uuid,
+        query.turn_id,
+        query.operation_ord,
+    )
+    .await?;
+    let result = pair.as_ref().and_then(|p| p.result.as_ref());
+    let status = match &pair {
+        Some(_) if result.is_some() => "retained",
+        Some(p) if p.is_pending => "pending",
+        Some(_) => "no_retained_output",
+        None => {
+            let archived: Option<bool> = sqlx::query_scalar("SELECT cs.purged_at IS NOT NULL FROM timeline_turns tt JOIN claude_sessions cs USING(session_uuid) WHERE tt.session_uuid=$1 AND tt.turn_id=$2")
+                .bind(query.agent_session_uuid).bind(query.turn_id).fetch_optional(&state.pool).await?;
+            match archived {
+                Some(true) => "archived",
+                Some(false) => {
+                    return Err(RetrievalError::bad_request("operation not found in turn"))
+                }
+                None => return Err(RetrievalError::bad_request("turn not found")),
+            }
+        }
+    };
+    Ok(Json(
+        serde_json::json!({"agent_session_uuid":query.agent_session_uuid, "turn_id":query.turn_id,
+        "operation_ord":query.operation_ord, "name":pair.as_ref().map(|p| &p.name), "status":status,
+        "content":result.and_then(|r| r.content.as_ref()), "payload":result.and_then(|r| r.payload.as_ref()),
+        "is_error":pair.as_ref().map(|p| p.is_error || result.is_some_and(|r| r.is_error))}),
+    ))
+}
+
 #[derive(Debug, Serialize)]
 pub(super) struct TurnResponse {
     agent_session_uuid: Uuid,
@@ -269,7 +312,14 @@ pub(super) async fn turn_route(
         turn_id: query.turn_id,
         preview: row.try_get("preview").unwrap_or_default(),
         markdown,
-        evidence: load_evidence(&state.pool, query.agent_session_uuid, query.turn_id, true).await?,
+        evidence: load_evidence(
+            &state.pool,
+            query.agent_session_uuid,
+            query.turn_id,
+            true,
+            None,
+        )
+        .await?,
         archived: row.try_get("archived").unwrap_or(false),
     }))
 }

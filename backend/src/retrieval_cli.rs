@@ -63,6 +63,7 @@ pub async fn run(args: &[OsString]) -> anyhow::Result<i32> {
         }
         "file-history" => file_history(&client, &env, &command_args).await,
         "turn" => turn(&client, &env, &command_args).await,
+        "operation" => operation(&client, &env, &command_args).await,
         "plan" => plan(&client, &env, &command_args).await,
         "reindex" => reindex(&client, &env, &command_args).await,
         "reset" => reset(&client, &env, &command_args).await,
@@ -209,6 +210,61 @@ async fn turn(
         print_json(&body);
     } else {
         println!("{}", body["markdown"].as_str().unwrap_or_default());
+        if let Some(operations) = body["evidence"]["operations"]
+            .as_array()
+            .filter(|ops| !ops.is_empty())
+        {
+            println!(
+                "Retained operations (open with sulion-retrieve operation {} {} <number>):",
+                options.positionals[0], options.positionals[1]
+            );
+            for op in operations {
+                if let (Some(number), Some(name)) =
+                    (op["operation_ord"].as_i64(), op["name"].as_str())
+                {
+                    println!("  {number} {name}");
+                }
+            }
+        }
+    }
+    Ok(0)
+}
+
+async fn operation(
+    client: &reqwest::Client,
+    env: &RetrievalCliEnv,
+    args: &[String],
+) -> anyhow::Result<i32> {
+    let options = parse_options(args)?;
+    let [session, turn, ord] = options.positionals.as_slice() else {
+        return Err(anyhow!(
+            "usage: sulion-retrieve operation <session> <turn> <number>"
+        ));
+    };
+    let pairs = [
+        ("agent_session_uuid", session.clone()),
+        ("turn_id", turn.clone()),
+        ("operation_ord", ord.clone()),
+    ];
+    let result = request_json(client, env, "GET", "/v1/operations", &pairs, None).await?;
+    if options.json {
+        print_json(&result);
+    } else {
+        match result["status"].as_str() {
+            Some("archived") => {
+                println!("Archived detail. Restore session {session} to open its operations.")
+            }
+            Some("pending") => println!("The operation is still pending."),
+            Some("retained") => {
+                if let Some(content) = result["content"].as_str() {
+                    println!("{content}");
+                }
+                if !result["payload"].is_null() {
+                    print_json(&result["payload"]);
+                }
+            }
+            _ => println!("The operation has no retained output."),
+        }
     }
     Ok(0)
 }
@@ -563,6 +619,9 @@ fn print_search(body: &Value) {
                 .and_then(Value::as_str)
                 .unwrap_or("-");
             println!("   tool={name} category={category}");
+            if let Some(ord) = result["operation_ord"].as_i64() {
+                println!("   sulion-retrieve operation {session} {turn} {ord}");
+            }
         }
         if let Some(snippet) = result["snippet"].as_str() {
             println!("   {}", snippet);
@@ -602,9 +661,10 @@ fn print_json(value: &Value) {
 fn print_usage() {
     eprintln!(
         "usage:
-  sulion retrieve search <query> [--mode hybrid|lexical|semantic] [--include assistant|tools] [--include-low-value] [--repo repo] [--limit n]
+  sulion retrieve search <query> [--mode hybrid|lexical|semantic] [--include assistant|user|user-only|tools] [--include-low-value] [--repo repo] [--limit n]
   sulion retrieve file-history <repo/path> [--repo repo]
   sulion retrieve turn <agent_session_uuid> <turn_id>
+  sulion retrieve operation <agent_session_uuid> <turn_id> <operation_ord>
   sulion retrieve plan <plan_uuid> [--phase uuid] [--history]
   sulion retrieve sessions [--repo repo]
   sulion retrieve facets [--repo repo]

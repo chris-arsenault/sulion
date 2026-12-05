@@ -94,6 +94,7 @@ pub(in crate::retrieval) struct EvidencePacket {
 
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct EvidenceOperation {
+    pub(super) operation_ord: i32,
     pub(super) name: String,
     pub(super) operation_category: Option<String>,
     pub(super) operation_type: Option<String>,
@@ -110,6 +111,7 @@ pub(super) struct EvidenceFileTouch {
 
 #[derive(Clone)]
 pub(super) struct SearchFilters {
+    pub(super) user_only: bool,
     pub(super) context: ResolvedContext,
     pub(super) include: HashSet<SourceKind>,
     pub(super) file_path: Option<String>,

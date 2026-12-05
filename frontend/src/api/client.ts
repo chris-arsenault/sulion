@@ -388,6 +388,26 @@ export function getMetrics(): Promise<MetricsResponse> {
   return request<MetricsResponse>("/api/metrics");
 }
 
+export interface ToolOutcome {
+  tool: string;
+  outcome: string;
+  calls: number;
+  tool_total: number;
+  examples: Array<{
+    session: string;
+    turn: number;
+    number: number;
+    pair: string;
+    pty: string | null;
+    command: string | null;
+    exit_code: string | null;
+  }>;
+}
+
+export function getToolOutcomes(): Promise<ToolOutcome[]> {
+  return request<ToolOutcome[]>("/api/metrics/tool-outcomes");
+}
+
 export function updateDeploymentOutcome(id: string, body: DeploymentOutcome): Promise<DoraDeployment> {
   return request<DoraDeployment>(`/api/metrics/deployments/${encodeURIComponent(id)}/outcome`, {
     method: "PUT",

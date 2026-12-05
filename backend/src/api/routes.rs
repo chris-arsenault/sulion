@@ -167,6 +167,7 @@ fn metrics_router() -> Router<Arc<AppState>> {
     use axum::routing::{get, put};
     Router::new()
         .route("/api/metrics", get(portfolio_metrics))
+        .route("/api/metrics/tool-outcomes", get(tool_outcomes))
         .route("/api/metrics/dora", get(dora_metrics))
         .route("/api/metrics/deployments", get(dora_deployments))
         .route("/api/jobs", get(background_jobs))
@@ -316,6 +317,12 @@ async fn deployment_outcome(
 }
 
 /// Portfolio measurements from durable Postgres evidence.
+async fn tool_outcomes(
+    State(state): State<Arc<AppState>>,
+) -> ApiResult<Json<Vec<crate::metrics::ToolOutcome>>> {
+    Ok(Json(crate::metrics::tool_outcomes(&state.pool).await?))
+}
+
 async fn portfolio_metrics(
     State(state): State<Arc<AppState>>,
 ) -> ApiResult<Json<crate::metrics::MetricsResponse>> {

@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
@@ -13,8 +12,9 @@ use super::model::{
     PackBundle, PackExcerptView, PackImportView, PackReferenceView, PackResponse, PackSymbolView,
     PackTargetView, RangeView, RootView,
 };
+use super::read::SourceFile;
 use super::root::{resolve_target, TargetKind};
-use super::{clean_str, load_index_summary, load_root_id, CodeIntelError, SCHEMA_VERSION};
+use super::{clean_str, load_root_id, load_scoped_index_summary, CodeIntelError, SCHEMA_VERSION};
 use crate::code_intel::CodeIntelState;
 use crate::db::Pool;
 
@@ -22,6 +22,7 @@ use crate::db::Pool;
 pub(super) struct PackQuery {
     cwd: Option<String>,
     target: Option<String>,
+    selection: Option<String>,
     budget: Option<String>,
 }
 
@@ -60,12 +61,26 @@ pub(super) async fn pack_route(
     State(state): State<Arc<CodeIntelState>>,
     headers: HeaderMap,
     Query(query): Query<PackQuery>,
-) -> Result<Json<PackResponse>, CodeIntelError> {
+) -> Result<Json<serde_json::Value>, CodeIntelError> {
     let budget = Budget::parse(query.budget.as_deref())?;
     let target_arg = clean_str(query.target.as_deref())
         .ok_or_else(|| CodeIntelError::bad_request("pack requires target"))?;
+    if query.selection.is_some()
+        || (!target_arg.contains(':')
+            && (!target_arg.starts_with("sym_") || target_arg.contains('.')))
+    {
+        return super::read::file_selection(
+            state,
+            headers,
+            query.cwd.as_deref(),
+            target_arg,
+            query.selection,
+            budget,
+        )
+        .await;
+    }
     let target = parse_pack_target(target_arg).map_err(CodeIntelError::bad_request)?;
-    let (root, bundle, truncated) = match target {
+    let (root, root_id, input, file) = match target {
         PackTarget::SymbolId(symbol_id) => {
             let target = resolve_target(
                 &state.config.allowed_roots,
@@ -90,9 +105,14 @@ pub(super) async fn pack_route(
                 excerpt_range,
                 primary: Some(symbol),
             };
-            let (bundle, truncated) =
-                build_pack_bundle(&state.pool, root_id, &target.root.path, input, budget).await?;
-            (target.root, bundle, truncated)
+            let file = SourceFile::resolve(
+                &target.root.path,
+                &target.root.path.join(&input.excerpt_range.path),
+            )
+            .await?
+            .read()
+            .await?;
+            (target.root, root_id, input, file)
         }
         PackTarget::Range {
             path,
@@ -114,7 +134,14 @@ pub(super) async fn pack_route(
             let relative_path = target.relative_path.as_deref().ok_or_else(|| {
                 CodeIntelError::bad_request(format!("pack range target must be a file: {path}"))
             })?;
-            let end_col = line_end_col(&target.target_path, end_line).await?;
+            let file = SourceFile::resolve(&target.root.path, &target.target_path)
+                .await?
+                .read()
+                .await?;
+            let end_col = file
+                .lines()
+                .nth(end_line.saturating_sub(1) as usize)
+                .map_or(1, |s| s.len() as i32 + 1);
             let target_range = RangeView::new(relative_path, start_line, 1, end_line, end_col);
             let primary =
                 load_symbol_containing_range(&state.pool, root_id, relative_path, start_line)
@@ -126,13 +153,14 @@ pub(super) async fn pack_route(
                 excerpt_range: target_range,
                 primary,
             };
-            let (bundle, truncated) =
-                build_pack_bundle(&state.pool, root_id, &target.root.path, input, budget).await?;
-            (target.root, bundle, truncated)
+            (target.root, root_id, input, file)
         }
     };
-    let summary = load_index_summary(&state.pool, &root).await?;
-    Ok(Json(PackResponse {
+    let (bundle, truncated) = build_pack_bundle(&state.pool, root_id, &file, input, budget).await?;
+    let summary =
+        load_scoped_index_summary(&state.pool, &root, Some(&bundle.target.range.path)).await?;
+    Ok(Json(serde_json::json!(PackResponse {
+        snapshot: crate::code_intel::indexer::hash_bytes(file.as_bytes()),
         schema_version: SCHEMA_VERSION,
         command: "pack",
         root: RootView::from_spec(&root),
@@ -142,7 +170,7 @@ pub(super) async fn pack_route(
         truncated,
         budget: budget.as_str(),
         bundle,
-    }))
+    })))
 }
 
 fn parse_pack_target(value: &str) -> Result<PackTarget, String> {
@@ -216,7 +244,7 @@ fn parse_positive_line(value: &str, label: &str) -> Result<i32, String> {
 async fn build_pack_bundle(
     pool: &Pool,
     root_id: Uuid,
-    root_path: &Path,
+    source: &str,
     input: PackBuildInput,
     budget: Budget,
 ) -> Result<(PackBundle, bool), CodeIntelError> {
@@ -225,9 +253,13 @@ async fn build_pack_bundle(
         Some(symbol) => load_symbol_containers(pool, root_id, symbol.parent_id.as_deref()).await?,
         None => Vec::new(),
     };
-    let imports = important_imports(root_path, &input.excerpt_range.path, budget).await?;
+    let imports = extract_important_imports(
+        &input.excerpt_range.path,
+        source,
+        budget.pack_import_limit(),
+    );
     let (excerpt, excerpt_truncated) =
-        selected_excerpt(root_path, &input.excerpt_range, budget).await?;
+        select_excerpt(source, &input.excerpt_range, budget.pack_excerpt_lines());
     let (references, refs_truncated) = match primary_name {
         Some(name) => load_pack_references(pool, root_id, name, budget, false).await?,
         None => (Vec::new(), false),
@@ -378,19 +410,6 @@ impl From<IndexedSymbol> for PackSymbolView {
     }
 }
 
-async fn important_imports(
-    root_path: &Path,
-    relative_path: &str,
-    budget: Budget,
-) -> Result<Vec<PackImportView>, CodeIntelError> {
-    let source = tokio::fs::read_to_string(root_path.join(relative_path)).await?;
-    Ok(extract_important_imports(
-        relative_path,
-        &source,
-        budget.pack_import_limit(),
-    ))
-}
-
 fn extract_important_imports(path: &str, source: &str, limit: usize) -> Vec<PackImportView> {
     source
         .lines()
@@ -417,15 +436,6 @@ fn is_import_line(line: &str) -> bool {
         || line.starts_with("const ") && line.contains(" require(")
 }
 
-async fn selected_excerpt(
-    root_path: &Path,
-    range: &RangeView,
-    budget: Budget,
-) -> Result<(PackExcerptView, bool), CodeIntelError> {
-    let source = tokio::fs::read_to_string(root_path.join(&range.path)).await?;
-    Ok(select_excerpt(&source, range, budget.pack_excerpt_lines()))
-}
-
 fn select_excerpt(source: &str, range: &RangeView, max_lines: i32) -> (PackExcerptView, bool) {
     let lines = source.lines().collect::<Vec<_>>();
     let line_count = lines.len().max(1) as i32;
@@ -437,7 +447,10 @@ fn select_excerpt(source: &str, range: &RangeView, max_lines: i32) -> (PackExcer
     } else {
         requested_end
     };
-    let text = lines[(requested_start - 1) as usize..clipped_end as usize].join("\n");
+    let text = lines
+        .get((requested_start - 1) as usize..clipped_end as usize)
+        .unwrap_or_default()
+        .join("\n");
     let excerpt_range = RangeView::new(
         range.path.clone(),
         requested_start,
@@ -457,8 +470,23 @@ fn select_excerpt(source: &str, range: &RangeView, max_lines: i32) -> (PackExcer
         },
     );
     let truncated_after = clipped_end < requested_end;
+    let overview = truncated_after.then(|| {
+        use crate::code_intel::{
+            parser::{SourceLanguage, SourceParser},
+            shape,
+        };
+        let blocks = SourceLanguage::from_path(std::path::Path::new(&range.path))
+            .and_then(|lang| SourceParser::default().parse(lang, source).ok())
+            .map(|parsed| shape::blocks(&parsed, source))
+            .unwrap_or_default();
+        let start = requested_start as usize;
+        let end = requested_end as usize;
+        let rows = shape::summarize(&lines, start, end, max_lines as usize, &blocks);
+        serde_json::json!({"lines":rows,"omitted":shape::omissions(&rows,start,end)})
+    });
     (
         PackExcerptView {
+            overview,
             range: excerpt_range,
             text,
             truncated_before: requested_start > range.start_line,
@@ -466,15 +494,6 @@ fn select_excerpt(source: &str, range: &RangeView, max_lines: i32) -> (PackExcer
         },
         truncated_after,
     )
-}
-
-async fn line_end_col(path: &Path, line: i32) -> Result<i32, CodeIntelError> {
-    let source = tokio::fs::read_to_string(path).await?;
-    Ok(source
-        .lines()
-        .nth(line.saturating_sub(1) as usize)
-        .map(|line| line.len() as i32 + 1)
-        .unwrap_or(1))
 }
 
 async fn load_pack_references(
@@ -588,6 +607,32 @@ mod tests {
         assert_eq!(excerpt.range.end_line, 5);
         assert_eq!(excerpt.text, "line 2\nline 3\nline 4\nline 5");
         assert!(excerpt.truncated_after);
+        let overview = excerpt.overview.unwrap();
+        assert_eq!(overview["lines"][3]["line"], 10);
+        assert!(!overview["omitted"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn structural_overview_keeps_branch_and_closing_call() {
+        let source = format!(
+            "fn run() {{\n{}if ready {{\n    send();\n}}\n{}finish()\n}}",
+            "inspect();\n".repeat(30),
+            "log();\n".repeat(30)
+        );
+        let end = source.lines().count() as i32;
+        let (excerpt, _) = select_excerpt(&source, &RangeView::new("lib.rs", 1, 1, end, 2), 8);
+        let overview = excerpt.overview.unwrap();
+        let rows = overview["lines"].as_array().unwrap();
+        assert!(rows.iter().any(|r| r["text"] == "if ready {"));
+        assert!(rows.iter().any(|r| r["text"] == "finish()"));
+        assert_eq!(rows.last().unwrap()["line"], end);
+        let hidden: u64 = overview["omitted"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r[1].as_u64().unwrap() - r[0].as_u64().unwrap() + 1)
+            .sum();
+        assert_eq!(hidden + rows.len() as u64, end as u64);
     }
 
     #[test]

@@ -18,6 +18,7 @@ make fmt-rust                # fmt --check
 make test-rust               # backend unit / non-DB tests
 make test-rust-integration   # Postgres-backed integration suite
 make test-storage-maintenance # investigation retention and deletion safety
+make test-workspace-tools     # structured reads, command events and profiles
 make lint-ts                 # eslint
 make typecheck-ts            # tsc --noEmit
 make test-ts                 # vitest

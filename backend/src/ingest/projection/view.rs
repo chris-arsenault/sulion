@@ -160,11 +160,15 @@ pub(super) async fn attach_subagents(
         return Ok(());
     }
     let pair_ids: Vec<&str> = pairs.iter().map(|pair| pair.id.as_str()).collect();
-    let rows: Vec<(String, Uuid, i64, i64, i64)> = sqlx::query_as(
+    let rows: Vec<(String, Uuid, i64, i64, i64, Option<String>)> = sqlx::query_as(
         "SELECT l.pair_id, l.child_session_uuid, l.child_turn_id, \
                 COALESCE(CASE WHEN l.child_turn_id >= 0 THEN ct.event_count::BIGINT \
                               ELSE cs.total_event_count END, 0), \
-                COALESCE(CASE WHEN l.child_turn_id >= 0 THEN 1 ELSE cs.turn_count END, 0) \
+                COALESCE(CASE WHEN l.child_turn_id >= 0 THEN 1 ELSE cs.turn_count END, 0), \
+                (SELECT left(concat_ws(' ', o.name, coalesce(o.input->>'cmd', o.input->>'command', \
+                         o.input->>'description', o.input->>'path', o.input->>'file_path')), 180) FROM timeline_operations o \
+                  WHERE o.session_uuid = l.child_session_uuid AND (l.child_turn_id < 0 OR o.turn_id = l.child_turn_id) \
+                  ORDER BY o.turn_id DESC, o.operation_ord DESC LIMIT 1) \
            FROM timeline_child_links l \
            LEFT JOIN timeline_session_state cs \
                   ON l.child_turn_id < 0 AND cs.session_uuid = l.child_session_uuid \
@@ -179,12 +183,13 @@ pub(super) async fn attach_subagents(
     .await
     .context("load child references")?;
     let mut by_pair: HashMap<String, TimelineSubagent> = HashMap::new();
-    for (pair_id, child, child_turn_id, event_count, turn_count) in rows {
+    for (pair_id, child, child_turn_id, event_count, turn_count, latest_operation) in rows {
         if event_count <= 0 {
             continue;
         }
         let entry = by_pair.entry(pair_id).or_insert_with(|| TimelineSubagent {
             title: String::new(),
+            latest_operation: None,
             event_count: 0,
             turn_count: 0,
             session_uuid: Some(child),
@@ -192,6 +197,9 @@ pub(super) async fn attach_subagents(
         });
         if entry.session_uuid != Some(child) {
             continue;
+        }
+        if latest_operation.is_some() {
+            entry.latest_operation = latest_operation;
         }
         if child_turn_id >= 0 {
             entry.turn_ids.push(child_turn_id);

@@ -14,6 +14,7 @@ import type {
 import { appCommands } from "../state/AppCommands";
 import { Sigil, Tooltip } from "./ui";
 import { DoraMetrics } from "./DoraMetrics";
+import { ToolOutcomes } from "./ToolOutcomes";
 import "./MetricsPane.css";
 
 const REFRESH_MS = 60_000;
@@ -101,6 +102,7 @@ export function MetricsPane({
           <FlowSection data={data} active={active} />
           <GitSection data={data} />
           <ChurnSection data={data} />
+          <ToolOutcomes />
         </div>
       )}
     </div>

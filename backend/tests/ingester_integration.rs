@@ -619,7 +619,7 @@ async fn claude_agent_spawn_projects_subagent_onto_parent_pair() {
         .unwrap();
     writeln!(
         child_file,
-        r#"{{"type":"assistant","timestamp":"2025-01-01T00:00:08Z","uuid":"s-a2","parentUuid":"s-a1","isSidechain":true,"agentId":"abc123","message":{{"role":"assistant","content":[{{"type":"text","text":"more"}}]}}}}"#
+        r#"{{"type":"assistant","timestamp":"2025-01-01T00:00:08Z","uuid":"s-a2","parentUuid":"s-a1","isSidechain":true,"agentId":"abc123","message":{{"role":"assistant","content":[{{"type":"text","text":"more"}},{{"type":"tool_use","id":"child-read","name":"Read","input":{{"file_path":"src/ingest.rs"}}}}]}}}}"#
     )
     .unwrap();
     Ingester::new().tick(&pool, &fx.config()).await.unwrap();
@@ -634,6 +634,14 @@ async fn claude_agent_spawn_projects_subagent_onto_parent_pair() {
     .unwrap()
     .unwrap();
     assert_eq!(turn.tool_pairs[0].subagent.as_ref().unwrap().event_count, 3);
+    assert!(turn.tool_pairs[0]
+        .subagent
+        .as_ref()
+        .unwrap()
+        .latest_operation
+        .as_deref()
+        .unwrap()
+        .ends_with("src/ingest.rs"));
 }
 
 #[tokio::test]

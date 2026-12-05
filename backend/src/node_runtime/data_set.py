@@ -18,6 +18,11 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def require_field(fields, name):
+    if name not in fields:
+        raise ValueError(f"unknown field: {name}. Available fields: {', '.join(fields)}")
+
+
 def unique_object(pairs):
     result = {}
     for name, value in pairs:
@@ -127,7 +132,8 @@ def select(schema, rows, args, include_revisions=True):
     columns = args.get("columns", list(schema["fields"]))
     require(isinstance(where, dict) and isinstance(missing, list) and isinstance(columns, list),
             "where must be an object and missing and columns must be lists")
-    require(all(k in schema["fields"] for k in [*where, *missing, *columns]), "unknown filter or column")
+    for name in [*where, *missing, *columns]:
+        require_field(schema["fields"], name)
     for field, value in where.items():
         check_value(schema["fields"][field], value, field)
     offset, limit = args.get("offset", 0), args.get("limit", 25)

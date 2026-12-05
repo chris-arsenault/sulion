@@ -127,6 +127,20 @@ definition, CSV/JSONL import and export, and filters. Use
 `sulion dataset delete PATH` to remove a document and its rows. Use
 `sulion upload SOURCE DESTINATION` to install a local file in the checkout.
 
+For source navigation, use `sulion-code pack PATH block=LINE`,
+`sulion-code locate 'behavior'`, and `sulion-code diagnostics PATH:1`.
+Use `sulion-code prepare PATH SNAPSHOT '[{"block":7,"new":"..."}]'` for a
+whole block starting on line 7, or supply `start` and `end` for a range.
+Apply the returned proposal through the native editor. `sulion artifact` reads
+JSON, SQLite and archive members.
+`sulion profile` reads sampled stacks and `sulion debug` opens a DAP adapter.
+`sulion job events NAME --follow --after SEQUENCE` streams the next records
+through exit. For one background notification, use `sulion job wait NAME match --after SEQUENCE`.
+`sulion ci` reads Actions jobs for a commit and `sulion conflict` selects a conflict region.
+`sulion-retrieve operation SESSION TURN NUMBER` reopens a recorded result.
+Use `sulion-retrieve search 'phrase' --include user-only` for original prompts.
+
+
 Write short guidance from the request with `--outcome`, repeatable `--principle`,
 and repeatable `--assumption` on `start`, `branch`, or `update`. State the user
 benefit, decision rules with reasons, and beliefs that evidence could invalidate.

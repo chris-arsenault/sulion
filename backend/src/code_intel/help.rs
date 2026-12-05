@@ -6,21 +6,23 @@ Usage:
   sulion-code [--json] [--budget small|normal|large] <command> ...
 
 Commands:
-  help
-  status
-  index-status
+  help | status | index-status
   refresh [path]
   outline [path]
-  find <symbol-or-name>
+  prepare <path> <snapshot> <hunks-json> | prepare - [--action N]
+    hunks: [{"block":7,"new":"..."}] or [{"start":7,"end":10,"new":"..."}]
+  find <symbol-or-name> | locate '<behavior>'
   def <path:line[:col] | symbol-id>
   refs <path:line[:col] | symbol-id>
+  implementation | type-def | hover <path:line[:col] | symbol-id>
+  rename <target> <new-name> | actions <target> | diagnostics <path:1>
   search <lang> <pattern> [path]
   patch <lang> <pattern> <rewrite> [path]
-  pack <path:line-line | symbol-id>
+  pack <file | path:line-line | symbol-id> [1-8,20-24 | block=N]
 
 Rules:
   scope is inferred from cwd; cd to change root
-  patch returns a unified diff only
+  pipe patch or rename --json into sulion-code prepare - for native editing
   def/refs use persistent semantic language servers; fallback is explicit
 
 Start:
@@ -33,7 +35,7 @@ pub const OPTIONS: &[&str] = &["--json", "--budget small|normal|large"];
 
 pub const RULES: &[&str] = &[
     "scope is inferred from cwd; cd to change root",
-    "patch returns a unified diff only",
+    "pipe patch or rename --json into sulion-code prepare - for native editing",
     "def/refs use persistent semantic language servers; fallback is explicit",
 ];
 
@@ -45,6 +47,46 @@ pub const EXAMPLES: &[&str] = &[
 ];
 
 pub const COMMANDS: &[HelpCommand] = &[
+    HelpCommand {
+        name: "rename",
+        usage: "sulion-code rename <target> <new-name>",
+        summary: "request language-server workspace edits",
+    },
+    HelpCommand {
+        name: "actions",
+        usage: "sulion-code actions <target>",
+        summary: "read available language-server code actions",
+    },
+    HelpCommand {
+        name: "diagnostics",
+        usage: "sulion-code diagnostics <path:1>",
+        summary: "compare a fresh file diagnostic report with the previous read",
+    },
+    HelpCommand {
+        name: "prepare",
+        usage: "sulion-code prepare <path> <snapshot> <hunks-json> | prepare - [--action N]",
+        summary: "prepare an anchored replacement for the native editor",
+    },
+    HelpCommand {
+        name: "locate",
+        usage: "sulion-code locate '<behavior>'",
+        summary: "rank source passages for a behavior description",
+    },
+    HelpCommand {
+        name: "implementation",
+        usage: "sulion-code implementation <target>",
+        summary: "find implementations through the language server",
+    },
+    HelpCommand {
+        name: "type-def",
+        usage: "sulion-code type-def <target>",
+        summary: "find the type definition through the language server",
+    },
+    HelpCommand {
+        name: "hover",
+        usage: "sulion-code hover <target>",
+        summary: "read language-server documentation and types",
+    },
     HelpCommand {
         name: "help",
         usage: "sulion-code help",
@@ -93,12 +135,12 @@ pub const COMMANDS: &[HelpCommand] = &[
     HelpCommand {
         name: "patch",
         usage: "sulion-code patch <lang> <pattern> <rewrite> [path]",
-        summary: "return a unified diff for a structural rewrite",
+        summary: "preview a structural rewrite and prepare its matched native edits",
     },
     HelpCommand {
         name: "pack",
-        usage: "sulion-code pack <path:line-line | symbol-id>",
-        summary: "return a budgeted context bundle",
+        usage: "sulion-code pack <file | path:line-line | symbol-id> [1-8,20-24 | block=N]",
+        summary: "read versioned source by file, selection, or symbol with indexed context for ranges and symbols",
     },
 ];
 
@@ -139,7 +181,7 @@ mod tests {
     #[test]
     fn help_text_is_compact_and_teaches_one_entrypoint() {
         assert!(HELP_TEXT.contains("sulion-code help"));
-        assert!(HELP_TEXT.contains("patch returns a unified diff only"));
+        assert!(HELP_TEXT.contains("sulion-code prepare -"));
         assert!(HELP_TEXT.lines().count() <= 30);
         assert!(!HELP_TEXT.contains("sulion code "));
     }

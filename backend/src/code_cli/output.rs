@@ -12,7 +12,50 @@ pub(super) fn print_text(command: &CodeCommand, body: &Value) {
         CodeCommand::Refs { .. } => print_reference_results(body),
         CodeCommand::Search { .. } => print_search_results(body),
         CodeCommand::Patch { .. } => print_patch(body),
-        CodeCommand::Pack { .. } => print_pack(body),
+        CodeCommand::Pack { .. } if body.get("bundle").is_some() => print_pack(body),
+        CodeCommand::Locate { .. } => {
+            print_warnings(body);
+            println!(
+                "{} ranking across {} files",
+                text(body, "ranking"),
+                number(body, "files_considered")
+            );
+            for p in body["results"].as_array().into_iter().flatten() {
+                if let Some(score) = p["relevance"].as_u64() {
+                    print!("[{score}/100] ");
+                }
+                println!(
+                    "{}:{}-{}\n{}",
+                    text(p, "path"),
+                    number(p, "start"),
+                    number(p, "end"),
+                    text(p, "text")
+                );
+            }
+            if let Some(coverage) = body["model_coverage"].as_object() {
+                println!(
+                    "Screened {} paths and reviewed {} passages.",
+                    coverage["paths_screened"], coverage["passages_reviewed"]
+                );
+            }
+        }
+        CodeCommand::Inspect { .. } => {
+            if let Some(report) = body.get("report") {
+                print_json(report);
+            } else if let Some(text) = body["hover"].as_str() {
+                println!("{text}");
+            } else {
+                print_symbol_results(body);
+            }
+        }
+        CodeCommand::Pack { .. } => {
+            println!("{} ({})", text(body, "path"), text(body, "parse_status"));
+            println!("snapshot {}", text(body, "snapshot"));
+            print_source_lines(body);
+            if body["truncated"] == true {
+                println!("More source available. Use an explicit line range to continue.");
+            }
+        }
         CodeCommand::Help => unreachable!("help is handled locally"),
     }
 }
@@ -220,6 +263,7 @@ fn print_patch(body: &Value) {
 fn print_pack(body: &Value) {
     print_warnings(body);
     let bundle = &body["bundle"];
+    println!("snapshot {}", text(body, "snapshot"));
     let target = &bundle["target"];
     println!(
         "pack: {} {} budget={} confidence={} freshness={}",
@@ -238,8 +282,10 @@ fn print_pack(body: &Value) {
             format_range(&primary["range"])
         );
     }
-    println!("excerpt: {}", format_range(&bundle["excerpt"]["range"]));
-    if let Some(excerpt) = optional_text(&bundle["excerpt"], "text") {
+    if let Some(overview) = bundle["excerpt"].get("overview") {
+        print_source_lines(overview);
+    } else if let Some(excerpt) = optional_text(&bundle["excerpt"], "text") {
+        println!("excerpt: {}", format_range(&bundle["excerpt"]["range"]));
         if !excerpt.is_empty() {
             println!("{excerpt}");
         }
@@ -248,6 +294,20 @@ fn print_pack(body: &Value) {
     print_count("imports", &bundle["imports"]);
     print_count("references", &bundle["references"]);
     print_count("nearby_tests", &bundle["nearby_tests"]);
+}
+
+fn print_source_lines(body: &Value) {
+    for row in body["lines"].as_array().into_iter().flatten() {
+        println!("{} {}", number(row, "line"), text(row, "text"));
+    }
+    if let Some(gaps) = body["omitted"].as_array().filter(|gaps| !gaps.is_empty()) {
+        let ranges = gaps
+            .iter()
+            .map(|g| format!("{}-{}", g[0], g[1]))
+            .collect::<Vec<_>>()
+            .join(",");
+        println!("Omitted lines: {ranges}");
+    }
 }
 
 fn print_envelope(body: &Value) {

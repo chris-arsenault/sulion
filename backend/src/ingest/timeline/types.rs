@@ -321,6 +321,8 @@ pub struct TimelineToolResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimelineSubagent {
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_operation: Option<String>,
     pub event_count: usize,
     #[serde(default)]
     pub turn_count: usize,

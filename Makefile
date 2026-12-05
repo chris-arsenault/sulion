@@ -1,6 +1,6 @@
-.PHONY: ci validate-deploy validate-nix test-nix lint-rust fmt-rust test-rust test-rust-integration test-storage-maintenance lint-ts typecheck-ts test-ts e2e e2e-install screenshots
+.PHONY: ci validate-deploy validate-nix test-nix lint-rust fmt-rust test-rust test-rust-integration test-storage-maintenance test-workspace-tools lint-ts typecheck-ts test-ts e2e e2e-install screenshots
 
-ci: validate-deploy lint-rust fmt-rust test-rust test-storage-maintenance lint-ts typecheck-ts test-ts
+ci: validate-deploy lint-rust fmt-rust test-rust test-storage-maintenance test-workspace-tools lint-ts typecheck-ts test-ts
 
 validate-deploy:
 	# Every binary CI builds for an image must actually be copied into it.
@@ -67,6 +67,9 @@ test-rust-integration:
 
 test-storage-maintenance:
 	python3 -B -m unittest discover -s backend/tests -p 'test_storage_maintenance.py'
+
+test-workspace-tools:
+	cd backend/tests && python3 -B -m unittest test_artifact_cli test_job_events test_prepare_edit test_profile_read
 
 lint-ts:
 	cd frontend && pnpm exec eslint .

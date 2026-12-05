@@ -373,7 +373,7 @@ function TaskRenderer({
 }) {
   const agent = str(input.agent);
   const description = str(input.description);
-  const prompt = str(input.prompt);
+  const prompt = str(input.message) || str(input.prompt);
   return (
     <div className="tr tr--task">
       <div>
@@ -381,7 +381,7 @@ function TaskRenderer({
         {agent && <span className="tr-agent"> · {agent}</span>}
       </div>
       {description && <div className="tr-desc">{description}</div>}
-      {prompt && <pre className="tr-code">{preview(prompt, 20)}</pre>}
+      {prompt && <pre className="tr-code">{prompt}</pre>}
       <FileTouchList touches={fileTouches} />
     </div>
   );

@@ -717,6 +717,7 @@ export interface TimelineFileTouch {
  * `getSessionTurns`. */
 export interface TimelineSubagent {
   title: string;
+  latest_operation?: string | null;
   event_count: number;
   turn_count: number;
   session_uuid?: string | null;

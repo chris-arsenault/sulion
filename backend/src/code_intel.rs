@@ -13,11 +13,13 @@ use tokio::sync::Mutex;
 use crate::db::{self, Pool};
 
 pub mod api;
+mod edit;
 pub mod help;
 pub mod indexer;
 pub mod lsp;
 pub mod navigation;
 pub mod parser;
+pub(crate) mod shape;
 pub mod structural;
 pub mod symbols;
 

@@ -141,6 +141,15 @@ impl SymbolExtractor<'_> {
     ) -> Option<SymbolSeed> {
         match self.parsed.language {
             SourceLanguage::Rust => self.rust_symbol_seed(node, parent_qualified_name),
+            SourceLanguage::Python => {
+                let kind = match node.kind() {
+                    "function_definition" => "function",
+                    "class_definition" => "class",
+                    _ => return None,
+                };
+                let (name, name_node) = named_child_text_and_node(node, "name", self.source)?;
+                Some(self.seed_from_node(kind, name, name_node, node, parent_qualified_name))
+            }
             SourceLanguage::TypeScript | SourceLanguage::Tsx | SourceLanguage::JavaScript => {
                 self.javascript_family_symbol_seed(node, parent_qualified_name)
             }
@@ -148,6 +157,24 @@ impl SymbolExtractor<'_> {
             SourceLanguage::Yaml => self.yaml_symbol_seed(node, parent_qualified_name),
             SourceLanguage::Toml => self.toml_symbol_seed(node, parent_qualified_name),
             SourceLanguage::Markdown => self.markdown_symbol_seed(node, parent_qualified_name),
+            SourceLanguage::Bash if node.kind() == "function_definition" => {
+                let (name, name_node) = named_child_text_and_node(node, "name", self.source)?;
+                Some(self.seed_from_node("function", name, name_node, node, parent_qualified_name))
+            }
+            SourceLanguage::Sql if node.kind().starts_with("create_") => {
+                let mut cursor = node.walk();
+                let name_node = node
+                    .named_children(&mut cursor)
+                    .find(|child| child.kind() == "object_reference")?;
+                Some(self.seed_from_node(
+                    node.kind(),
+                    node_text(name_node, self.source),
+                    name_node,
+                    node,
+                    parent_qualified_name,
+                ))
+            }
+            SourceLanguage::Sql | SourceLanguage::Bash => None,
         }
     }
 
@@ -411,6 +438,7 @@ fn reference_key(name: &str, range: SourceRange) -> ReferenceKey {
 
 fn is_reference_identifier(language: SourceLanguage, node: Node<'_>) -> bool {
     match language {
+        SourceLanguage::Python => node.kind() == "identifier",
         SourceLanguage::Rust => matches!(
             node.kind(),
             "identifier" | "type_identifier" | "field_identifier"
@@ -426,6 +454,8 @@ fn is_reference_identifier(language: SourceLanguage, node: Node<'_>) -> bool {
             )
         }
         SourceLanguage::Json
+        | SourceLanguage::Bash
+        | SourceLanguage::Sql
         | SourceLanguage::Yaml
         | SourceLanguage::Toml
         | SourceLanguage::Markdown => false,

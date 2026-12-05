@@ -16,11 +16,15 @@ pub(super) fn initialization_options(spec: ServerSpec) -> Value {
             "checkOnSave": true,
             "check": { "command": "check", "allTargets": true }
         }),
+        // During project loading the TS syntax server may return single-file
+        // rename/refs results. Sulion advertises these operations as semantic.
+        "typescript" => json!({"tsserver":{"useSyntaxServer":"never"}}),
         _ => Value::Null,
     }
 }
 
 pub(super) struct LspTransport {
+    pub(super) reports: tokio::sync::watch::Sender<HashMap<String, Value>>,
     stdin: Arc<AsyncMutex<ChildStdin>>,
     pending: PendingResponses,
     next_id: AtomicI64,
@@ -61,12 +65,15 @@ impl LspTransport {
             .ok_or_else(|| anyhow!("{} stdout unavailable", spec.command))?;
         let stdin = Arc::new(AsyncMutex::new(stdin));
         let pending = Arc::new(AsyncMutex::new(HashMap::new()));
+        let (reports, _) = tokio::sync::watch::channel(HashMap::new());
         let reader = tokio::spawn(read_loop(
             BufReader::new(stdout),
             stdin.clone(),
             pending.clone(),
+            reports.clone(),
         ));
         Ok(Self {
+            reports,
             stdin,
             pending,
             next_id: AtomicI64::new(1),
@@ -130,6 +137,7 @@ pub(super) async fn read_loop(
     mut stdout: BufReader<ChildStdout>,
     stdin: Arc<AsyncMutex<ChildStdin>>,
     pending: PendingResponses,
+    reports: tokio::sync::watch::Sender<HashMap<String, Value>>,
 ) {
     loop {
         let message = match read_message(&mut stdout).await {
@@ -139,6 +147,14 @@ pub(super) async fn read_loop(
                 return;
             }
         };
+        if message["method"] == "textDocument/publishDiagnostics" {
+            if let Some(uri) = message["params"]["uri"].as_str() {
+                reports.send_modify(|state| {
+                    state.insert(uri.to_owned(), message["params"].clone());
+                });
+            }
+            continue;
+        }
         if is_server_request(&message) {
             let _ = respond_to_server_request(&stdin, &message).await;
             continue;

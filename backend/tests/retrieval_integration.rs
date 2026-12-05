@@ -166,6 +166,122 @@ async fn context_defaults_to_repo_scope_from_header() {
 }
 
 #[tokio::test]
+async fn reopen_an_operation_and_find_only_the_original_archived_prompt() {
+    let pool = fresh_pool().await;
+    let session = seed_retrieval_fixture(&pool).await;
+    let h = Harness::new(pool.clone()).await;
+    let url = format!(
+        "{}/v1/operations?agent_session_uuid={session}&turn_id=10&operation_ord=0",
+        h.base
+    );
+    let operation: serde_json::Value = h
+        .auth(h.client.get(&url))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(operation["status"], "retained");
+    assert_eq!(
+        operation["content"],
+        "command output mentions retrieval api"
+    );
+    sqlx::query("UPDATE claude_sessions SET purged_at = NOW() WHERE session_uuid=$1")
+        .bind(session)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let operation: serde_json::Value = h
+        .auth(h.client.get(&url))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(operation["status"], "archived");
+    assert!(operation["content"].is_null());
+    for (q, expected_count) in [("build retrieval", 1), ("assistant evidence", 0)] {
+        let response: serde_json::Value = h
+            .auth(h.client.get(format!("{}/v1/search", h.base)).query(&[
+                ("q", q),
+                ("scope", "repo"),
+                ("repo", "sulion"),
+                ("search_mode", "lexical"),
+                ("include", "user-only"),
+            ]))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let hits = response["results"].as_array().unwrap();
+        assert_eq!(hits.len(), expected_count);
+        if let Some(hit) = hits.first() {
+            assert_eq!(hit["source_kind"], "user_prompt");
+            assert_eq!(hit["snippet"], "build retrieval");
+        }
+    }
+}
+
+#[tokio::test]
+async fn observed_command_outcomes_include_rejections_inside_successful_shells() {
+    let pool = fresh_pool().await;
+    let session = seed_retrieval_fixture(&pool).await;
+    for (i, (command, exit, output)) in [
+        (
+            "sulion plan patch ... | head",
+            0,
+            "sulion plan: select the plan and reason once for the whole batch",
+        ),
+        (
+            "cargo fmt && cargo test",
+            101,
+            "assertion failed: expected 2\ntest result: FAILED",
+        ),
+        ("rg --files missing", 1, ""),
+        (
+            "with-cred -- gh run list",
+            66,
+            "with-cred: denied (pty, tool, secret_id)",
+        ),
+    ]
+    .iter()
+    .enumerate()
+    {
+        sqlx::query("INSERT INTO timeline_operations(session_uuid,turn_id,operation_ord,pair_id,name,input,result_content,result_payload)
+          VALUES ($1,10,$2,$3,'exec_command',$4,$5,$6)")
+            .bind(session).bind(i as i32+1).bind(format!("call-{i}")).bind(json!({"cmd":command}))
+            .bind(output).bind(json!({"exit_code":exit})).execute(&pool).await.unwrap();
+    }
+    let rows = serde_json::to_value(sulion::metrics::tool_outcomes(&pool).await.unwrap()).unwrap();
+    for expected in [
+        "Plan command rejected",
+        "Test failed",
+        "Negative lookup",
+        "Credential denied",
+    ] {
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["outcome"] == expected)
+            .unwrap();
+        assert_eq!(row["calls"], 1);
+        assert_eq!(row["tool_total"], 5);
+        assert_eq!(row["examples"][0]["session"], session.to_string());
+    }
+}
+
+#[tokio::test]
 async fn lexical_search_returns_assistant_evidence_in_current_repo() {
     let Some(_) = test_db_url() else {
         eprintln!("skipping: SULION_TEST_DB not set");

@@ -305,6 +305,58 @@ attached.
 
 ![Overview](screenshots/15-overview.png)
 
+## Reading workspace artifacts
+
+Agents can inspect project artifacts from the workspace terminal. For example,
+`sulion artifact build.zip` lists members. Append
+`--member results.json --pointer /tests --offset 25` to read the next page
+of test records. ZIP and tar member reads do not extract files.
+`sulion artifact project.sqlite --table runs --schema` lists columns.
+Replace `--schema` with `--where status=failed` to read matching rows.
+These commands return JSON that names the source, selection, and next offset.
+
+### Runtime evidence
+
+Run `sulion job run NAME --ready REGEX --match REGEX -- COMMAND ...` in
+the harness's background command tool. Readiness, subscribed line matches and
+the process exit appear as separate JSON events. A background subscription
+such as `sulion job wait NAME ready` finishes when that event arrives. The
+harness can deliver its background tool result while the agent continues other
+work. The command's output buffering determines when lines become observable.
+Every event includes a sequence number. After match 3, for example,
+`sulion job wait NAME match --after 3` waits for the next match. Start that
+wait in a background tool that delivers completion to the agent. To receive
+all later events through exit in one subscription, run
+`sulion job events NAME --after 3 --follow`. Each subscriber has its own cursor.
+Use `sulion job events NAME` for the event history and `sulion job tail NAME`
+for the latest output. Each run uses a fresh name in the current terminal.
+
+`sulion profile PATH --limit 10` ranks recorded V8 CPU or macOS sample
+stacks by their self time or sample count. The result names its unit and
+includes source locations when the capture supplies them.
+
+`sulion debug gdb -q -nx -i=dap` opens a workspace debugger. Pass another
+installed stdio DAP adapter to use that adapter's launch or attach options.
+The command initializes the adapter and streams its responses and events.
+Send one JSON request per line. For GDB, send `launch` with a `program`,
+`setBreakpoints` with a source path and lines, then `configurationDone`.
+After a `stopped` event, use its thread ID for `stackTrace`, the returned
+frame ID for `scopes`, and the scope's `variablesReference` for `variables`.
+Send `continue` to resume and `disconnect` to close. For example,
+`{"command":"stackTrace","arguments":{"threadId":1}}`.
+
+### CI and conflicts
+
+`sulion ci` looks up Actions runs for HEAD. Pass a revision to read another
+commit. Failed runs include their jobs and URLs. Use
+`sulion ci REVISION --log JOB_ID` to open that job's log. In managed
+environments the command runs GitHub reads through `with-cred`.
+
+`sulion conflict` lists unmerged files in the checkout. Supply a path to
+list its regions and a region number to read both sides, the common base when
+present, and the exact old text. Pass this region and its snapshot to
+`sulion-code prepare` and apply the replacement with the native editor.
+
 ## Metrics and background jobs
 
 Open **Metrics** from Overview to inspect input, cached input, and output
@@ -312,6 +364,13 @@ tokens, daily usage, and model-attributed cost estimates. Input includes cache
 writes and excludes cache reads. Prices are the displayed catalog's
 standard-tier API rates applied to recorded usage, not subscription charges or
 historical invoices. Unknown model prices leave totals visibly incomplete.
+
+**Tool outcomes** counts retained calls per tool over seven days. Expand an
+outcome to open one of its recent calls, including the full input and result.
+When recorded evidence cannot establish an outcome, the count is shown separately.
+In Overview, a child assignment opens its originating timeline call. The parent
+turn's task row opens the full assignment and the child transcript. Expand the
+routed agent reply in that timeline to read the delivered message.
 
 The same view shows Git activity, file-write hotspots, and plan flow. Branch
 plans contribute leaf phases to their root's burndown without double-counting

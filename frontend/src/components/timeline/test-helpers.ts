@@ -166,6 +166,7 @@ export function makeSubagent(
 ): TimelineSubagent {
   return {
     title: overrides.title ?? "Agent log",
+    latest_operation: overrides.latest_operation,
     event_count: overrides.event_count ?? 0,
     turn_count: overrides.turn_count ?? 0,
     session_uuid: overrides.session_uuid ?? "child-session",

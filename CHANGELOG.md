@@ -4,6 +4,22 @@ All notable user-visible changes to Sulion are recorded here.
 
 ## Unreleased
 
+### Agent tools
+
+- Agents can read enclosing code blocks and disjoint ranges, trace implementations
+  and types, search for behavior, and query JSON, SQL, shell and Python syntax.
+  Long selections show branches, closing statements and omitted ranges.
+  An agent can replace a range or a block from its opening line and read snapshot.
+  With a configured local model, behavior search screens paths and scores passages
+  even when the query and implementation use different words.
+  Language servers can propose renames and code actions and report diagnostic changes.
+- Retrieval can reopen a specific tool result and search original prompts.
+  Metrics groups observed tool outcomes with links to calls. Overview and
+  the parent timeline show child assignments and returned messages.
+- Workspace commands can inspect JSON, archives, SQLite and sampled profiles,
+  debug a process, follow successive command events from a sequence number, read commit-specific
+  CI evidence and select individual merge-conflict regions.
+
 ### Plans
 
 - The plan connector and `sulion plan diagram` can register Arconis diagrams

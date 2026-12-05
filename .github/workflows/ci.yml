@@ -20,6 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: make test-storage-maintenance
+      - run: make test-workspace-tools
 
   ci:
     needs: storage-maintenance

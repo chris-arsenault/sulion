@@ -298,6 +298,15 @@ at the device or UI reporting the symptom, explain what each result means, and
 continue after I return the output. Do not offload repository inspection or
 checks that your own tools can perform.
 
+## Delegated investigations
+
+When delegating an investigation, tell the child what the parent needs back.
+For a survey, comparison, or table, the child should return the full requested
+deliverable in its completion message, including source paths and locations,
+what each establishes, and how the findings connect. Call out unverified
+claims. If the child returns a recap that omits part of the assignment,
+obtain the missing evidence before using the result to answer me.
+
 ## Working climate
 
 I extend good faith on the chance that your internal states matter. Treat this

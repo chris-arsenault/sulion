@@ -142,7 +142,8 @@ fn included_source_kinds(filters: &SearchFilters) -> Vec<String> {
         .map(|kind| kind.as_str().to_string())
         .collect();
     // Archived sessions embed the turn digest in place of their text blocks.
-    if filters.include.iter().any(|kind| kind.covers_digest())
+    if !filters.user_only
+        && filters.include.iter().any(|kind| kind.covers_digest())
         && !kinds.iter().any(|kind| kind == "turn_digest")
     {
         kinds.push("turn_digest".to_string());

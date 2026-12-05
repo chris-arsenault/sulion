@@ -24,9 +24,96 @@ use crate::db::Pool;
 
 #[derive(Debug, Deserialize)]
 pub(super) struct NavigationQuery {
+    new_name: Option<String>,
     cwd: Option<String>,
     target: Option<String>,
     budget: Option<String>,
+}
+
+pub(super) async fn inspect_route(
+    State(state): State<Arc<CodeIntelState>>,
+    headers: HeaderMap,
+    axum::extract::Path(action): axum::extract::Path<String>,
+    Query(query): Query<NavigationQuery>,
+) -> Result<Json<serde_json::Value>, CodeIntelError> {
+    use crate::code_intel::lsp::LspRequestKind;
+    use serde_json::json;
+    let kind = match action.as_str() {
+        "implementation" => LspRequestKind::Implementation,
+        "type-def" => LspRequestKind::TypeDefinition,
+        "hover" => LspRequestKind::Hover,
+        "rename" => LspRequestKind::Rename(
+            clean_str(query.new_name.as_deref())
+                .ok_or_else(|| CodeIntelError::bad_request("rename requires a new name"))?,
+        ),
+        "actions" => LspRequestKind::Actions,
+        "diagnostics" => LspRequestKind::Diagnostics,
+        _ => return Err(CodeIntelError::bad_request("unknown navigation action")),
+    };
+    let budget = Budget::parse(query.budget.as_deref())?;
+    let cwd = query.cwd.as_deref();
+    let value = clean_str(query.target.as_deref())
+        .ok_or_else(|| CodeIntelError::bad_request("missing navigation target"))?;
+    let position = match parse_navigation_target(value).map_err(CodeIntelError::bad_request)? {
+        NavigationTarget::Position(position) => position,
+        NavigationTarget::SymbolId(id) => {
+            let target = resolve_target(&state.config.allowed_roots, &headers, cwd, None)?;
+            let root_id = load_root_id(&state.pool, &target.root).await?;
+            load_symbol_navigation_target(&state.pool, root_id, &id)
+                .await?
+                .ok_or_else(|| CodeIntelError::not_found(format!("symbol not found: {id}")))?
+                .position
+        }
+    };
+    let target = resolve_position_target(&state.config.allowed_roots, &headers, cwd, &position)?;
+    let col = if matches!(kind, LspRequestKind::Diagnostics) {
+        1
+    } else {
+        lsp_column(&target, &position)
+            .await?
+            .ok_or_else(|| CodeIntelError::bad_request("no identifier on target line"))?
+    };
+    let mut reply = json!({"schema_version": SCHEMA_VERSION, "command": action, "root": RootView::from_spec(&target.root), "results": [], "warnings": [], "truncated": false});
+    match state
+        .lsp
+        .request_locations(&target.root, &target.target_path, position.line, col, kind)
+        .await
+    {
+        SemanticResponse::Results(locations) => {
+            let limit = budget.result_limit() as usize;
+            reply["truncated"] = json!(locations.len() > limit);
+            reply["results"] = json!(locations
+                .into_iter()
+                .take(limit)
+                .map(|location| SymbolResult::semantic_location(&action, value, &location))
+                .collect::<Vec<_>>());
+            reply["confidence"] = json!("semantic");
+        }
+        SemanticResponse::Hover(text) => {
+            reply["hover"] = json!(text);
+            reply["confidence"] = json!("semantic");
+        }
+        SemanticResponse::Report(mut report) => {
+            if matches!(kind, LspRequestKind::Rename(_) | LspRequestKind::Actions) {
+                let root = target.root.path.clone();
+                report = tokio::task::spawn_blocking(move || {
+                    super::workspace_edits::add_native_context(&root, &mut report);
+                    report
+                })
+                .await
+                .map_err(anyhow::Error::from)?;
+            }
+            reply["report"] = report;
+            reply["confidence"] = json!("semantic");
+        }
+        SemanticResponse::Empty => {
+            reply["warnings"] = json!(["Language server returned no result"])
+        }
+        SemanticResponse::Failed { reason }
+        | SemanticResponse::Unavailable { reason }
+        | SemanticResponse::Unsupported { reason } => reply["warnings"] = json!([reason]),
+    }
+    Ok(Json(reply))
 }
 
 pub(super) async fn def_route(

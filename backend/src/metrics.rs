@@ -28,6 +28,21 @@ pub use flow::{BurndownDay, CfdDay, FlowMetrics, PlanBurndown, ThroughputWeek};
 const DAILY_WINDOW_DAYS: i64 = 14;
 const CHURN_MIN_TURNS: i64 = 3;
 
+#[derive(Serialize, sqlx::FromRow)]
+pub struct ToolOutcome {
+    tool: String,
+    outcome: String,
+    calls: i64,
+    tool_total: i64,
+    examples: serde_json::Value,
+}
+
+pub async fn tool_outcomes(pool: &Pool) -> Result<Vec<ToolOutcome>, sqlx::Error> {
+    sqlx::query_as(include_str!("metrics/tool_outcomes.sql"))
+        .fetch_all(pool)
+        .await
+}
+
 // ─── Response shape ─────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize)]

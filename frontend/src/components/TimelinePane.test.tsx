@@ -398,17 +398,17 @@ describe("TimelinePane", () => {
     // Open the top-level agent log from the inspector's Task pair.
     await waitFor(() => expect(screen.getByText(/view agent log/i)).toBeDefined());
     await user.click(screen.getByText(/view agent log/i));
-    await waitFor(() => expect(screen.getByText("outer agent")).toBeDefined());
+    const modal = await screen.findByTestId("subagent-modal");
+    expect(within(modal).getByText("outer agent")).toBeDefined();
     expect(screen.queryByRole("button", { name: /parent agent/i })).toBeNull();
 
     // Drill into the nested Task's agent log; back returns to the parent.
-    const modal = screen.getByTestId("subagent-modal");
     await waitFor(() => expect(within(modal).getByText(/view agent log/i)).toBeDefined());
     await user.click(within(modal).getByText(/view agent log/i));
-    await waitFor(() => expect(screen.getByText("inner agent")).toBeDefined());
+    await waitFor(() => expect(within(screen.getByTestId("subagent-modal")).getByText("inner agent")).toBeDefined());
     await waitFor(() => expect(screen.getByText(/inner prompt/)).toBeDefined());
     await user.click(screen.getByRole("button", { name: /parent agent/i }));
-    await waitFor(() => expect(screen.getByText("outer agent")).toBeDefined());
+    await waitFor(() => expect(within(screen.getByTestId("subagent-modal")).getByText("outer agent")).toBeDefined());
   });
 
   it("shows the needs-input banner and routes to the terminal", async () => {

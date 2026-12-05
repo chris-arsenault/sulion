@@ -57,7 +57,8 @@ async fn search_inner(
             None
         }
     });
-    let include = parse_includes(include_raw)?;
+    let user_only = include_raw == Some("user-only");
+    let include = parse_includes(if user_only { Some("user") } else { include_raw })?;
     let limit = query.limit.unwrap_or(20).clamp(1, MAX_SEARCH_LIMIT);
     let context_query = ContextQuery {
         repo: query.repo.clone(),
@@ -70,6 +71,7 @@ async fn search_inner(
     let context = resolve_context(&state.pool, &headers, context_query, scope).await?;
 
     let filters = SearchFilters {
+        user_only,
         context: context.clone(),
         include,
         file_path: clean_opt(query.file_path),
@@ -154,7 +156,8 @@ async fn search_plan_hits(
     filters: &SearchFilters,
     transcript: &[SearchResult],
 ) -> Result<Vec<SearchHit>, RetrievalError> {
-    if !filters.include.iter().any(|kind| kind.covers_digest())
+    if filters.user_only
+        || !filters.include.iter().any(|kind| kind.covers_digest())
         || filters.file_path.is_some()
         || filters.tool_category.is_some()
         || filters.tool_name.is_some()
@@ -328,21 +331,22 @@ async fn lexical_digest_search(
     filters: &SearchFilters,
 ) -> Result<Vec<SearchResult>, RetrievalError> {
     let rows = sqlx::query(
-        "SELECT 'turn_digest' AS source_kind, \
+        "SELECT CASE WHEN $11 THEN 'user_prompt' ELSE 'turn_digest' END AS source_kind, \
                 tt.session_uuid, NULL::BIGINT AS byte_offset, NULL::INT AS block_ord, \
                 tt.end_timestamp AS timestamp, \
                 cs.agent, cs.pty_session_id, ps.repo AS pty_repo, asm.cwd, asm.model, \
-                tt.markdown AS text, \
-                (COALESCE(ts_rank_cd(to_tsvector('simple', tt.markdown), plainto_tsquery('simple', $1)), 0) \
+                document.text, \
+                (COALESCE(ts_rank_cd(to_tsvector('simple', document.text), plainto_tsquery('simple', $1)), 0) \
                  + CASE WHEN tt.user_prompt_text ILIKE '%' || $1 || '%' THEN 0.5 ELSE 0 END)::REAL AS lexical_score, \
                 tt.turn_id, tt.preview AS turn_preview, TRUE AS archived \
            FROM timeline_turns tt \
            JOIN claude_sessions cs ON cs.session_uuid = tt.session_uuid \
            LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
            LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
+          CROSS JOIN LATERAL (SELECT CASE WHEN $11::boolean THEN tt.user_prompt_text ELSE tt.markdown END AS text) document \
           WHERE cs.purged_at IS NOT NULL \
-            AND octet_length(tt.markdown) <= 1000000 \
-            AND (to_tsvector('simple', tt.markdown) @@ plainto_tsquery('simple', $1) \
+            AND octet_length(document.text) <= 1000000 \
+            AND (to_tsvector('simple', document.text) @@ plainto_tsquery('simple', $1) \
                  OR tt.user_prompt_text ILIKE '%' || $1 || '%') \
             AND ($2::UUID IS NULL OR tt.session_uuid = $2) \
             AND ($3::TEXT IS NULL OR COALESCE(ps.repo, CASE WHEN asm.cwd LIKE '/home/sulion/repos/%' THEN split_part(substr(asm.cwd, length('/home/sulion/repos/') + 1), '/', 1) WHEN asm.cwd LIKE '/home/sulion/workspaces/%' THEN split_part(substr(asm.cwd, length('/home/sulion/workspaces/') + 1), '/', 1) ELSE NULL END) = $3) \
@@ -373,6 +377,7 @@ async fn lexical_digest_search(
     .bind(filters.errors_only)
     .bind(filters.file_path.as_deref())
     .bind(filters.limit)
+    .bind(filters.user_only)
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -642,8 +647,14 @@ async fn finalize_results(
     results.truncate(limit as usize);
     for result in results {
         if let Some(turn_id) = result.turn_id {
-            result.evidence =
-                load_evidence(pool, result.agent_session_uuid, turn_id, include_low_value).await?;
+            result.evidence = load_evidence(
+                pool,
+                result.agent_session_uuid,
+                turn_id,
+                include_low_value,
+                Some(24),
+            )
+            .await?;
         }
     }
     Ok(())
@@ -654,6 +665,7 @@ pub(super) async fn load_evidence(
     session_uuid: Uuid,
     turn_id: i64,
     include_low_value: bool,
+    operation_limit: Option<i64>,
 ) -> Result<Option<EvidencePacket>, RetrievalError> {
     let low_value_tool_names = low_value_tool_names();
     let turn = sqlx::query(
@@ -671,7 +683,7 @@ pub(super) async fn load_evidence(
         return Ok(None);
     };
     let operation_rows = sqlx::query(
-        "SELECT name, operation_category, operation_type, is_error, result_is_error \
+        "SELECT operation_ord, name, operation_category, operation_type, is_error, result_is_error \
            FROM timeline_operations \
           WHERE session_uuid = $1 AND turn_id = $2 \
             AND ($3::BOOLEAN OR NOT ( \
@@ -680,12 +692,13 @@ pub(super) async fn load_evidence(
                  OR lower(COALESCE(operation_type, '')) = ANY($4::TEXT[]) \
             )) \
           ORDER BY operation_ord ASC \
-          LIMIT 24",
+          LIMIT $5",
     )
     .bind(session_uuid)
     .bind(turn_id)
     .bind(include_low_value)
     .bind(&low_value_tool_names)
+    .bind(operation_limit)
     .fetch_all(pool)
     .await?;
     // An archived turn's touches live in its digest, keyed the same way.
@@ -725,6 +738,7 @@ pub(super) async fn load_evidence(
         operations: operation_rows
             .into_iter()
             .map(|row| EvidenceOperation {
+                operation_ord: row.get("operation_ord"),
                 name: row.try_get("name").unwrap_or_default(),
                 operation_category: row.try_get("operation_category").ok().flatten(),
                 operation_type: row.try_get("operation_type").ok().flatten(),

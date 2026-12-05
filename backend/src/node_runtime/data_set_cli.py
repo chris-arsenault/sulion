@@ -57,7 +57,7 @@ def pair(text):
 
 
 def typed(fields, name, value):
-    require(name in fields, f"unknown field: {name}")
+    require_field(fields, name)
     kind = fields[name]["type"]
     if kind == "string":
         return value
@@ -85,7 +85,7 @@ def definition(opts):
         fields[name].setdefault("allowed", []).append(value)
     for item in opts.description:
         name, value = pair(item)
-        require(name in fields, f"unknown field: {name}")
+        require_field(fields, name)
         fields[name]["description"] = value
     return {"keys": opts.key, "fields": fields}
 
@@ -95,7 +95,7 @@ def assignments(fields, cells, clear=False):
     for cell in cells:
         if clear and "=" not in cell:
             name, value = cell, None
-            require(name in fields, f"unknown field: {name}")
+            require_field(fields, name)
         else:
             name, raw = pair(cell)
             value = typed(fields, name, raw)

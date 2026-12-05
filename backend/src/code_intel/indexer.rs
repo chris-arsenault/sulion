@@ -543,7 +543,7 @@ fn relative_path(root: &Path, path: &Path) -> anyhow::Result<String> {
     Ok(relative.to_string_lossy().replace('\\', "/"))
 }
 
-fn hash_bytes(bytes: &[u8]) -> String {
+pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
     let hash = digest::digest(&digest::SHA256, bytes);
     hash.as_ref()
         .iter()

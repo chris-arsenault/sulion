@@ -133,6 +133,7 @@ const COMPACT_INPUT: &str = "jsonb_strip_nulls(jsonb_build_object(\
     'file_path', left(input->>'file_path', 240), \
     'command', left(input->>'command', 240), 'cmd', left(input->>'cmd', 240), \
     'description', left(input->>'description', 240), 'agent', left(input->>'agent', 240), \
+    'task_name', left(input->>'task_name', 240), \
     'pattern', left(input->>'pattern', 240), 'url', left(input->>'url', 240), \
     'query', left(input->>'query', 240), \
     'plan_commands', (SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object( \
@@ -287,6 +288,51 @@ pub async fn operation_body(
         .context("operation not found")
 }
 
+enum OperationKey<'a> {
+    Pairs(&'a [String]),
+    Ordinal(i32),
+}
+
+async fn read_body_rows(
+    pool: &Pool,
+    session: Uuid,
+    turn: i64,
+    key: OperationKey<'_>,
+) -> anyhow::Result<Vec<Operation>> {
+    let mut query = sqlx::QueryBuilder::new(
+        "SELECT turn_id, operation_ord, pair_id, name, raw_name, operation_type, operation_category, \
+         input, result_content, result_payload, result_is_error, is_error, is_pending, changed_at \
+         FROM timeline_operations WHERE session_uuid = ");
+    query
+        .push_bind(session)
+        .push(" AND turn_id = ")
+        .push_bind(turn);
+    match key {
+        OperationKey::Pairs(ids) => {
+            query.push(" AND pair_id = ANY(").push_bind(ids).push(")");
+        }
+        OperationKey::Ordinal(ord) => {
+            query.push(" AND operation_ord = ").push_bind(ord);
+        }
+    }
+    query.push(" AND EXISTS (SELECT 1 FROM claude_sessions cs WHERE cs.session_uuid = timeline_operations.session_uuid AND cs.purged_at IS NULL)");
+    Ok(query.build_query_as().fetch_all(pool).await?)
+}
+
+pub(crate) async fn operation_by_number(
+    pool: &Pool,
+    session: Uuid,
+    turn: i64,
+    ordinal: i32,
+) -> anyhow::Result<Option<crate::ingest::timeline::TimelineToolPair>> {
+    read_body_rows(pool, session, turn, OperationKey::Ordinal(ordinal))
+        .await?
+        .into_iter()
+        .next()
+        .map(|op| super::build_operation_pair(op.row, &mut HashMap::new()))
+        .transpose()
+}
+
 pub async fn operation_bodies(
     pool: &Pool,
     session: Uuid,
@@ -298,11 +344,7 @@ pub async fn operation_bodies(
         "request one to sixteen operation bodies"
     );
     let generation = position(pool, session).await?.0;
-    let rows: Vec<Operation> = sqlx::query_as(
-        "SELECT turn_id, operation_ord, pair_id, name, raw_name, operation_type, operation_category, \
-         input, result_content, result_payload, result_is_error, is_error, is_pending, changed_at \
-         FROM timeline_operations WHERE session_uuid = $1 AND turn_id = $2 AND pair_id = ANY($3)"
-    ).bind(session).bind(turn).bind(pairs).fetch_all(pool).await?;
+    let rows = read_body_rows(pool, session, turn, OperationKey::Pairs(pairs)).await?;
     let values = rows
         .into_iter()
         .map(|row| {

@@ -11,6 +11,7 @@ use crate::cli_http::{
 };
 use crate::code_intel::help::{help_response, HELP_TEXT};
 
+mod anchors;
 mod output;
 #[cfg(test)]
 mod tests;
@@ -20,6 +21,9 @@ use output::{print_json, print_text};
 const DEFAULT_BUDGET: &str = "normal";
 
 pub async fn run(args: &[OsString]) -> anyhow::Result<i32> {
+    if args.first().is_some_and(|arg| arg == "prepare") {
+        return anchors::prepare(&args[1..]);
+    }
     let args = args
         .iter()
         .map(|arg| {
@@ -57,6 +61,11 @@ pub async fn run(args: &[OsString]) -> anyhow::Result<i32> {
     let client = crate::node_protocol::tls::control_http_client();
     match request_json(&client, &env, request).await {
         Ok(body) => {
+            if matches!(invocation.command, CodeCommand::Pack { .. }) {
+                if let Err(err) = anchors::remember(&body) {
+                    eprintln!("sulion-code: source snapshot unavailable for relocation: {err}");
+                }
+            }
             if invocation.json {
                 print_json(&body);
             } else {
@@ -131,7 +140,15 @@ enum CodeCommand {
     Outline {
         path: Option<String>,
     },
+    Inspect {
+        endpoint: &'static str,
+        target: String,
+        new_name: Option<String>,
+    },
     Find {
+        query: String,
+    },
+    Locate {
         query: String,
     },
     Def {
@@ -153,6 +170,7 @@ enum CodeCommand {
     },
     Pack {
         target: String,
+        selection: Option<String>,
     },
 }
 
@@ -168,10 +186,43 @@ impl CodeCommand {
             "index-status" => no_args(args, Self::IndexStatus, "sulion-code index-status"),
             "refresh" => optional_path(args, |path| Self::Refresh { path }, "refresh"),
             "outline" => optional_path(args, |path| Self::Outline { path }, "outline"),
+            "rename" => match args {
+                [target, name] => Ok(Self::Inspect {
+                    endpoint: "/v1/inspect/rename",
+                    target: target.clone(),
+                    new_name: Some(name.clone()),
+                }),
+                _ => Err(CliError::usage(
+                    "usage: sulion-code rename <target> <new-name>",
+                )),
+            },
+            "implementation" | "type-def" | "hover" | "actions" | "diagnostics" => {
+                let endpoint = match command {
+                    "implementation" => "/v1/inspect/implementation",
+                    "type-def" => "/v1/inspect/type-def",
+                    "actions" => "/v1/inspect/actions",
+                    "diagnostics" => "/v1/inspect/diagnostics",
+                    _ => "/v1/inspect/hover",
+                };
+                one_arg(
+                    args,
+                    |target| Self::Inspect {
+                        endpoint,
+                        target,
+                        new_name: None,
+                    },
+                    "sulion-code <implementation|type-def|hover> <path:line[:col] | symbol-id>",
+                )
+            }
             "find" => one_arg(
                 args,
                 |query| Self::Find { query },
                 "sulion-code find <symbol-or-name>",
+            ),
+            "locate" => one_arg(
+                args,
+                |query| Self::Locate { query },
+                "sulion-code locate '<behavior>'",
             ),
             "def" => one_arg(
                 args,
@@ -215,11 +266,15 @@ impl CodeCommand {
                     "usage: sulion-code patch <lang> <pattern> <rewrite> [path]",
                 )),
             },
-            "pack" => one_arg(
-                args,
-                |target| Self::Pack { target },
-                "sulion-code pack <path:line-line | symbol-id>",
-            ),
+            "pack" => match args {
+                [target, rest @ ..] if rest.len() <= 1 => Ok(Self::Pack {
+                    target: target.clone(),
+                    selection: rest.first().cloned(),
+                }),
+                _ => Err(CliError::usage(
+                    "sulion-code pack <file | range | symbol-id> [lines | block=N]",
+                )),
+            },
             other => Err(CliError::usage(format!("unknown command: {other}"))),
         }
     }
@@ -238,6 +293,14 @@ impl CodeCommand {
             Self::Outline { path } => {
                 CodeRequest::get("/v1/outline", query_with_path(cwd, budget, path.as_deref()))
             }
+            Self::Pack { target, selection } => {
+                let mut query = query_with_path(cwd, budget, None);
+                query.push(("target", target.clone()));
+                if let Some(selection) = selection {
+                    query.push(("selection", selection.clone()));
+                }
+                CodeRequest::get("/v1/pack", query)
+            }
             Self::Find { query } => CodeRequest::get(
                 "/v1/find",
                 vec![
@@ -246,6 +309,29 @@ impl CodeCommand {
                     ("q", query.clone()),
                 ],
             ),
+            Self::Locate { query } => CodeRequest::get(
+                "/v1/locate",
+                vec![
+                    ("cwd", cwd.to_owned()),
+                    ("q", query.clone()),
+                    ("budget", budget.to_owned()),
+                ],
+            ),
+            Self::Inspect {
+                endpoint,
+                target,
+                new_name,
+            } => {
+                let mut params = vec![
+                    ("cwd", cwd.to_owned()),
+                    ("budget", budget.to_owned()),
+                    ("target", target.clone()),
+                ];
+                if let Some(name) = new_name {
+                    params.push(("new_name", name.clone()));
+                }
+                CodeRequest::get(endpoint, params)
+            }
             Self::Def { target } => CodeRequest::get(
                 "/v1/def",
                 vec![
@@ -290,14 +376,6 @@ impl CodeCommand {
                     "path": path,
                 })),
             },
-            Self::Pack { target } => CodeRequest::get(
-                "/v1/pack",
-                vec![
-                    ("cwd", cwd.to_string()),
-                    ("budget", budget.to_string()),
-                    ("target", target.clone()),
-                ],
-            ),
         }
     }
 }

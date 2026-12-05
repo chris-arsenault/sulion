@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::Pool;
 
+pub mod cli;
 mod dora;
 pub use dora::reconcile as reconcile_repo_dora;
 
@@ -147,10 +148,58 @@ struct RunsResponse {
 
 #[derive(Deserialize)]
 struct WorkflowRun {
+    id: i64,
+    head_sha: String,
+    name: String,
     status: String,
     conclusion: Option<String>,
     html_url: String,
     updated_at: DateTime<Utc>,
+}
+
+/// The node polls one branch head; terminal queries page through an exact commit.
+/// Both consume the same Actions response under their own credential grant.
+enum RunsFor<'a> {
+    Branch(&'a str),
+    Commit { sha: &'a str, page: u8 },
+}
+
+impl RunsFor<'_> {
+    fn endpoint(&self, repo: &str) -> String {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        match self {
+            Self::Branch(branch) => {
+                query
+                    .append_pair("branch", branch)
+                    .append_pair("per_page", "1");
+            }
+            Self::Commit { sha, page } => {
+                query
+                    .append_pair("head_sha", sha)
+                    .append_pair("per_page", "100")
+                    .append_pair("page", &page.to_string());
+            }
+        }
+        format!("repos/{repo}/actions/runs?{}", query.finish())
+    }
+
+    fn decode(&self, bytes: &[u8]) -> anyhow::Result<Vec<WorkflowRun>> {
+        let body: RunsResponse =
+            serde_json::from_slice(bytes).context("decode GitHub Actions runs")?;
+        for run in &body.workflow_runs {
+            anyhow::ensure!(
+                run.html_url.starts_with(GITHUB_WEB_BASE),
+                "GitHub run URL is outside github.com"
+            );
+            if let Self::Commit { sha, .. } = self {
+                anyhow::ensure!(
+                    run.head_sha == *sha,
+                    "GitHub returned a run for another revision"
+                );
+            }
+        }
+        Ok(body.workflow_runs)
+    }
 }
 
 /// The broker credential id the CI poller registers on this host.
@@ -243,13 +292,14 @@ impl GithubCi {
         branch: &str,
         token: Option<&str>,
     ) -> anyhow::Result<RunLookup> {
+        let runs = RunsFor::Branch(branch);
         let mut request = self
             .http
             .get(format!(
-                "{}/repos/{owner}/{name}/actions/runs",
-                self.api_base
+                "{}/{}",
+                self.api_base,
+                runs.endpoint(&format!("{owner}/{name}"))
             ))
-            .query(&[("branch", branch), ("per_page", "1")])
             .header(ACCEPT, "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28");
         if let Some(token) = token {
@@ -273,16 +323,9 @@ impl GithubCi {
         if !status.is_success() {
             anyhow::bail!("GitHub Actions runs returned {status}");
         }
-        let body: RunsResponse = response
-            .json()
-            .await
-            .context("decode GitHub Actions runs")?;
-        let Some(run) = body.workflow_runs.into_iter().next() else {
+        let Some(run) = runs.decode(&response.bytes().await?)?.into_iter().next() else {
             return Ok(RunLookup::NoRuns);
         };
-        if !run.html_url.starts_with(GITHUB_WEB_BASE) {
-            anyhow::bail!("GitHub run URL is outside github.com");
-        }
         Ok(RunLookup::Run(RepoCiStatus {
             state: CiState::from_run(&run.status, run.conclusion.as_deref()),
             updated_at: run.updated_at,

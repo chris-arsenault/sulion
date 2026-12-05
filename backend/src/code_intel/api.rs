@@ -12,10 +12,13 @@ use serde::Deserialize;
 use sqlx::Row;
 use uuid::Uuid;
 
+mod locate;
 mod model;
 mod nav;
 mod pack;
+mod read;
 mod root;
+mod workspace_edits;
 
 use model::{
     confidence_for_summary, escape_like, freshness_for_summary, rows_to_symbol_results,
@@ -42,8 +45,10 @@ pub fn router() -> Router<Arc<CodeIntelState>> {
         .route("/v1/refresh", post(refresh_route))
         .route("/v1/outline", get(outline_route))
         .route("/v1/find", get(find_route))
+        .route("/v1/locate", get(locate::locate_route))
         .route("/v1/def", get(nav::def_route))
         .route("/v1/refs", get(nav::refs_route))
+        .route("/v1/inspect/:action", get(nav::inspect_route))
         .route("/v1/search", get(search_route))
         .route("/v1/patch", post(patch_route))
         .route("/v1/pack", get(pack::pack_route))
@@ -226,7 +231,11 @@ async fn outline_route(
             target.target_path.display()
         )));
     }
-    let summary = load_index_summary(&state.pool, &target.root).await?;
+    let file = target
+        .relative_path
+        .as_deref()
+        .filter(|_| target.kind == TargetKind::File);
+    let summary = load_scoped_index_summary(&state.pool, &target.root, file).await?;
     let Some(root_id) = summary.root_id else {
         return Ok(Json(CommandResponse {
             schema_version: SCHEMA_VERSION,
@@ -363,8 +372,14 @@ async fn patch_route(
     );
     let summary = load_index_summary(&state.pool, &target.root).await?;
     let mut warnings = summary_warnings(&summary, output.truncated);
+    let native = if output.truncated || !output.warnings.is_empty() {
+        serde_json::json!({"unavailable":"Partial or unrepresentable rewrite. Narrow the pattern or inspect the preview."})
+    } else {
+        serde_json::json!({"files":output.proposals})
+    };
     warnings.extend(output.warnings);
     Ok(Json(PatchResponse {
+        native,
         schema_version: SCHEMA_VERSION,
         command: "patch",
         root: RootView::from_spec(&target.root),
@@ -426,6 +441,14 @@ async fn load_index_summary(
     pool: &Pool,
     root: &CodeRootSpec,
 ) -> Result<IndexSummary, CodeIntelError> {
+    load_scoped_index_summary(pool, root, None).await
+}
+
+async fn load_scoped_index_summary(
+    pool: &Pool,
+    root: &CodeRootSpec,
+    file: Option<&str>,
+) -> Result<IndexSummary, CodeIntelError> {
     let row = sqlx::query(
         // Aggregate code_files and code_symbols independently (LATERAL per table)
         // rather than joining both to the root, which would fan out to
@@ -447,14 +470,15 @@ async fn load_index_summary(
                        COUNT(*) FILTER (WHERE deleted_at IS NOT NULL OR parse_status = 'deleted') AS deleted_file_count, \
                        COUNT(*) FILTER (WHERE deleted_at IS NULL AND parse_status = 'partial') AS partial_file_count, \
                        COUNT(*) FILTER (WHERE deleted_at IS NULL AND parse_status = 'failed') AS failed_file_count \
-                  FROM code_files WHERE root_id = cr.id \
+                  FROM code_files WHERE root_id = cr.id AND ($2::text IS NULL OR path = $2) \
            ) f ON TRUE \
            LEFT JOIN LATERAL ( \
-                SELECT COUNT(*) AS symbol_count FROM code_symbols WHERE root_id = cr.id \
+                SELECT COUNT(*) AS symbol_count FROM code_symbols WHERE root_id = cr.id AND $2::text IS NULL \
            ) s ON TRUE \
           WHERE cr.path = $1 AND cr.deleted_at IS NULL",
     )
     .bind(root.path.to_string_lossy().as_ref())
+    .bind(file)
     .fetch_optional(pool)
     .await?;
     let Some(row) = row else {
@@ -474,7 +498,11 @@ async fn load_index_summary(
     let root_id: Uuid = row.get("id");
     Ok(IndexSummary {
         root_id: Some(root_id),
-        last_scan_at: row.try_get("last_scan_at").ok().flatten(),
+        last_scan_at: if file.is_some() {
+            row.try_get("latest_indexed_at").ok().flatten()
+        } else {
+            row.try_get("last_scan_at").ok().flatten()
+        },
         latest_indexed_at: row.try_get("latest_indexed_at").ok().flatten(),
         file_count: row.try_get("file_count").unwrap_or(0),
         pending_file_count: row.try_get("pending_file_count").unwrap_or(0),
@@ -716,6 +744,14 @@ mod tests {
             (
                 Method::GET,
                 format!("/v1/def?cwd={}&target=src/lib.rs:1", repo.display()),
+                Body::empty(),
+            ),
+            (
+                Method::GET,
+                format!(
+                    "/v1/inspect/rename?cwd={}&target=src/lib.rs:1&new_name=other",
+                    repo.display()
+                ),
                 Body::empty(),
             ),
             (

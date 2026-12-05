@@ -18,10 +18,12 @@ use super::indexer::CodeRootSpec;
 use super::parser::SourceLanguage;
 
 mod protocol;
+mod server;
 #[cfg(test)]
 mod tests;
 
 use protocol::*;
+use server::RootLanguageServer;
 
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_WARMUP_TIMEOUT: Duration = Duration::from_secs(120);
@@ -134,13 +136,13 @@ impl LspManager {
             .await
     }
 
-    async fn request_locations(
+    pub(crate) async fn request_locations(
         &self,
         root: &CodeRootSpec,
         file_path: &Path,
         line: i32,
         col: i32,
-        kind: LspRequestKind,
+        kind: LspRequestKind<'_>,
     ) -> SemanticResponse {
         let Some(language) = SourceLanguage::from_path(file_path) else {
             return SemanticResponse::unsupported("source language is not supported by code-intel");
@@ -194,10 +196,9 @@ impl LspManager {
         };
 
         match result {
-            Ok(locations) if locations.is_empty() => SemanticResponse::Empty,
-            Ok(locations) => {
+            Ok(response) => {
                 self.inner.set_health(&key, LspRuntimeState::Ready, None);
-                SemanticResponse::Results(locations)
+                response
             }
             Err(err) => {
                 let reason = err.to_string();
@@ -436,6 +437,8 @@ pub struct SemanticLanguageRuntimeStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SemanticResponse {
     Results(Vec<LspLocation>),
+    Hover(String),
+    Report(Value),
     Empty,
     Unsupported { reason: String },
     Unavailable { reason: String },
@@ -463,7 +466,7 @@ impl SemanticResponse {
 
     pub fn fallback_warning(&self) -> Option<String> {
         match self {
-            Self::Results(_) => None,
+            Self::Results(_) | Self::Hover(_) | Self::Report(_) => None,
             Self::Empty => Some("semantic fallback: language server returned no locations".into()),
             Self::Unsupported { reason }
             | Self::Unavailable { reason }
@@ -669,9 +672,15 @@ struct LspRuntimeRecord {
 }
 
 #[derive(Clone, Copy)]
-enum LspRequestKind {
+pub(crate) enum LspRequestKind<'a> {
     Definition,
     References,
+    Implementation,
+    TypeDefinition,
+    Hover,
+    Rename(&'a str),
+    Actions,
+    Diagnostics,
 }
 
 struct LspLocationRequest<'a> {
@@ -679,157 +688,7 @@ struct LspLocationRequest<'a> {
     source: &'a str,
     line: i32,
     col: i32,
-    kind: LspRequestKind,
+    kind: LspRequestKind<'a>,
     request_timeout: Duration,
     warmup_timeout: Duration,
-}
-
-struct RootLanguageServer {
-    spec: ServerSpec,
-    root: PathBuf,
-    transport: LspTransport,
-    open_documents: HashMap<String, OpenDocument>,
-    semantic_request_count: u64,
-}
-
-impl RootLanguageServer {
-    async fn spawn(
-        spec: ServerSpec,
-        root: &CodeRootSpec,
-        warmup_timeout: Duration,
-    ) -> anyhow::Result<Self> {
-        let transport = LspTransport::spawn(spec, &root.path).await?;
-        let root_uri = file_url(&root.path)?;
-        let initialize = json!({
-            "processId": null,
-            "rootUri": root_uri,
-            "rootPath": root.path.to_string_lossy(),
-            "capabilities": {
-                "textDocument": {
-                    "definition": { "linkSupport": true },
-                    "references": {},
-                    "synchronization": {
-                        "dynamicRegistration": false,
-                        "didSave": false,
-                        "willSave": false,
-                        "willSaveWaitUntil": false
-                    }
-                },
-                "workspace": {
-                    "configuration": true,
-                    "workspaceFolders": true,
-                    "didChangeConfiguration": { "dynamicRegistration": false },
-                    "didChangeWatchedFiles": { "dynamicRegistration": false },
-                    "symbol": { "dynamicRegistration": false }
-                },
-                "window": {
-                    "workDoneProgress": true
-                }
-            },
-            "initializationOptions": initialization_options(spec),
-            "workspaceFolders": [{
-                "uri": root_uri,
-                "name": root.name
-            }]
-        });
-        transport
-            .request("initialize", initialize, warmup_timeout)
-            .await?;
-        transport.notify("initialized", json!({})).await?;
-        Ok(Self {
-            spec,
-            root: root.path.clone(),
-            transport,
-            open_documents: HashMap::new(),
-            semantic_request_count: 0,
-        })
-    }
-
-    async fn request_locations(
-        &mut self,
-        request: LspLocationRequest<'_>,
-    ) -> anyhow::Result<Vec<LspLocation>> {
-        let file_uri = file_url(request.file_path)?;
-        self.sync_document(request.file_path, &file_uri, request.source)
-            .await?;
-        let position = lsp_position(request.source, request.line, request.col);
-        let params = match request.kind {
-            LspRequestKind::Definition => json!({
-                "textDocument": { "uri": file_uri },
-                "position": position
-            }),
-            LspRequestKind::References => json!({
-                "textDocument": { "uri": file_uri },
-                "position": position,
-                "context": { "includeDeclaration": true }
-            }),
-        };
-        let method = match request.kind {
-            LspRequestKind::Definition => "textDocument/definition",
-            LspRequestKind::References => "textDocument/references",
-        };
-        let timeout = if self.semantic_request_count == 0 {
-            request.warmup_timeout
-        } else {
-            request.request_timeout
-        };
-        let result = self.transport.request(method, params, timeout).await?;
-        self.semantic_request_count += 1;
-        let locations = match request.kind {
-            LspRequestKind::Definition => definition_locations(&result),
-            LspRequestKind::References => reference_locations(&result),
-        };
-        Ok(resolve_locations(&self.root, locations))
-    }
-
-    async fn sync_document(
-        &mut self,
-        file_path: &Path,
-        file_uri: &str,
-        source: &str,
-    ) -> anyhow::Result<()> {
-        let fingerprint = source_fingerprint(source);
-        match self.open_documents.get_mut(file_uri) {
-            Some(document) if document.fingerprint == fingerprint => Ok(()),
-            Some(document) => {
-                document.version += 1;
-                document.fingerprint = fingerprint;
-                self.transport
-                    .notify(
-                        "textDocument/didChange",
-                        json!({
-                            "textDocument": {
-                                "uri": file_uri,
-                                "version": document.version
-                            },
-                            "contentChanges": [{ "text": source }]
-                        }),
-                    )
-                    .await
-            }
-            None => {
-                self.transport
-                    .notify(
-                        "textDocument/didOpen",
-                        json!({
-                            "textDocument": {
-                                "uri": file_uri,
-                                "languageId": self.spec.language_id_for_path(file_path),
-                                "version": 1,
-                                "text": source
-                            }
-                        }),
-                    )
-                    .await?;
-                self.open_documents.insert(
-                    file_uri.to_string(),
-                    OpenDocument {
-                        version: 1,
-                        fingerprint,
-                    },
-                );
-                Ok(())
-            }
-        }
-    }
 }

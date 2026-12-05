@@ -32,6 +32,7 @@ const IGNORED_DIR_NAMES: &[&str] = &[
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceLanguage {
+    Python,
     Rust,
     TypeScript,
     Tsx,
@@ -40,10 +41,13 @@ pub enum SourceLanguage {
     Yaml,
     Toml,
     Markdown,
+    Bash,
+    Sql,
 }
 
 impl SourceLanguage {
-    pub const SUPPORTED: [Self; 8] = [
+    pub const SUPPORTED: [Self; 11] = [
+        Self::Python,
         Self::Rust,
         Self::TypeScript,
         Self::Tsx,
@@ -52,11 +56,14 @@ impl SourceLanguage {
         Self::Yaml,
         Self::Toml,
         Self::Markdown,
+        Self::Bash,
+        Self::Sql,
     ];
 
     pub fn from_path(path: &Path) -> Option<Self> {
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
         match extension.as_str() {
+            "py" | "pyi" => Some(Self::Python),
             "rs" => Some(Self::Rust),
             "ts" | "mts" | "cts" => Some(Self::TypeScript),
             "tsx" => Some(Self::Tsx),
@@ -65,12 +72,15 @@ impl SourceLanguage {
             "yaml" | "yml" => Some(Self::Yaml),
             "toml" => Some(Self::Toml),
             "md" | "markdown" => Some(Self::Markdown),
+            "bash" | "sh" => Some(Self::Bash),
+            "sql" => Some(Self::Sql),
             _ => None,
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Python => "python",
             Self::Rust => "rust",
             Self::TypeScript => "typescript",
             Self::Tsx => "tsx",
@@ -79,11 +89,14 @@ impl SourceLanguage {
             Self::Yaml => "yaml",
             Self::Toml => "toml",
             Self::Markdown => "markdown",
+            Self::Bash => "bash",
+            Self::Sql => "sql",
         }
     }
 
     fn tree_sitter_language(self) -> TsLanguage {
         match self {
+            Self::Python => tree_sitter_python::LANGUAGE.into(),
             Self::Rust => tree_sitter_rust::LANGUAGE.into(),
             Self::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
             Self::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
@@ -92,6 +105,8 @@ impl SourceLanguage {
             Self::Yaml => tree_sitter_yaml::LANGUAGE.into(),
             Self::Toml => tree_sitter_toml_ng::LANGUAGE.into(),
             Self::Markdown => tree_sitter_md::LANGUAGE.into(),
+            Self::Bash => tree_sitter_bash::LANGUAGE.into(),
+            Self::Sql => tree_sitter_sequel::LANGUAGE.into(),
         }
     }
 }

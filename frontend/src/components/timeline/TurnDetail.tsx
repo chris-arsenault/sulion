@@ -41,6 +41,7 @@ import { hydrateOperation } from "../../state/TurnDetailStore";
 import { Overlay, Tooltip } from "../ui";
 import { TurnPrompt } from "./TurnPrompt";
 import { AgentMessage } from "./AgentMessage";
+import { assignmentTitle, childActivity, isChildAssignment } from "./childAssignment";
 import { useTurnReader } from "./useTurnReader";
 import "./TurnDetail.css";
 
@@ -861,7 +862,7 @@ const ToolPairRow = memo(function ToolPairRow({
             <span className="td__tool-status td__tool-status--ok">ok</span>
           )}
         </button>
-        {toolType(pair) === "task" && pair.subagent && onOpenSubagent && (
+        {pair.subagent && onOpenSubagent && (
           <button
             type="button"
             className="td__tool-subagent"
@@ -873,6 +874,7 @@ const ToolPairRow = memo(function ToolPairRow({
       </div>
       {expanded && (
         <div className="td__tool-body">
+          {isChildAssignment(pair) && <div>{childActivity(pair)}</div>}
           {bodyError ? <button type="button" onClick={retryBody}>{bodyError} — Retry</button>
             : pair.body_loaded === false ? <span>Loading tool details…</span> : <ToolCallRenderer tool={toolProp} />}
           {pair.result && <ToolResultRender pair={pair} />}
@@ -887,9 +889,10 @@ function ToolResultRender({ pair }: { pair: ToolPair }) {
   if (!result.content && result.payload && usesStructuredResult(pair)) {
     return null;
   }
-  const body = result.content ?? "";
+  const child = isChildAssignment(pair);
+  const body = result.content || (child && result.payload != null ? JSON.stringify(result.payload, null, 2) : "");
   const truncated =
-    body.length > 2000 ? `${body.slice(0, 2000)}\n… (${body.length} chars)` : body;
+    !child && body.length > 2000 ? `${body.slice(0, 2000)}\n… (${body.length} chars)` : body;
   return (
     <div className={`td__tool-result ${result.is_error ? "td__tool-result--error" : ""}`}>
       <div className="td__tool-result-label">
@@ -954,7 +957,7 @@ function toolSummary(pair: ToolPair): string {
     case "glob":
       return pick("pattern") ?? "";
     case "task":
-      return pick("description") ?? pick("agent") ?? "";
+      return assignmentTitle(pair);
     case "todo_write":
       return "todos updated";
     case "web_fetch":

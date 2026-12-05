@@ -119,6 +119,7 @@ pub(super) struct CommandResponse<T> {
 
 #[derive(Debug, Serialize)]
 pub(super) struct PatchResponse {
+    pub(super) native: serde_json::Value,
     pub(super) schema_version: u32,
     pub(super) command: &'static str,
     pub(super) root: RootView,
@@ -134,6 +135,7 @@ pub(super) struct PatchResponse {
 
 #[derive(Debug, Serialize)]
 pub(super) struct PackResponse {
+    pub(super) snapshot: String,
     pub(super) schema_version: u32,
     pub(super) command: &'static str,
     pub(super) root: RootView,
@@ -392,6 +394,8 @@ pub(super) struct PackImportView {
 
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct PackExcerptView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) overview: Option<serde_json::Value>,
     pub(super) range: RangeView,
     pub(super) text: String,
     pub(super) truncated_before: bool,

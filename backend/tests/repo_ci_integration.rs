@@ -56,6 +56,7 @@ async fn runs(
             Json(json!({
                 "total_count": 1,
                 "workflow_runs": [{
+                    "id": 9, "name": "build", "head_sha": "aaa",
                     "status": "completed",
                     "conclusion": "success",
                     "html_url": "https://github.com/acme/private/actions/runs/9",
@@ -69,6 +70,7 @@ async fn runs(
             Json(json!({
                 "total_count": 1,
                 "workflow_runs": [{
+                    "id": 7, "name": "build", "head_sha": "bbb",
                     "status": "in_progress",
                     "conclusion": null,
                     "html_url": "https://github.com/acme/app/actions/runs/7",

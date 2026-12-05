@@ -20,12 +20,14 @@ pub enum StructuralLanguage {
     Support(SupportLang),
     Toml,
     Markdown,
+    Sql,
 }
 
 impl StructuralLanguage {
     pub fn parse(value: &str) -> anyhow::Result<Self> {
         let normalized = value.trim().to_ascii_lowercase();
         let lang = match normalized.as_str() {
+            "py" | "python" => Self::Support(SupportLang::Python),
             "rs" | "rust" => Self::Support(SupportLang::Rust),
             "ts" | "typescript" => Self::Support(SupportLang::TypeScript),
             "tsx" => Self::Support(SupportLang::Tsx),
@@ -34,6 +36,8 @@ impl StructuralLanguage {
             "yaml" | "yml" => Self::Support(SupportLang::Yaml),
             "toml" => Self::Toml,
             "md" | "markdown" => Self::Markdown,
+            "sh" | "bash" | "shell" => Self::Support(SupportLang::Bash),
+            "sql" => Self::Sql,
             _ => anyhow::bail!("unsupported structural language: {value}"),
         };
         Ok(lang)
@@ -41,6 +45,7 @@ impl StructuralLanguage {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Support(SupportLang::Python) => "python",
             Self::Support(SupportLang::Rust) => "rust",
             Self::Support(SupportLang::TypeScript) => "typescript",
             Self::Support(SupportLang::Tsx) => "tsx",
@@ -49,6 +54,8 @@ impl StructuralLanguage {
             Self::Support(SupportLang::Yaml) => "yaml",
             Self::Toml => "toml",
             Self::Markdown => "markdown",
+            Self::Support(SupportLang::Bash) => "bash",
+            Self::Sql => "sql",
             Self::Support(_) => "unsupported",
         }
     }
@@ -57,6 +64,7 @@ impl StructuralLanguage {
         matches!(
             (self, language),
             (Self::Support(SupportLang::Rust), SourceLanguage::Rust)
+                | (Self::Support(SupportLang::Python), SourceLanguage::Python)
                 | (
                     Self::Support(SupportLang::TypeScript),
                     SourceLanguage::TypeScript
@@ -70,6 +78,8 @@ impl StructuralLanguage {
                 | (Self::Support(SupportLang::Yaml), SourceLanguage::Yaml)
                 | (Self::Toml, SourceLanguage::Toml)
                 | (Self::Markdown, SourceLanguage::Markdown)
+                | (Self::Support(SupportLang::Bash), SourceLanguage::Bash)
+                | (Self::Sql, SourceLanguage::Sql)
         )
     }
 }
@@ -78,28 +88,30 @@ impl Language for StructuralLanguage {
     fn pre_process_pattern<'q>(&self, query: &'q str) -> std::borrow::Cow<'q, str> {
         match self {
             Self::Support(lang) => lang.pre_process_pattern(query),
-            Self::Toml | Self::Markdown => preprocess_expando_pattern('µ', query),
+            Self::Toml | Self::Markdown | Self::Sql => preprocess_expando_pattern('µ', query),
         }
     }
 
     fn expando_char(&self) -> char {
         match self {
             Self::Support(lang) => lang.expando_char(),
-            Self::Toml | Self::Markdown => 'µ',
+            Self::Toml | Self::Markdown | Self::Sql => 'µ',
         }
     }
 
     fn kind_to_id(&self, kind: &str) -> u16 {
         match self {
             Self::Support(lang) => lang.kind_to_id(kind),
-            Self::Toml | Self::Markdown => self.get_ts_language().id_for_node_kind(kind, true),
+            Self::Toml | Self::Markdown | Self::Sql => {
+                self.get_ts_language().id_for_node_kind(kind, true)
+            }
         }
     }
 
     fn field_to_id(&self, field: &str) -> Option<u16> {
         match self {
             Self::Support(lang) => lang.field_to_id(field),
-            Self::Toml | Self::Markdown => self
+            Self::Toml | Self::Markdown | Self::Sql => self
                 .get_ts_language()
                 .field_id_for_name(field)
                 .map(|field| field.get()),
@@ -112,7 +124,9 @@ impl Language for StructuralLanguage {
     ) -> Result<Pattern, PatternError> {
         match self {
             Self::Support(lang) => lang.build_pattern(builder),
-            Self::Toml | Self::Markdown => builder.build(|src| StrDoc::try_new(src, *self)),
+            Self::Toml | Self::Markdown | Self::Sql => {
+                builder.build(|src| StrDoc::try_new(src, *self))
+            }
         }
     }
 }
@@ -123,6 +137,7 @@ impl LanguageExt for StructuralLanguage {
             Self::Support(lang) => lang.get_ts_language(),
             Self::Toml => tree_sitter_toml_ng::LANGUAGE.into(),
             Self::Markdown => tree_sitter_md::LANGUAGE.into(),
+            Self::Sql => tree_sitter_sequel::LANGUAGE.into(),
         }
     }
 }
@@ -142,6 +157,7 @@ pub struct StructuralSearchOutput {
 
 #[derive(Debug, Default)]
 pub struct StructuralPatchOutput {
+    pub proposals: Vec<serde_json::Value>,
     pub matches: usize,
     pub files: Vec<StructuralPatchFileSummary>,
     pub diff: String,
@@ -224,6 +240,42 @@ pub fn discover_structural_files(
         .collect()
 }
 
+fn compile_pattern(pattern: &str, language: StructuralLanguage) -> Result<Pattern, PatternError> {
+    // The SQL grammar stores the terminator beside its statement.
+    let pattern = if language == StructuralLanguage::Sql {
+        pattern.trim_end().strip_suffix(';').unwrap_or(pattern)
+    } else {
+        pattern
+    };
+    match Pattern::try_new(pattern, language) {
+        Err(err @ PatternError::MultipleNode(_))
+            if language == StructuralLanguage::Support(SupportLang::Json) =>
+        {
+            // Select the member inside an object so ast-grep can parse a JSON fragment.
+            // Compile a legal JSON value in the template, then capture the whole
+            // value node. Quoting the variable would bind only string contents.
+            if let Some((key, value)) = pattern.rsplit_once(':') {
+                if let Some(meta_var) = language.extract_meta_var(value.trim()) {
+                    if serde_json::from_str::<String>(key).is_ok() {
+                        use ast_grep_core::matcher::PatternNode;
+                        let mut pair =
+                            Pattern::contextual(&format!("{{{key}: null}}"), "pair", language)?;
+                        if let PatternNode::Internal { children, .. } = &mut pair.node {
+                            if let Some(last) = children.last_mut() {
+                                *last = PatternNode::MetaVar { meta_var };
+                                return Ok(pair);
+                            }
+                        }
+                    }
+                }
+            }
+            let context = format!("{{{pattern}}}");
+            Pattern::contextual(&context, "pair", language).map_err(|_| err)
+        }
+        result => result,
+    }
+}
+
 pub fn search_files(
     files: &[StructuralFile],
     language: StructuralLanguage,
@@ -231,6 +283,15 @@ pub fn search_files(
     limit: usize,
 ) -> StructuralSearchOutput {
     let mut output = StructuralSearchOutput::default();
+    let pattern = match compile_pattern(pattern, language) {
+        Ok(pattern) => pattern,
+        Err(err) => {
+            output
+                .warnings
+                .push(format!("invalid ast-grep pattern: {err}"));
+            return output;
+        }
+    };
     for file in files {
         if output.results.len() > limit {
             break;
@@ -242,15 +303,6 @@ pub fn search_files(
                     .warnings
                     .push(format!("{}: {err}", file.relative_path));
                 continue;
-            }
-        };
-        let pattern = match Pattern::try_new(pattern, language) {
-            Ok(pattern) => pattern,
-            Err(err) => {
-                output
-                    .warnings
-                    .push(format!("invalid ast-grep pattern: {err}"));
-                break;
             }
         };
         let root = match ast_grep_core::tree_sitter::StrDoc::try_new(&source, language) {
@@ -288,6 +340,20 @@ pub fn patch_files(
     limit: usize,
 ) -> StructuralPatchOutput {
     let mut output = StructuralPatchOutput::default();
+    let rewrite = if language == StructuralLanguage::Sql && pattern.trim_end().ends_with(';') {
+        rewrite.trim_end().strip_suffix(';').unwrap_or(rewrite)
+    } else {
+        rewrite
+    };
+    let pattern = match compile_pattern(pattern, language) {
+        Ok(pattern) => pattern,
+        Err(err) => {
+            output
+                .warnings
+                .push(format!("invalid ast-grep pattern: {err}"));
+            return output;
+        }
+    };
     let mut remaining = limit;
     for file in files {
         if remaining == 0 {
@@ -301,15 +367,6 @@ pub fn patch_files(
                     .warnings
                     .push(format!("{}: {err}", file.relative_path));
                 continue;
-            }
-        };
-        let pattern = match Pattern::try_new(pattern, language) {
-            Ok(pattern) => pattern,
-            Err(err) => {
-                output
-                    .warnings
-                    .push(format!("invalid ast-grep pattern: {err}"));
-                break;
             }
         };
         let root = match ast_grep_core::tree_sitter::StrDoc::try_new(&source, language) {
@@ -333,6 +390,12 @@ pub fn patch_files(
         output.matches += edits.len();
         let patched = apply_edits(&source, &edits);
         if patched != source {
+            match super::edit::file_proposal(Path::new(&file.relative_path), &source, &patched) {
+                Ok(proposal) => output.proposals.push(proposal),
+                Err(error) => output
+                    .warnings
+                    .push(format!("{}: {error}", file.relative_path)),
+            }
             output
                 .diff
                 .push_str(&unified_diff(&file.relative_path, &source, &patched));
@@ -521,6 +584,30 @@ mod tests {
     }
 
     #[test]
+    fn searches_json_members_shell_commands_and_sql_statements() {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, contents, lang, query) in [
+            (
+                "manifest.json",
+                r#"{"name":42,"other":false}"#,
+                "json",
+                r#""name": $V"#,
+            ),
+            ("launch.sh", "echo ready\n", "bash", "echo ready"),
+            ("schema.sql", "SELECT 42;\n", "sql", "SELECT 42;"),
+        ] {
+            fs::write(dir.path().join(path), contents).unwrap();
+            let language = StructuralLanguage::parse(lang).unwrap();
+            let files = structural_files(dir.path(), language);
+            let result = search_files(&files, language, query, 10);
+            assert_eq!(result.results.len(), 1, "{lang} {:?}", result.warnings);
+            if lang == "json" {
+                assert_eq!(result.results[0].captures[0].text, "42");
+            }
+        }
+    }
+
+    #[test]
     fn structural_search_returns_ranges_captures_and_context() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -585,7 +672,8 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let path = root.join("lib.rs");
-        fs::write(&path, "fn main() {\n    foo(1);\n}\n").unwrap();
+        let source = "fn main() {\n    foo(1);\n    // foo(1);\n}\n";
+        fs::write(&path, source).unwrap();
         let language = StructuralLanguage::parse("rust").unwrap();
         let output = patch_files(
             &structural_files(root, language),
@@ -601,10 +689,8 @@ mod tests {
         assert!(output.diff.contains("+++ b/lib.rs"));
         assert!(output.diff.contains("-    foo(1);"));
         assert!(output.diff.contains("+    bar(1);"));
-        assert_eq!(
-            fs::read_to_string(path).unwrap(),
-            "fn main() {\n    foo(1);\n}\n"
-        );
+        assert!(output.diff.contains("     // foo(1);"));
+        assert_eq!(fs::read_to_string(path).unwrap(), source);
     }
 
     #[test]

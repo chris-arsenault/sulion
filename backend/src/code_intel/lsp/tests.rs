@@ -19,8 +19,11 @@ while IFS= read -r header; do
 *'"method":"initialize"'*)
   send "{\"jsonrpc\":\"2.0\",\"id\":${id:-1},\"result\":{\"capabilities\":{}}}"
   ;;
-*'"method":"textDocument/definition"'*)
+*'"method":"textDocument/definition"'*|*'"method":"textDocument/implementation"'*|*'"method":"textDocument/typeDefinition"'*)
   send "{\"jsonrpc\":\"2.0\",\"id\":${id:-1},\"result\":{\"uri\":\"file://$(pwd)/src/main.ts\",\"range\":{\"start\":{\"line\":0,\"character\":6},\"end\":{\"line\":0,\"character\":11}}}}"
+  ;;
+*'"method":"textDocument/hover"'*)
+  send "{\"jsonrpc\":\"2.0\",\"id\":${id:-1},\"result\":{\"contents\":{\"kind\":\"plaintext\",\"value\":\"value: number\"}}}"
   ;;
 *'"method":"textDocument/references"'*)
   send "{\"jsonrpc\":\"2.0\",\"id\":${id:-1},\"result\":[{\"uri\":\"file://$(pwd)/src/main.ts\",\"range\":{\"start\":{\"line\":0,\"character\":6},\"end\":{\"line\":0,\"character\":11}}}]}"
@@ -212,6 +215,89 @@ fn typescript_family_shares_one_server_key_per_root() {
 }
 
 #[tokio::test]
+async fn installed_typescript_server_renames_callers_and_updates_diagnostics() {
+    let spec = ServerSpec::for_language(SourceLanguage::TypeScript).unwrap();
+    let typescript =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/node_modules/typescript");
+    if !spec.missing_commands().is_empty() || !typescript.join("lib/tsserver.js").is_file() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("node_modules")).unwrap();
+    std::os::unix::fs::symlink(
+        typescript.canonicalize().unwrap(),
+        dir.path().join("node_modules/typescript"),
+    )
+    .unwrap();
+    let root = CodeRootSpec {
+        kind: super::super::indexer::CodeRootKind::Repo,
+        name: "project".into(),
+        path: dir.path().into(),
+        repo_name: None,
+        workspace_id: None,
+        git_head: None,
+    };
+    let file = dir.path().join("main.ts");
+    let source = "export const value: number = 'oops';\n";
+    std::fs::write(&file, source).unwrap();
+    std::fs::write(
+        dir.path().join("caller.ts"),
+        "import {value} from './main'; console.log(value);",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("tsconfig.json"), r#"{"include":["*.ts"]}"#).unwrap();
+    let timeout = Duration::from_secs(30);
+    let mut server = RootLanguageServer::spawn(spec, &root, timeout)
+        .await
+        .unwrap();
+    let request = |source, kind| LspLocationRequest {
+        file_path: &file,
+        source,
+        line: 1,
+        col: 14,
+        kind,
+        request_timeout: timeout,
+        warmup_timeout: timeout,
+    };
+    let SemanticResponse::Report(edits) = server
+        .request_locations(request(source, LspRequestKind::Rename("newValue")))
+        .await
+        .unwrap()
+    else {
+        panic!("missing workspace edit")
+    };
+    assert!(edits.to_string().contains("caller.ts"), "{edits}");
+    assert!(edits.to_string().contains("newValue"));
+    let SemanticResponse::Report(first) = server
+        .request_locations(request(source, LspRequestKind::Diagnostics))
+        .await
+        .unwrap()
+    else {
+        panic!("missing baseline")
+    };
+    assert!(first["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["diagnostic"]["code"] == 2322));
+    let changed = "export const value: number = 'oops';\nexport const other: boolean = 3;\n";
+    std::fs::write(&file, changed).unwrap();
+    let SemanticResponse::Report(next) = server
+        .request_locations(request(changed, LspRequestKind::Diagnostics))
+        .await
+        .unwrap()
+    else {
+        panic!("missing diagnostics for edited source")
+    };
+    let findings = next["findings"].as_array().unwrap();
+    assert!(findings.iter().any(|d| d["status"] == "new"), "{next}");
+    assert!(
+        findings.iter().any(|d| d["status"] == "unchanged"),
+        "{next}"
+    );
+}
+
+#[tokio::test]
 async fn root_language_server_reuses_one_process_for_repeated_requests() {
     let temp = tempfile::tempdir().unwrap();
     let root_path = temp.path();
@@ -266,7 +352,34 @@ async fn root_language_server_reuses_one_process_for_repeated_requests() {
         .unwrap();
 
     assert_eq!(first, second);
-    assert_eq!(first[0].path, "src/main.ts");
+    let SemanticResponse::Results(locations) = first else {
+        panic!("expected semantic locations");
+    };
+    assert_eq!(locations[0].path, "src/main.ts");
+    for kind in [
+        LspRequestKind::Implementation,
+        LspRequestKind::TypeDefinition,
+        LspRequestKind::Hover,
+    ] {
+        let result = server
+            .request_locations(LspLocationRequest {
+                file_path: &file_path,
+                source,
+                line: 1,
+                col: 7,
+                kind,
+                request_timeout: Duration::from_secs(1),
+                warmup_timeout: Duration::from_secs(1),
+            })
+            .await
+            .unwrap();
+        match kind {
+            LspRequestKind::Hover => {
+                assert_eq!(result, SemanticResponse::Hover("value: number".into()))
+            }
+            _ => assert_eq!(result, second),
+        }
+    }
     assert_eq!(
         std::fs::read_to_string(root_path.join(".fake_lsp_starts"))
             .unwrap()

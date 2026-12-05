@@ -157,6 +157,9 @@ pub(crate) fn subagent_title(pair: &TimelineToolPair) -> String {
     if let Some(description) = input.get("description").and_then(Value::as_str) {
         return format!("Agent log · {description}");
     }
+    if let Some(name) = input.get("task_name").and_then(Value::as_str) {
+        return format!("Agent log · {name}");
+    }
     if let Some(agent) = input.get("agent").and_then(Value::as_str) {
         return format!("Agent log · {agent}");
     }

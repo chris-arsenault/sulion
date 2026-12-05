@@ -30,6 +30,7 @@ import {
   useContextMenu,
 } from "./common/contextMenuStore";
 import { Markdown } from "./timeline/Markdown";
+import { assignmentTitle, childActivity, isChildAssignment } from "./timeline/childAssignment";
 import { Sigil, Tooltip } from "./ui";
 import "./MonitorPane.css";
 
@@ -704,6 +705,7 @@ function TerminalCard({
   const { primary: label, secondary: agentName } = sessionIdentity(session);
   const navigationCopy = monitorSessionNavigationCopy(isMobile, label);
   const assistant = item?.turn ? latestAssistantText(item.turn) : null;
+  const childCalls = item?.turn?.tool_pairs.filter(isChildAssignment) ?? [];
   const prompt =
     item?.turn?.user_prompt_text?.trim() || item?.turn?.preview || "";
   const state = operationalState(session);
@@ -971,6 +973,24 @@ function TerminalCard({
           </Tooltip>
         )}
       </div>
+      {childCalls.length > 0 && (
+        <div aria-label="Child assignments">
+          {childCalls.map((pair) => (
+            <button type="button" key={pair.id} onClick={() => {
+                openTab({
+                  kind: "timeline",
+                  sessionId: session.id,
+                  focusTurnId: item?.turn?.id,
+                  focusPairId: pair.id,
+                  focusKey: crypto.randomUUID(),
+                }, "bottom");
+                onNavigate?.();
+            }}>
+              {assignmentTitle(pair)} · {childActivity(pair)}
+            </button>
+          ))}
+        </div>
+      )}
     </article>
   );
 }
