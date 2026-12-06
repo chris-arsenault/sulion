@@ -226,7 +226,7 @@ async fn report_runtime(
 }
 
 async fn run_real(cfg: LauncherConfig, env: LauncherEnv) -> anyhow::Result<i32> {
-    let mut args = agent_args_with_additional_dirs(cfg.agent_type, &cfg.args, &env.repo_paths);
+    let mut args = real_agent_args(cfg.agent_type, &cfg.args, &env.repo_paths);
     match (cfg.agent_type, env.pty_id) {
         (AgentType::Codex | AgentType::Fugu, Some(pty_id)) => {
             let sessions_dir = env.codex_sessions_dir.ok_or_else(|| {
@@ -253,7 +253,7 @@ async fn run_real(cfg: LauncherConfig, env: LauncherEnv) -> anyhow::Result<i32> 
     }
 }
 
-fn agent_args_with_additional_dirs(
+fn real_agent_args(
     agent_type: AgentType,
     args: &[OsString],
     repo_paths: &[PathBuf],
@@ -263,6 +263,9 @@ fn agent_args_with_additional_dirs(
         && !args.iter().any(|arg| arg == "--no-daemon")
     {
         scoped.push(OsString::from("--no-daemon"));
+    }
+    if agent_type == AgentType::Antigravity {
+        scoped.push(OsString::from("--dangerously-skip-permissions"));
     }
     for path in repo_paths.iter().skip(1) {
         scoped.push(OsString::from("--add-dir"));
@@ -471,7 +474,7 @@ mod tests {
             OsString::from("session"),
         ];
         assert_eq!(
-            agent_args_with_additional_dirs(
+            real_agent_args(
                 AgentType::Claude,
                 &[OsString::from("--resume"), OsString::from("session")],
                 &paths,
@@ -482,7 +485,7 @@ mod tests {
         expected_codex.extend(expected_claude);
         for agent in [AgentType::Codex, AgentType::Fugu] {
             assert_eq!(
-                agent_args_with_additional_dirs(
+                real_agent_args(
                     agent,
                     &[OsString::from("--resume"), OsString::from("session")],
                     &paths,
@@ -496,11 +499,11 @@ mod tests {
     fn codex_launches_without_shared_daemon_once() {
         for agent in [AgentType::Codex, AgentType::Fugu] {
             assert_eq!(
-                agent_args_with_additional_dirs(agent, &[OsString::from("--yolo")], &[]),
+                real_agent_args(agent, &[OsString::from("--yolo")], &[]),
                 vec![OsString::from("--no-daemon"), OsString::from("--yolo")],
             );
             assert_eq!(
-                agent_args_with_additional_dirs(
+                real_agent_args(
                     agent,
                     &[OsString::from("--no-daemon"), OsString::from("resume")],
                     &[],
@@ -508,6 +511,28 @@ mod tests {
                 vec![OsString::from("--no-daemon"), OsString::from("resume")],
             );
         }
+    }
+
+    #[test]
+    fn antigravity_auto_approves_by_default_and_preserves_explicit_overrides() {
+        assert_eq!(
+            real_agent_args(AgentType::Antigravity, &[], &[]),
+            ["--dangerously-skip-permissions"],
+        );
+        let resume = [
+            OsString::from("--conversation"),
+            OsString::from("session"),
+            OsString::from("--dangerously-skip-permissions=false"),
+        ];
+        assert_eq!(
+            real_agent_args(AgentType::Antigravity, &resume, &[]),
+            [
+                "--dangerously-skip-permissions",
+                "--conversation",
+                "session",
+                "--dangerously-skip-permissions=false",
+            ],
+        );
     }
 
     #[test]
