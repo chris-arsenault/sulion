@@ -2,12 +2,14 @@ use super::*;
 
 pub(super) struct RootLanguageServer {
     pulls_diagnostics: bool,
+    resolves_code_actions: bool,
     spec: ServerSpec,
     root: PathBuf,
     transport: LspTransport,
     open_documents: HashMap<String, OpenDocument>,
     diagnostics: HashMap<String, Vec<Value>>,
-    semantic_request_count: u64,
+    warmed_up: bool,
+    started_at: Instant,
 }
 
 impl RootLanguageServer {
@@ -32,7 +34,9 @@ impl RootLanguageServer {
                     "rename": {},
                     "diagnostic": {},
                     "publishDiagnostics": {"versionSupport":true},
-                    "codeAction": {},
+                    "codeAction": {
+                        "resolveSupport": { "properties": ["edit"] }
+                    },
                     "synchronization": {
                         "dynamicRegistration": false,
                         "didSave": false,
@@ -65,12 +69,16 @@ impl RootLanguageServer {
         Ok(Self {
             pulls_diagnostics: capabilities["capabilities"]["diagnosticProvider"].is_object()
                 || capabilities["capabilities"]["diagnosticProvider"] == true,
+            resolves_code_actions: capabilities["capabilities"]["codeActionProvider"]
+                ["resolveProvider"]
+                == true,
             spec,
             root: root.path.clone(),
             transport,
             open_documents: HashMap::new(),
             diagnostics: HashMap::new(),
-            semantic_request_count: 0,
+            warmed_up: false,
+            started_at: Instant::now(),
         })
     }
 
@@ -87,7 +95,9 @@ impl RootLanguageServer {
                 json!({"textDocument":{"uri":file_uri},"position":position,"newName":name})
             }
             LspRequestKind::Actions => {
-                json!({"textDocument":{"uri":file_uri},"range":{"start":position,"end":position},"context":{"diagnostics":[]}})
+                let target_line = position["line"].as_u64().unwrap_or(0);
+                let line_diags = self.diagnostics_on_line(&file_uri, target_line);
+                json!({"textDocument":{"uri":file_uri},"range":{"start":position,"end":position},"context":{"diagnostics":line_diags}})
             }
             LspRequestKind::Diagnostics => json!({"textDocument":{"uri":file_uri}}),
             LspRequestKind::Definition
@@ -113,7 +123,7 @@ impl RootLanguageServer {
             LspRequestKind::Actions => "textDocument/codeAction",
             LspRequestKind::Diagnostics => "textDocument/diagnostic",
         };
-        let timeout = if self.semantic_request_count == 0 {
+        let timeout = if !self.warmed_up && self.started_at.elapsed() < request.warmup_timeout {
             request.warmup_timeout
         } else {
             request.request_timeout
@@ -137,65 +147,122 @@ impl RootLanguageServer {
         } else {
             self.transport.request(method, params, timeout).await?
         };
-        self.semantic_request_count += 1;
-        let locations = match request.kind {
-            LspRequestKind::Rename(_) | LspRequestKind::Actions => {
-                return Ok(if result.is_null() {
+        let response = match request.kind {
+            LspRequestKind::Rename(_) => {
+                if result.is_null() {
                     SemanticResponse::Empty
                 } else {
                     SemanticResponse::Report(result)
-                })
+                }
             }
+            LspRequestKind::Actions => self.finish_actions(result, request.request_timeout).await,
             LspRequestKind::Diagnostics => {
-                let items = result["items"]
-                    .as_array()
-                    .context("server returned no full diagnostic report")?;
-                let prior = self.diagnostics.insert(file_uri.clone(), items.clone());
-                let findings: Vec<_> = items
-                    .iter()
-                    .map(|item| {
-                        let status = match &prior {
-                            None => "baseline",
-                            Some(old) if old.contains(item) => "unchanged",
-                            Some(_) => "new",
-                        };
-                        json!({"status":status,"diagnostic":item})
-                    })
-                    .collect();
-                return Ok(SemanticResponse::Report(json!({"uri":file_uri,
-                    "snapshot":crate::code_intel::indexer::hash_bytes(request.source.as_bytes()),"findings":findings,
-                    "freshness":result["freshness"].as_str().unwrap_or("requested after document synchronization"),
-                    "resolved":prior.unwrap_or_default().into_iter().filter(|d| !items.contains(d)).collect::<Vec<_>>()
-                })));
+                self.finish_diagnostics(&file_uri, request.source, &result)?
             }
-            LspRequestKind::Hover => {
-                let contents = &result["contents"];
-                let values = contents
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or(std::slice::from_ref(contents));
-                let text = values
-                    .iter()
-                    .filter_map(|value| value.as_str().or_else(|| value["value"].as_str()))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                return Ok(if text.is_empty() {
-                    SemanticResponse::Empty
-                } else {
-                    SemanticResponse::Hover(text)
-                });
-            }
+            LspRequestKind::Hover => parse_hover_response(&result),
             LspRequestKind::Definition
             | LspRequestKind::Implementation
-            | LspRequestKind::TypeDefinition => definition_locations(&result),
-            LspRequestKind::References => reference_locations(&result),
+            | LspRequestKind::TypeDefinition => {
+                let locations = resolve_locations(&self.root, definition_locations(&result));
+                if locations.is_empty() {
+                    SemanticResponse::Empty
+                } else {
+                    SemanticResponse::Results(locations)
+                }
+            }
+            LspRequestKind::References => {
+                let locations = resolve_locations(&self.root, reference_locations(&result));
+                if locations.is_empty() {
+                    SemanticResponse::Empty
+                } else {
+                    SemanticResponse::Results(locations)
+                }
+            }
         };
-        let locations = resolve_locations(&self.root, locations);
-        Ok(if locations.is_empty() {
-            SemanticResponse::Empty
-        } else {
-            SemanticResponse::Results(locations)
-        })
+        if !matches!(response, SemanticResponse::Empty)
+            && !matches!(request.kind, LspRequestKind::Diagnostics)
+        {
+            self.warmed_up = true;
+        }
+        Ok(response)
+    }
+
+    fn diagnostics_on_line(&self, file_uri: &str, line: u64) -> Vec<Value> {
+        let cached = self.diagnostics.get(file_uri).cloned();
+        let pushed = self
+            .transport
+            .reports
+            .borrow()
+            .get(file_uri)
+            .and_then(|r| r["diagnostics"].as_array().cloned());
+        let source = cached.or(pushed).unwrap_or_default();
+        source
+            .into_iter()
+            .filter(|diag| {
+                let start = diag["range"]["start"]["line"].as_u64();
+                let end = diag["range"]["end"]["line"].as_u64();
+                match (start, end) {
+                    (Some(s), Some(e)) => s <= line && line <= e,
+                    _ => false,
+                }
+            })
+            .collect()
+    }
+
+    async fn finish_actions(&self, mut result: Value, timeout: Duration) -> SemanticResponse {
+        let Some(actions) = result.as_array_mut() else {
+            return SemanticResponse::Empty;
+        };
+        if actions.is_empty() {
+            return SemanticResponse::Empty;
+        }
+        if self.resolves_code_actions {
+            for action in actions.iter_mut().take(16) {
+                if action["edit"].is_object() || action["title"].as_str().is_none() {
+                    continue;
+                }
+                if let Ok(resolved) = self
+                    .transport
+                    .request("codeAction/resolve", action.clone(), timeout)
+                    .await
+                {
+                    if resolved.is_object() {
+                        *action = resolved;
+                    }
+                }
+            }
+        }
+        SemanticResponse::Report(result)
+    }
+
+    fn finish_diagnostics(
+        &mut self,
+        file_uri: &str,
+        source: &str,
+        result: &Value,
+    ) -> anyhow::Result<SemanticResponse> {
+        let items = result["items"]
+            .as_array()
+            .context("server returned no full diagnostic report")?;
+        let prior = self.diagnostics.insert(file_uri.to_owned(), items.clone());
+        let findings: Vec<_> = items
+            .iter()
+            .map(|item| {
+                let status = match &prior {
+                    None => "baseline",
+                    Some(old) if old.contains(item) => "unchanged",
+                    Some(_) => "new",
+                };
+                json!({"status":status,"diagnostic":item})
+            })
+            .collect();
+        Ok(SemanticResponse::Report(json!({
+            "uri": file_uri,
+            "snapshot": crate::code_intel::indexer::hash_bytes(source.as_bytes()),
+            "findings": findings,
+            "freshness": result["freshness"].as_str().unwrap_or("requested after document synchronization"),
+            "resolved": prior.unwrap_or_default().into_iter().filter(|d| !items.contains(d)).collect::<Vec<_>>()
+        })))
     }
 
     async fn sync_document(
@@ -250,5 +317,23 @@ impl RootLanguageServer {
                 Ok(())
             }
         }
+    }
+}
+
+fn parse_hover_response(result: &Value) -> SemanticResponse {
+    let contents = &result["contents"];
+    let values = contents
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(std::slice::from_ref(contents));
+    let text = values
+        .iter()
+        .filter_map(|value| value.as_str().or_else(|| value["value"].as_str()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if text.is_empty() {
+        SemanticResponse::Empty
+    } else {
+        SemanticResponse::Hover(text)
     }
 }

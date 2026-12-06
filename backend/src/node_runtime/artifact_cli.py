@@ -54,6 +54,15 @@ def read_stream(stream, name, args):
         value = pointer(json.load(stream), args.pointer)
         if isinstance(value, list):
             return page(value, args)
+        if isinstance(value, dict):
+            entries = list(value.items())
+            batch = entries[args.offset : args.offset + args.limit + 1]
+            more = len(batch) > args.limit
+            return {
+                "value": dict(batch[: args.limit]),
+                "truncated": more,
+                "next_offset": args.offset + args.limit if more else None,
+            }
         return {"value": value, "truncated": False}
     if args.pointer:
         raise ValueError("JSON Pointer selection requires JSON or JSONL")

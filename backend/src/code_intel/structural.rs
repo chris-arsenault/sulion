@@ -88,14 +88,17 @@ impl Language for StructuralLanguage {
     fn pre_process_pattern<'q>(&self, query: &'q str) -> std::borrow::Cow<'q, str> {
         match self {
             Self::Support(lang) => lang.pre_process_pattern(query),
-            Self::Toml | Self::Markdown | Self::Sql => preprocess_expando_pattern('µ', query),
+            // tree-sitter-sequel identifiers allow [\u00C0-\u017F], excluding 'µ' (U+00B5).
+            Self::Sql => preprocess_expando_pattern('þ', query),
+            Self::Toml | Self::Markdown => preprocess_expando_pattern('µ', query),
         }
     }
 
     fn expando_char(&self) -> char {
         match self {
             Self::Support(lang) => lang.expando_char(),
-            Self::Toml | Self::Markdown | Self::Sql => 'µ',
+            Self::Sql => 'þ',
+            Self::Toml | Self::Markdown => 'µ',
         }
     }
 
@@ -240,6 +243,30 @@ pub fn discover_structural_files(
         .collect()
 }
 
+fn split_json_member_pattern(pattern: &str) -> Option<(&str, &str)> {
+    let trimmed = pattern.trim_start();
+    if !trimmed.starts_with('"') {
+        return None;
+    }
+    let mut escaped = false;
+    for (idx, ch) in trimmed.char_indices().skip(1) {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            let key = &trimmed[..=idx];
+            let rest = trimmed[idx + 1..].trim_start();
+            return rest.strip_prefix(':').map(|value| (key, value));
+        }
+    }
+    None
+}
+
 fn compile_pattern(pattern: &str, language: StructuralLanguage) -> Result<Pattern, PatternError> {
     // The SQL grammar stores the terminator beside its statement.
     let pattern = if language == StructuralLanguage::Sql {
@@ -254,7 +281,7 @@ fn compile_pattern(pattern: &str, language: StructuralLanguage) -> Result<Patter
             // Select the member inside an object so ast-grep can parse a JSON fragment.
             // Compile a legal JSON value in the template, then capture the whole
             // value node. Quoting the variable would bind only string contents.
-            if let Some((key, value)) = pattern.rsplit_once(':') {
+            if let Some((key, value)) = split_json_member_pattern(pattern) {
                 if let Some(meta_var) = language.extract_meta_var(value.trim()) {
                     if serde_json::from_str::<String>(key).is_ok() {
                         use ast_grep_core::matcher::PatternNode;
@@ -605,6 +632,49 @@ mod tests {
                 assert_eq!(result.results[0].captures[0].text, "42");
             }
         }
+    }
+
+    #[test]
+    fn searches_sql_metavariables_and_json_members_with_colons() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("query.sql"),
+            "SELECT id FROM runs;\nCREATE TABLE items (id INT);\n",
+        )
+        .unwrap();
+        let sql = StructuralLanguage::parse("sql").unwrap();
+        let sql_files = structural_files(dir.path(), sql);
+        let select = search_files(&sql_files, sql, "SELECT $COL FROM $TBL", 10);
+        assert_eq!(select.results.len(), 1, "{:?}", select.warnings);
+        assert!(select.results[0]
+            .captures
+            .iter()
+            .any(|c| c.name == "COL" && c.text == "id"));
+        assert!(select.results[0]
+            .captures
+            .iter()
+            .any(|c| c.name == "TBL" && c.text == "runs"));
+
+        let create = search_files(&sql_files, sql, "CREATE TABLE $TBL ($$$)", 10);
+        assert_eq!(create.results.len(), 1, "{:?}", create.warnings);
+        assert!(create.results[0]
+            .captures
+            .iter()
+            .any(|c| c.name == "TBL" && c.text == "items"));
+
+        fs::write(
+            dir.path().join("links.json"),
+            r#"{"api:url":"https://example.test:8443/v1"}"#,
+        )
+        .unwrap();
+        let json_lang = StructuralLanguage::parse("json").unwrap();
+        let json_files = structural_files(dir.path(), json_lang);
+        let member = search_files(&json_files, json_lang, r#""api:url": $V"#, 10);
+        assert_eq!(member.results.len(), 1, "{:?}", member.warnings);
+        assert_eq!(
+            member.results[0].captures[0].text,
+            r#""https://example.test:8443/v1""#
+        );
     }
 
     #[test]

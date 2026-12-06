@@ -21,8 +21,8 @@ use output::{print_json, print_text};
 const DEFAULT_BUDGET: &str = "normal";
 
 pub async fn run(args: &[OsString]) -> anyhow::Result<i32> {
-    if args.first().is_some_and(|arg| arg == "prepare") {
-        return anchors::prepare(&args[1..]);
+    if let Some(prepare_args) = strip_prepare_args(args) {
+        return anchors::prepare(prepare_args);
     }
     let args = args
         .iter()
@@ -150,6 +150,7 @@ enum CodeCommand {
     },
     Locate {
         query: String,
+        path: Option<String>,
     },
     Def {
         target: String,
@@ -219,11 +220,19 @@ impl CodeCommand {
                 |query| Self::Find { query },
                 "sulion-code find <symbol-or-name>",
             ),
-            "locate" => one_arg(
-                args,
-                |query| Self::Locate { query },
-                "sulion-code locate '<behavior>'",
-            ),
+            "locate" => match args {
+                [query] => Ok(Self::Locate {
+                    query: query.clone(),
+                    path: None,
+                }),
+                [query, path] => Ok(Self::Locate {
+                    query: query.clone(),
+                    path: Some(path.clone()),
+                }),
+                _ => Err(CliError::usage(
+                    "usage: sulion-code locate '<behavior>' [path]",
+                )),
+            },
             "def" => one_arg(
                 args,
                 |target| Self::Def { target },
@@ -309,14 +318,11 @@ impl CodeCommand {
                     ("q", query.clone()),
                 ],
             ),
-            Self::Locate { query } => CodeRequest::get(
-                "/v1/locate",
-                vec![
-                    ("cwd", cwd.to_owned()),
-                    ("q", query.clone()),
-                    ("budget", budget.to_owned()),
-                ],
-            ),
+            Self::Locate { query, path } => {
+                let mut params = query_with_path(cwd, budget, path.as_deref());
+                params.push(("q", query.clone()));
+                CodeRequest::get("/v1/locate", params)
+            }
             Self::Inspect {
                 endpoint,
                 target,
@@ -555,4 +561,19 @@ fn parse_budget(value: &str) -> Result<String, CliError> {
             "--budget must be one of small, normal, or large",
         )),
     }
+}
+
+/// Accept leading global options (`--json`, `--budget ...`) before `prepare`.
+fn strip_prepare_args(args: &[OsString]) -> Option<&[OsString]> {
+    let mut index = 0;
+    while let Some(arg) = args.get(index).and_then(|value| value.to_str()) {
+        match arg {
+            "--json" => index += 1,
+            "--budget" => index += 2,
+            value if value.starts_with("--budget=") => index += 1,
+            "prepare" => return Some(&args[index + 1..]),
+            _ => return None,
+        }
+    }
+    None
 }

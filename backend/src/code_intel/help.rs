@@ -11,7 +11,7 @@ Commands:
   outline [path]
   prepare <path> <snapshot> <hunks-json> | prepare - [--action N]
     hunks: [{"block":7,"new":"..."}] or [{"start":7,"end":10,"new":"..."}]
-  find <symbol-or-name> | locate '<behavior>'
+  find <symbol-or-name> | locate '<behavior>' [path]
   def <path:line[:col] | symbol-id>
   refs <path:line[:col] | symbol-id>
   implementation | type-def | hover <path:line[:col] | symbol-id>
@@ -69,7 +69,7 @@ pub const COMMANDS: &[HelpCommand] = &[
     },
     HelpCommand {
         name: "locate",
-        usage: "sulion-code locate '<behavior>'",
+        usage: "sulion-code locate '<behavior>' [path]",
         summary: "rank source passages for a behavior description",
     },
     HelpCommand {

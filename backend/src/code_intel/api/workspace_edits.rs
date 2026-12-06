@@ -11,6 +11,11 @@ pub(super) fn add_native_context(root: &Path, report: &mut Value) {
         for action in actions {
             if action["edit"].is_object() {
                 action["native"] = proposal(root, &action["edit"]);
+            } else if action["command"].is_object() || action["command"].is_string() {
+                action["native"] =
+                    json!({"unavailable":"code action uses a server command without text edits"});
+            } else {
+                action["native"] = json!({"unavailable":"code action provides no text edits"});
             }
         }
     } else if report.is_object() {
@@ -27,29 +32,29 @@ fn proposal(root: &Path, edit: &Value) -> Value {
 
 fn files(root: &Path, edit: &Value) -> anyhow::Result<Vec<Value>> {
     let root = root.canonicalize()?;
-    let mut changes = BTreeMap::new();
-    if let Some(map) = edit["changes"].as_object() {
-        for (uri, edits) in map {
-            changes.insert(
-                uri.as_str(),
-                edits.as_array().context("expected text edits")?,
-            );
-        }
-    }
-    if let Some(docs) = edit["documentChanges"].as_array() {
+    let mut batches: BTreeMap<&str, Vec<&[Value]>> = BTreeMap::new();
+    if let Some(docs) = edit["documentChanges"]
+        .as_array()
+        .filter(|docs| !docs.is_empty())
+    {
         for doc in docs {
             let uri = doc["textDocument"]["uri"]
                 .as_str()
                 .context("workspace edit includes a file operation")?;
             let edits = doc["edits"].as_array().context("missing document edits")?;
-            ensure!(
-                changes.insert(uri, edits).is_none(),
-                "multiple ordered versions of one document"
-            );
+            batches.entry(uri).or_default().push(edits.as_slice());
+        }
+    } else if let Some(map) = edit["changes"].as_object() {
+        for (uri, edits) in map {
+            let edits = edits.as_array().context("expected text edits")?;
+            batches
+                .entry(uri.as_str())
+                .or_default()
+                .push(edits.as_slice());
         }
     }
     let mut files = Vec::new();
-    for (uri, edits) in changes {
+    for (uri, edit_batches) in batches {
         let path = Url::parse(uri)?
             .to_file_path()
             .map_err(|_| anyhow::anyhow!("expected a file URI"))?
@@ -68,7 +73,10 @@ fn files(root: &Path, edit: &Value) -> anyhow::Result<Vec<Value>> {
             relative.display()
         );
         let source = std::fs::read_to_string(&path)?;
-        let changed = apply_text_edits(&source, edits)?;
+        let mut changed = source.clone();
+        for edits in edit_batches {
+            changed = apply_text_edits(&changed, edits)?;
+        }
         files.push(crate::code_intel::edit::file_proposal(
             relative, &source, &changed,
         )?);
@@ -133,4 +141,42 @@ fn converts_utf16_edits_on_one_line_without_touching_an_adjacent_comment() {
     let edits: Vec<_> = [19,21].iter().map(|i|json!({"range":{"start":{"line":0,"character":i},"end":{"line":0,"character":i+1}},"newText":"run"})).collect();
     let changed = apply_text_edits(source, &edits).unwrap();
     assert_eq!(changed, "const icon = '🚀'; run(run());\n// f()\n");
+}
+
+#[test]
+fn applies_multiple_ordered_document_changes_and_explains_command_only_actions() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("main.rs");
+    std::fs::write(&file, "fn alpha() {}\n").unwrap();
+    let uri = Url::from_file_path(&file).unwrap().to_string();
+    let mut actions = json!([
+        {
+            "title": "Rename in two passes",
+            "edit": {
+                "documentChanges": [
+                    {
+                        "textDocument": {"uri": uri, "version": 1},
+                        "edits": [{"range": {"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 8}}, "newText": "beta"}]
+                    },
+                    {
+                        "textDocument": {"uri": uri, "version": 1},
+                        "edits": [{"range": {"start": {"line": 0, "character": 3}, "end": {"line": 0, "character": 7}}, "newText": "gamma"}]
+                    }
+                ]
+            }
+        },
+        {
+            "title": "Move to new file",
+            "command": {"command": "_typescript.applyRefactoring", "title": "Move"}
+        }
+    ]);
+    add_native_context(temp.path(), &mut actions);
+    assert_eq!(
+        actions[0]["native"]["files"][0]["hunks"][0]["new"],
+        "fn gamma() {}\n"
+    );
+    assert!(actions[1]["native"]["unavailable"]
+        .as_str()
+        .unwrap()
+        .contains("server command"));
 }

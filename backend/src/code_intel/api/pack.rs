@@ -158,7 +158,8 @@ pub(super) async fn pack_route(
     };
     let (bundle, truncated) = build_pack_bundle(&state.pool, root_id, &file, input, budget).await?;
     let summary =
-        load_scoped_index_summary(&state.pool, &root, Some(&bundle.target.range.path)).await?;
+        load_scoped_index_summary(&state.pool, &root, Some(&bundle.target.range.path), None)
+            .await?;
     Ok(Json(serde_json::json!(PackResponse {
         snapshot: crate::code_intel::indexer::hash_bytes(file.as_bytes()),
         schema_version: SCHEMA_VERSION,
@@ -473,15 +474,23 @@ fn select_excerpt(source: &str, range: &RangeView, max_lines: i32) -> (PackExcer
     let overview = truncated_after.then(|| {
         use crate::code_intel::{
             parser::{SourceLanguage, SourceParser},
-            shape,
+            shape, symbols,
         };
-        let blocks = SourceLanguage::from_path(std::path::Path::new(&range.path))
+        let (blocks, extracted) = SourceLanguage::from_path(std::path::Path::new(&range.path))
             .and_then(|lang| SourceParser::default().parse(lang, source).ok())
-            .map(|parsed| shape::blocks(&parsed, source))
+            .map(|parsed| {
+                let extracted = symbols::extract_symbols(
+                    &parsed,
+                    source,
+                    std::path::Path::new("."),
+                    &range.path,
+                );
+                (shape::blocks(&parsed, source), extracted)
+            })
             .unwrap_or_default();
         let start = requested_start as usize;
         let end = requested_end as usize;
-        let rows = shape::summarize(&lines, start, end, max_lines as usize, &blocks);
+        let rows = shape::summarize(&lines, start, end, max_lines as usize, &blocks, &extracted);
         serde_json::json!({"lines":rows,"omitted":shape::omissions(&rows,start,end)})
     });
     (

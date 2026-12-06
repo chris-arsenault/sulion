@@ -99,6 +99,8 @@ pub(super) struct EvidenceOperation {
     pub(super) operation_category: Option<String>,
     pub(super) operation_type: Option<String>,
     pub(super) is_error: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

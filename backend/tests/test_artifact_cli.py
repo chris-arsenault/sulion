@@ -63,3 +63,26 @@ class ArtifactReads(unittest.TestCase):
                 self.read(path, "--table", "runs", "--where", "state=done")["items"],
                 [{"id": 2, "state": "done"}],
             )
+
+    def test_paginates_json_objects_by_offset_and_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "pkg.json")
+            path.write_text(
+                json.dumps({"dependencies": {f"pkg-{i}": f"^{i}.0.0" for i in range(6)}})
+            )
+            first = self.read(path, "--pointer", "/dependencies", "--limit", "2")
+            self.assertEqual(list(first["value"].keys()), ["pkg-0", "pkg-1"])
+            self.assertTrue(first["truncated"])
+            self.assertEqual(first["next_offset"], 2)
+            second = self.read(
+                path,
+                "--pointer",
+                "/dependencies",
+                "--offset",
+                "4",
+                "--limit",
+                "5",
+            )
+            self.assertEqual(list(second["value"].keys()), ["pkg-4", "pkg-5"])
+            self.assertFalse(second["truncated"])
+            self.assertIsNone(second["next_offset"])

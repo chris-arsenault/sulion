@@ -11,8 +11,13 @@ use futures::{stream, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{clean_str, resolve_target, Budget, CodeIntelError, FindQuery, SCHEMA_VERSION};
-use crate::code_intel::parser::{discover_source_files, SourceWalkOptions};
+use super::{
+    clean_str, resolve_existing_target, resolve_target, Budget, CodeIntelError, FindQuery,
+    SCHEMA_VERSION,
+};
+use crate::code_intel::parser::{
+    discover_source_files, source_file_candidate_in_root, SourceLanguage, SourceWalkOptions,
+};
 use crate::code_intel::CodeIntelState;
 
 #[derive(Clone, Serialize)]
@@ -27,19 +32,82 @@ struct Passage {
     relevance: Option<u8>,
 }
 
+fn is_prose_file(language: SourceLanguage, relative_path: &str) -> bool {
+    language == SourceLanguage::Markdown
+        || relative_path.starts_with("docs/")
+        || relative_path.eq_ignore_ascii_case("changelog.md")
+        || relative_path.eq_ignore_ascii_case("readme.md")
+}
+
+fn extract_tokens(text: &str) -> HashSet<String> {
+    let mut tokens = HashSet::new();
+    for piece in text.split(|c: char| !c.is_alphanumeric()) {
+        if piece.is_empty() {
+            continue;
+        }
+        tokens.insert(piece.to_lowercase());
+        let chars: Vec<char> = piece.chars().collect();
+        let mut start = 0;
+        for i in 1..chars.len() {
+            let boundary = (chars[i - 1].is_lowercase() && chars[i].is_uppercase())
+                || (chars[i - 1].is_uppercase()
+                    && chars[i].is_uppercase()
+                    && chars.get(i + 1).is_some_and(|c| c.is_lowercase()));
+            if boundary {
+                if i > start {
+                    tokens.insert(chars[start..i].iter().collect::<String>().to_lowercase());
+                }
+                start = i;
+            }
+        }
+        if start > 0 && start < chars.len() {
+            tokens.insert(chars[start..].iter().collect::<String>().to_lowercase());
+        }
+    }
+    tokens
+}
+
+fn token_matches(tokens: &HashSet<String>, word: &str) -> bool {
+    if tokens.contains(word) {
+        return true;
+    }
+    if word.len() < 4 {
+        return false;
+    }
+    tokens
+        .iter()
+        .any(|t| t.starts_with(word) || (t.len() >= 4 && word.starts_with(t.as_str())))
+}
+
+fn strip_json_fences(text: &str) -> &str {
+    let trimmed = text.trim();
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        let after_header = rest.split_once('\n').map_or(rest, |(_, body)| body);
+        if let Some(body) = after_header.trim_end().strip_suffix("```") {
+            return body.trim();
+        }
+    }
+    trimmed
+}
+
 fn candidates(
     root: &Path,
+    scan_target: &Path,
     question: &str,
     limit: usize,
 ) -> anyhow::Result<(Vec<Passage>, Vec<String>, usize)> {
-    let stop = [
-        "a", "an", "as", "at", "are", "do", "does", "for", "from", "how", "in", "is", "it", "of",
-        "on", "the", "to", "what", "when", "where", "which", "with",
+    const STOP: &[&str] = &[
+        "a", "about", "after", "all", "also", "an", "and", "any", "are", "as", "at", "be",
+        "before", "but", "by", "can", "could", "do", "does", "each", "else", "for", "from", "has",
+        "have", "how", "if", "in", "into", "is", "it", "its", "just", "may", "might", "must",
+        "not", "of", "on", "only", "or", "our", "should", "some", "than", "that", "the", "their",
+        "them", "then", "they", "this", "to", "us", "was", "we", "were", "what", "when", "where",
+        "which", "will", "with", "would", "you", "your",
     ];
     let mut words: Vec<_> = question
         .split(|c: char| !c.is_alphanumeric())
         .map(str::to_lowercase)
-        .filter(|s| s.len() > 1 && !stop.contains(&s.as_str()))
+        .filter(|s| s.len() > 1 && !STOP.contains(&s.as_str()))
         .collect();
     words.sort();
     words.dedup();
@@ -47,9 +115,17 @@ fn candidates(
         !words.is_empty(),
         "describe the behavior with at least one searchable word"
     );
-    let files = discover_source_files(root, &SourceWalkOptions::default())?;
+    let walk = SourceWalkOptions::default();
+    let files = if scan_target.is_file() {
+        source_file_candidate_in_root(root, scan_target, &walk)?
+            .into_iter()
+            .collect()
+    } else {
+        discover_source_files(scan_target, &walk)?
+    };
     let mut frequencies = vec![0usize; words.len()];
     let mut passages = Vec::new();
+    let mut prose_flags = Vec::new();
     let mut unreadable = 0;
     let mut catalog = Vec::new();
     for file in &files {
@@ -58,16 +134,17 @@ fn candidates(
             continue;
         };
         let relative = file.path.strip_prefix(root)?.to_string_lossy();
+        let prose = is_prose_file(file.language, &relative);
         catalog.push(relative.to_string());
         let mut found = HashSet::new();
         let lines: Vec<_> = source.lines().collect();
         for (index, block) in lines.chunks(16).enumerate() {
             let text = block.join("\n");
-            let lower = text.to_lowercase();
+            let tokens = extract_tokens(&text);
             let terms: Vec<_> = words
                 .iter()
                 .enumerate()
-                .filter(|(_, word)| lower.contains(word.as_str()))
+                .filter(|(_, word)| token_matches(&tokens, word.as_str()))
                 .map(|(i, _)| i)
                 .collect();
             if terms.is_empty() {
@@ -82,19 +159,27 @@ fn candidates(
                 terms,
                 relevance: None,
             });
+            prose_flags.push(prose);
         }
         for i in found {
             frequencies[i] += 1;
         }
     }
-    let weight = |p: &Passage| {
-        p.terms
-            .iter()
-            .map(|i| ((1 + files.len()) as f64 / (1 + frequencies[*i]) as f64).ln() + 1.)
-            .sum::<f64>()
-    };
-    passages.sort_by_cached_key(|p| std::cmp::Reverse((weight(p) * 1000.) as u64));
-    passages.truncate(limit);
+    let mut scored: Vec<(u64, Passage)> = passages
+        .into_iter()
+        .zip(prose_flags)
+        .map(|(p, prose)| {
+            let idf: f64 = p
+                .terms
+                .iter()
+                .map(|i| ((1 + files.len()) as f64 / (1 + frequencies[*i]) as f64).ln() + 1.)
+                .sum();
+            let weight = if prose { idf * 0.35 } else { idf };
+            ((weight * 1000.) as u64, p)
+        })
+        .collect();
+    scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    let passages = scored.into_iter().take(limit).map(|(_, p)| p).collect();
     Ok((passages, catalog, unreadable))
 }
 
@@ -127,7 +212,7 @@ impl Judge<'_> {
         let text = response["choices"][0]["message"]["content"]
             .as_str()
             .context("missing judge ranking")?;
-        let mut hits: Vec<Hit> = serde_json::from_str(text.trim())?;
+        let mut hits: Vec<Hit> = serde_json::from_str(strip_json_fences(text))?;
         let mut seen = HashSet::new();
         for hit in &mut hits {
             ensure!(
@@ -240,21 +325,31 @@ pub(super) async fn locate_route(
     headers: HeaderMap,
     Query(query): Query<FindQuery>,
 ) -> Result<Json<Value>, CodeIntelError> {
-    let root = resolve_target(
-        &state.config.allowed_roots,
-        &headers,
-        query.cwd.as_deref(),
-        None,
-    )?
-    .root;
+    let target = if let Some(path) = clean_str(query.path.as_deref()) {
+        resolve_existing_target(
+            &state.config.allowed_roots,
+            &headers,
+            query.cwd.as_deref(),
+            Some(path),
+        )?
+    } else {
+        resolve_target(
+            &state.config.allowed_roots,
+            &headers,
+            query.cwd.as_deref(),
+            None,
+        )?
+    };
+    let root = target.root;
     let question = clean_str(query.q.as_deref())
         .ok_or_else(|| CodeIntelError::bad_request("describe the behavior to locate"))?
         .to_owned();
     let limit = Budget::parse(query.budget.as_deref())?.pack_reference_limit() as usize;
     let request = question.clone();
     let scan_root = root.path.clone();
+    let scan_target = target.target_path.clone();
     let (mut passages, files, unreadable) =
-        tokio::task::spawn_blocking(move || candidates(&scan_root, &request, limit))
+        tokio::task::spawn_blocking(move || candidates(&scan_root, &scan_target, &request, limit))
             .await
             .map_err(anyhow::Error::from)??;
     let mut ranking = "lexical";
@@ -314,7 +409,7 @@ mod tests {
         )
         .unwrap();
         let question = "who unlocks the gate?";
-        let (hits, files, unreadable) = candidates(temp.path(), question, 8).unwrap();
+        let (hits, files, unreadable) = candidates(temp.path(), temp.path(), question, 8).unwrap();
         assert_eq!((files.len(), unreadable), (3, 0));
         assert!(hits.is_empty());
         let server = Router::new().route(
@@ -323,8 +418,17 @@ mod tests {
                 let input: Value =
                     serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
                 let entries = input["entries"].as_array().unwrap();
-                let index = entries.iter().position(|e| e == "worker.py" || e["text"].as_str().is_some_and(|t|t.contains("release_mutex()"))).unwrap();
-                Json(json!({"choices":[{"message":{"content":json!([{"index":index,"score":94}]).to_string()}}]}))
+                let index = entries
+                    .iter()
+                    .position(|e| {
+                        e == "worker.py"
+                            || e["text"]
+                                .as_str()
+                                .is_some_and(|t| t.contains("release_mutex()"))
+                    })
+                    .unwrap();
+                let fenced = format!("```json\n{}\n```", json!([{"index":index,"score":94}]));
+                Json(json!({"choices":[{"message":{"content":fenced}}]}))
             }),
         );
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -350,6 +454,7 @@ mod tests {
         let components = Path::new(env!("CARGO_MANIFEST_DIR")).join("../frontend/src/components");
         let (hits, _, _) = candidates(
             &components,
+            &components,
             "how is a pending future prompt sent to the terminal?",
             24,
         )
@@ -362,5 +467,34 @@ mod tests {
             "candidate paths: {:?}",
             hits.iter().map(|p| (&p.path, p.start)).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn downweights_docs_and_avoids_short_stopword_substring_matches() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join("CHANGELOG.md"),
+            "Queued prompt sent from changelog entry.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            temp.path().join("canonical.rs"),
+            "fn canonical_before() { scan(); }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            temp.path().join("queue.rs"),
+            "fn send_queued_prompt() { mark_sent(); }\n",
+        )
+        .unwrap();
+        let (hits, _, _) = candidates(
+            temp.path(),
+            temp.path(),
+            "when can a queued prompt be sent?",
+            8,
+        )
+        .unwrap();
+        assert_eq!(hits[0].path, "queue.rs");
+        assert!(hits.iter().all(|p| p.path != "canonical.rs"));
     }
 }

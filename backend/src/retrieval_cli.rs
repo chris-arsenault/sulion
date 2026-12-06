@@ -222,7 +222,16 @@ async fn turn(
                 if let (Some(number), Some(name)) =
                     (op["operation_ord"].as_i64(), op["name"].as_str())
                 {
-                    println!("  {number} {name}");
+                    let err = if op["is_error"].as_bool().unwrap_or(false) {
+                        " [error]"
+                    } else {
+                        ""
+                    };
+                    if let Some(summary) = op["summary"].as_str().filter(|s| !s.is_empty()) {
+                        println!("  {number} {name}{err} — {summary}");
+                    } else {
+                        println!("  {number} {name}{err}");
+                    }
                 }
             }
         }

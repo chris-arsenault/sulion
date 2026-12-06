@@ -279,6 +279,35 @@ async fn observed_command_outcomes_include_rejections_inside_successful_shells()
         assert_eq!(row["tool_total"], 5);
         assert_eq!(row["examples"][0]["session"], session.to_string());
     }
+
+    // Shell-wrapped rg returning 1 is a negative lookup, and non-shell tools
+    // with retained non-error results are Completed rather than Outcome unknown.
+    sqlx::query("INSERT INTO timeline_operations(session_uuid,turn_id,operation_ord,pair_id,name,input,result_content,result_payload)
+      VALUES ($1,10,10,'call-sh-rg','exec_command',$2,'',$3),
+             ($1,10,11,'call-read','read_file',$4,'file contents',NULL)")
+        .bind(session)
+        .bind(json!({"cmd": "/bin/bash -lc 'rg missing_symbol backend/src'"}))
+        .bind(json!({"exit_code": 1}))
+        .bind(json!({"file_path": "backend/src/main.rs"}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let updated =
+        serde_json::to_value(sulion::metrics::tool_outcomes(&pool).await.unwrap()).unwrap();
+    let neg = updated
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["tool"] == "exec_command" && r["outcome"] == "Negative lookup")
+        .unwrap();
+    assert_eq!(neg["calls"], 2);
+    let read_ok = updated
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["tool"] == "read_file" && r["outcome"] == "Completed")
+        .unwrap();
+    assert_eq!(read_ok["calls"], 1);
 }
 
 #[tokio::test]

@@ -12,15 +12,19 @@ def regions(source, width):
     lines = source.splitlines()
     result = []
     state = None
+    marker_re = re.compile(
+        r"^(?:(?:<{%d}|\|{%d}|>{%d})(?: .*)?|={%d})$" % ((width,) * 4)
+    )
     for n, line in enumerate(lines, 1):
-        if not re.fullmatch(
-            r"(?:<{%d}|\|{%d}|={%d}|>{%d})(?: .*)?" % ((width,) * 4), line
-        ):
+        if not marker_re.fullmatch(line):
             continue
         mark = line[0]
         if mark == "<" and state is None:
             current = {"start": n, "ours": [], "base": None, "theirs": []}
             state = "ours"
+        elif state is None:
+            # Ignore stray divider lines (e.g. "=======") outside an open conflict.
+            continue
         elif mark == "|" and state == "ours":
             current["ours"] = lines[current["start"] : n - 1]
             current["base"] = []
@@ -43,6 +47,18 @@ def regions(source, width):
     return result
 
 
+def conflict_marker_width(path):
+    checked = subprocess.run(
+        ["git", "check-attr", "-z", "conflict-marker-size", "--", str(path)],
+        capture_output=True,
+    )
+    if checked.returncode == 0:
+        parts = checked.stdout.split(b"\0")
+        if len(parts) >= 3 and parts[2].isdigit() and int(parts[2]) > 0:
+            return int(parts[2])
+    return 7
+
+
 def main():
     parser = argparse.ArgumentParser(prog="sulion conflict", description=__doc__)
     parser.add_argument("path", type=Path, nargs="?")
@@ -56,14 +72,8 @@ def main():
             end="",
         )
         return
-    attr = subprocess.check_output(
-        ["git", "check-attr", "-z", "conflict-marker-size", "--", str(args.path)]
-    )
-    width = attr.split(b"\0")[2]
     raw = args.path.read_bytes()
-    matches = regions(
-        raw.decode(), int(width) if width.isdigit() and int(width) > 0 else 7
-    )
+    matches = regions(raw.decode(), conflict_marker_width(args.path))
     selection = [
         {
             "number": n,

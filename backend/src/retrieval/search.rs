@@ -683,7 +683,10 @@ pub(super) async fn load_evidence(
         return Ok(None);
     };
     let operation_rows = sqlx::query(
-        "SELECT operation_ord, name, operation_category, operation_type, is_error, result_is_error \
+        "SELECT operation_ord, name, operation_category, operation_type, is_error, result_is_error, \
+                left(COALESCE(input->>'cmd', input->>'command', input->>'file_path', \
+                              input->>'path', input->>'pattern', input->>'query', \
+                              input->>'description'), 120) AS summary \
            FROM timeline_operations \
           WHERE session_uuid = $1 AND turn_id = $2 \
             AND ($3::BOOLEAN OR NOT ( \
@@ -744,6 +747,12 @@ pub(super) async fn load_evidence(
                 operation_type: row.try_get("operation_type").ok().flatten(),
                 is_error: row.try_get::<bool, _>("is_error").unwrap_or(false)
                     || row.try_get::<bool, _>("result_is_error").unwrap_or(false),
+                summary: row
+                    .try_get::<Option<String>, _>("summary")
+                    .ok()
+                    .flatten()
+                    .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .filter(|s| !s.is_empty()),
             })
             .collect(),
         file_touches: file_rows

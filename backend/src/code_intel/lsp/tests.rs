@@ -387,3 +387,136 @@ async fn root_language_server_reuses_one_process_for_repeated_requests() {
         "1"
     );
 }
+
+#[tokio::test]
+async fn resolves_deferred_code_actions_and_keeps_warmup_after_empty_response() {
+    const ACTION_LSP_SCRIPT: &str = r#"
+send() {
+  body="$1"
+  len="$(printf '%s' "$body" | wc -c | tr -d ' ')"
+  printf 'Content-Length: %s\r\n\r\n%s' "$len" "$body"
+}
+while IFS= read -r header; do
+  len="$(printf '%s' "$header" | tr -dc '0-9')"
+  IFS= read -r blank || exit 0
+  body="$(dd bs=1 count="$len" 2>/dev/null)"
+  id="$(printf '%s' "$body" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')"
+  case "$body" in
+*'"method":"initialize"'*)
+  send "{\"jsonrpc\":\"2.0\",\"id\":${id:-1},\"result\":{\"capabilities\":{\"diagnosticProvider\":true,\"codeActionProvider\":{\"resolveProvider\":true}}}}"
+  ;;
+*'"method":"textDocument/hover"'*)
+  send "{\"jsonrpc\":\"2.0\",\"id\":${id:-1},\"result\":null}"
+  ;;
+*'"method":"textDocument/diagnostic"'*)
+  send "{\"jsonrpc\":\"2.0\",\"id\":${id:-1},\"result\":{\"items\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":5}},\"message\":\"unused\"}]}}"
+  ;;
+*'"method":"textDocument/codeAction"'*)
+  case "$body" in
+    *'"message":"unused"'*)
+      send "{\"jsonrpc\":\"2.0\",\"id\":${id:-1},\"result\":[{\"title\":\"Remove unused\",\"data\":1}]}"
+      ;;
+    *)
+      send "{\"jsonrpc\":\"2.0\",\"id\":${id:-1},\"result\":[]}"
+      ;;
+  esac
+  ;;
+*'"method":"codeAction/resolve"'*)
+  send "{\"jsonrpc\":\"2.0\",\"id\":${id:-1},\"result\":{\"title\":\"Remove unused\",\"edit\":{\"changes\":{\"file://$(pwd)/src/main.rs\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":5}},\"newText\":\"\"}]}}}}"
+  ;;
+*'"method":"textDocument/definition"'*)
+  sleep 0.15
+  send "{\"jsonrpc\":\"2.0\",\"id\":${id:-1},\"result\":{\"uri\":\"file://$(pwd)/src/main.rs\",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":5}}}}"
+  ;;
+*'"id":'*)
+  send "{\"jsonrpc\":\"2.0\",\"id\":${id:-1},\"result\":null}"
+  ;;
+  esac
+done
+"#;
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(temp.path().join("src")).unwrap();
+    let file_path = temp.path().join("src/main.rs");
+    let source = "const X: i32 = 1;\n";
+    std::fs::write(&file_path, source).unwrap();
+    let root = CodeRootSpec {
+        kind: super::super::indexer::CodeRootKind::Repo,
+        name: "repo".to_string(),
+        path: temp.path().to_path_buf(),
+        repo_name: Some("repo".to_string()),
+        workspace_id: None,
+        git_head: None,
+    };
+    let spec = ServerSpec {
+        language: "typescript",
+        server_family: "typescript",
+        source_languages: &[SourceLanguage::TypeScript],
+        command: "/bin/sh",
+        args: &["-c", ACTION_LSP_SCRIPT],
+        required_commands: &[],
+        language_id: "typescript",
+    };
+    let mut server = RootLanguageServer::spawn(spec, &root, Duration::from_secs(2))
+        .await
+        .unwrap();
+
+    // Empty hover must not consume the warmup budget.
+    let empty_hover = server
+        .request_locations(LspLocationRequest {
+            file_path: &file_path,
+            source,
+            line: 1,
+            col: 1,
+            kind: LspRequestKind::Hover,
+            request_timeout: Duration::from_millis(50),
+            warmup_timeout: Duration::from_secs(2),
+        })
+        .await
+        .unwrap();
+    assert_eq!(empty_hover, SemanticResponse::Empty);
+
+    // Next request takes 150ms > request_timeout (50ms) and must still use warmup_timeout.
+    let def = server
+        .request_locations(LspLocationRequest {
+            file_path: &file_path,
+            source,
+            line: 1,
+            col: 1,
+            kind: LspRequestKind::Definition,
+            request_timeout: Duration::from_millis(50),
+            warmup_timeout: Duration::from_secs(2),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(def, SemanticResponse::Results(_)));
+
+    // Fetch diagnostics, then codeAction should forward line diagnostics and resolve edits.
+    let _ = server
+        .request_locations(LspLocationRequest {
+            file_path: &file_path,
+            source,
+            line: 1,
+            col: 1,
+            kind: LspRequestKind::Diagnostics,
+            request_timeout: Duration::from_secs(2),
+            warmup_timeout: Duration::from_secs(2),
+        })
+        .await
+        .unwrap();
+    let SemanticResponse::Report(actions) = server
+        .request_locations(LspLocationRequest {
+            file_path: &file_path,
+            source,
+            line: 1,
+            col: 1,
+            kind: LspRequestKind::Actions,
+            request_timeout: Duration::from_secs(2),
+            warmup_timeout: Duration::from_secs(2),
+        })
+        .await
+        .unwrap()
+    else {
+        panic!("expected resolved code actions");
+    };
+    assert!(actions[0]["edit"]["changes"].is_object(), "{actions}");
+}

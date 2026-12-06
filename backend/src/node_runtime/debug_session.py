@@ -34,6 +34,7 @@ def session(adapter):
     proc = subprocess.Popen(adapter, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     incoming = queue.SimpleQueue()
     closed = object()
+    initialized = threading.Event()
 
     def read_commands():
         with os.fdopen(os.dup(sys.stdin.fileno()), "rb", buffering=0) as source:
@@ -45,15 +46,22 @@ def session(adapter):
         try:
             for message in receive(proc.stdout):
                 print(json.dumps(message, ensure_ascii=False), flush=True)
+                if (
+                    message.get("type") == "response"
+                    and message.get("command") == "initialize"
+                ):
+                    initialized.set()
         except (ValueError, KeyError, OSError) as e:
             print(f"sulion debug: {e}", file=sys.stderr)
         finally:
+            initialized.set()
             incoming.put(closed)
 
     thread = threading.Thread(target=relay, daemon=True)
     thread.start()
     threading.Thread(target=read_commands, daemon=True).start()
     seq = 0
+    disconnected = False
 
     def send(command, arguments):
         nonlocal seq
@@ -75,6 +83,7 @@ def session(adapter):
                 pathFormat="path",
             ),
         )
+        initialized.wait(timeout=10)
         while True:
             line = incoming.get()
             if line is closed:
@@ -82,6 +91,7 @@ def session(adapter):
             if line is None:
                 if proc.poll() is None:
                     send("disconnect", {})
+                    disconnected = True
                 break
             try:
                 request = json.loads(line)
@@ -95,8 +105,13 @@ def session(adapter):
                 continue
             send(command, request.get("arguments", {}))
             if command == "disconnect":
+                disconnected = True
                 break
-        proc.wait(timeout=5)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            if not disconnected:
+                raise
     finally:
         proc.stdin.close()
         if proc.poll() is None:
@@ -107,7 +122,7 @@ def session(adapter):
                 proc.kill()
                 proc.wait()
         thread.join(timeout=2)
-    return proc.returncode
+    return 0 if disconnected and proc.returncode in (0, -15, -9) else proc.returncode
 
 
 if __name__ == "__main__":

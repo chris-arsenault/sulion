@@ -110,3 +110,14 @@ fn infers_repo_from_workspace_path() {
         Some("sulion".to_string())
     );
 }
+
+#[test]
+fn prepare_accepts_leading_global_flags() {
+    let raw: Vec<OsString> = ["--json", "--budget", "small", "prepare", "-"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    assert_eq!(strip_prepare_args(&raw), Some(&raw[4..]));
+    let plain: Vec<OsString> = ["outline", "."].into_iter().map(OsString::from).collect();
+    assert_eq!(strip_prepare_args(&plain), None);
+}

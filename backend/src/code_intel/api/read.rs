@@ -92,7 +92,7 @@ fn select_lines<'a>(
     let lines: Vec<_> = source.lines().collect();
     let mut selected = vec![selection.is_none(); lines.len()];
     let overview = |start, end| {
-        let rows = shape::summarize(&lines, start, end, limit, blocks);
+        let rows = shape::summarize(&lines, start, end, limit, blocks, symbols);
         let omitted = shape::omissions(&rows, start, end);
         Selection {
             lines: rows,
@@ -133,47 +133,60 @@ fn select_lines<'a>(
                 .filter(|s| matches!(s.kind.as_str(), "function" | "method"))
             {
                 if let Some(body) = symbol.body_range {
-                    let end = body.end.line.saturating_sub(1).min(lines.len());
-                    if body.start.line < end {
-                        selected[body.start.line..end].fill(false);
+                    let body_end = body.end.line.min(lines.len());
+                    let closing_brace = body_end > symbol.decl_range.start.line
+                        && lines
+                            .get(body_end.saturating_sub(1))
+                            .is_some_and(|l| l.trim().starts_with('}'));
+                    let fold_start =
+                        if body.start.line > symbol.decl_range.start.line && !closing_brace {
+                            // Indent-delimited body (e.g. Python): body starts on the first inner line.
+                            body.start.line.saturating_sub(1)
+                        } else {
+                            body.start.line
+                        };
+                    let fold_end = if closing_brace {
+                        body_end.saturating_sub(1)
+                    } else {
+                        body_end
+                    };
+                    if fold_start < fold_end && fold_end <= lines.len() {
+                        selected[fold_start..fold_end].fill(false);
                     }
                 }
             }
             // Keep nested declarations visible even inside a folded function.
             for symbol in symbols {
-                if let Some(line) = selected.get_mut(symbol.decl_range.start.line - 1) {
+                if let Some(line) = selected.get_mut(symbol.decl_range.start.line.saturating_sub(1))
+                {
                     *line = true;
-                }
-            }
-            for b in blocks {
-                selected[b.start - 1] = true;
-                selected[b.end - 1] = true;
-                if b.end - b.start > 3 {
-                    if let Some(n) = b.last_statement {
-                        selected[n - 1] = true;
-                    }
                 }
             }
         }
     }
     let visible: Vec<_> = lines
         .iter()
+        .copied()
         .enumerate()
         .filter(|(i, _)| selected[*i])
         .collect();
     let truncated = visible.len() > limit;
-    let count = visible.len().min(limit);
-    let rows: Vec<_> = (0..count)
-        .map(|n| {
-            let pos = if count > 1 && truncated {
-                n * (visible.len() - 1) / (count - 1)
-            } else {
-                n
-            };
-            let (i, text) = visible[pos];
-            SourceLine { line: i + 1, text }
-        })
-        .collect();
+    let rows = if selection.is_none() && truncated {
+        prioritize_visible(&lines, &visible, symbols, limit)
+    } else {
+        let count = visible.len().min(limit);
+        (0..count)
+            .map(|n| {
+                let pos = if count > 1 && truncated {
+                    n * (visible.len() - 1) / (count - 1)
+                } else {
+                    n
+                };
+                let (i, text) = visible[pos];
+                SourceLine { line: i + 1, text }
+            })
+            .collect()
+    };
     let omitted = if selection.is_none() {
         shape::omissions(&rows, 1, lines.len())
     } else if truncated {
@@ -199,6 +212,55 @@ fn select_lines<'a>(
         omitted,
         truncated,
     })
+}
+
+/// Rank visible whole-file lines so declarations survive tight budgets ahead of
+/// closing braces and blank lines.
+fn prioritize_visible<'a>(
+    lines: &[&'a str],
+    visible: &[(usize, &'a str)],
+    symbols: &[ExtractedSymbol],
+    limit: usize,
+) -> Vec<SourceLine<'a>> {
+    let mut decl_lines = vec![false; lines.len()];
+    for symbol in symbols {
+        if let Some(slot) = decl_lines.get_mut(symbol.decl_range.start.line.saturating_sub(1)) {
+            *slot = true;
+        }
+    }
+    let last_idx = visible.last().map(|(i, _)| *i);
+    let rank_of = |i: usize, text: &str| -> u8 {
+        if i == 0 || Some(i) == last_idx || decl_lines[i] {
+            0
+        } else if !text.trim().is_empty() {
+            1
+        } else {
+            2
+        }
+    };
+    let mut chosen = Vec::with_capacity(limit);
+    for rank in 0..=2 {
+        if chosen.len() >= limit {
+            break;
+        }
+        let bucket: Vec<_> = visible
+            .iter()
+            .copied()
+            .filter(|(i, text)| rank_of(*i, text) == rank)
+            .collect();
+        let take = bucket.len().min(limit - chosen.len());
+        for k in 0..take {
+            let pos = if take > 1 && bucket.len() > take {
+                k * (bucket.len() - 1) / (take - 1)
+            } else {
+                k
+            };
+            let (i, text) = bucket[pos];
+            chosen.push(SourceLine { line: i + 1, text });
+        }
+    }
+    chosen.sort_by_key(|row| row.line);
+    chosen
 }
 
 #[cfg(test)]
@@ -237,5 +299,41 @@ mod tests {
             [1, 6]
         );
         assert_eq!(disjoint.omitted, [[2, 3], [5, 5]]);
+    }
+
+    #[test]
+    fn whole_file_folding_hides_inner_branches_and_preserves_declarations_under_budget() {
+        let py = "\
+import os
+
+def alpha(x):
+    if x:
+        for i in range(10):
+            print(i)
+    else:
+        return 0
+    return x
+
+def beta(y):
+    if y:
+        return y
+    return 1
+";
+        let parsed = SourceParser::default()
+            .parse(SourceLanguage::Python, py)
+            .unwrap();
+        let symbols = extract_symbols(&parsed, py, Path::new("/root"), "m.py");
+        let blocks = shape::blocks(&parsed, py);
+        let folded = select_lines(py, &symbols, &blocks, None, 20).unwrap();
+        let kept: Vec<_> = folded.lines.iter().map(|r| r.text).collect();
+        assert!(kept.contains(&"def alpha(x):"), "{kept:?}");
+        assert!(kept.contains(&"def beta(y):"), "{kept:?}");
+        assert!(!kept.iter().any(|l| l.contains("if x:")), "{kept:?}");
+        assert!(!kept.iter().any(|l| l.contains("return 0")), "{kept:?}");
+
+        let tight = select_lines(py, &symbols, &blocks, None, 3).unwrap();
+        let tight_text: Vec<_> = tight.lines.iter().map(|r| r.text).collect();
+        assert!(tight_text.contains(&"def alpha(x):"), "{tight_text:?}");
+        assert!(tight_text.contains(&"def beta(y):"), "{tight_text:?}");
     }
 }

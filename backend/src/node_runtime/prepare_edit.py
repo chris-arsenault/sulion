@@ -90,6 +90,13 @@ def prepare_file(path, snapshot, edits):
                 raise ValueError(
                     f"native edit context is ambiguous at line {start + 1}"
                 )
+        # Replacing lines with nothing needs at least one anchor line so string
+        # replacement deletes the line break too instead of leaving a blank line.
+        if not new and left == start and right == end:
+            if left > cursor:
+                left -= 1
+            elif right < next_start:
+                right += 1
         before, after = lines[left:start], lines[end:right]
         patch.extend(
             [
@@ -100,10 +107,14 @@ def prepare_file(path, snapshot, edits):
                 *(" " + s for s in after),
             ]
         )
+        old_string = "\n".join(lines[left:right])
+        new_string = "\n".join(before + new + after)
+        if not new and not before and not after and raw.endswith(b"\n"):
+            old_string += "\n"
         replacements.append(
             {
-                "old_string": "\n".join(lines[left:right]),
-                "new_string": "\n".join(before + new + after),
+                "old_string": old_string,
+                "new_string": new_string,
             }
         )
         cursor = right

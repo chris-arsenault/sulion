@@ -9,6 +9,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 
 
 def directory(name):
@@ -31,7 +32,15 @@ def run(args, argv):
     matches = [re.compile(p) for p in args.match]
     path = directory(args.name)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path.mkdir(mode=0o700)
+    try:
+        path.mkdir(mode=0o700)
+    except FileExistsError:
+        raise ValueError(
+            f"job {args.name!r} already exists in this terminal; choose a fresh name"
+        ) from None
+    owner_tmp = path / ".owner.tmp"
+    owner_tmp.write_text(str(os.getpid()))
+    os.replace(owner_tmp, path / "owner")
     with (path / "events").open("x") as stream, (path / "output").open("xb") as output:
         sequence = 0
 
@@ -44,7 +53,6 @@ def run(args, argv):
             print(line, file=stream, flush=True)
             print(line, flush=True)
 
-        (path / "owner").write_text(str(os.getpid()))
         try:
             proc = subprocess.Popen(
                 argv,
@@ -92,7 +100,25 @@ def run(args, argv):
 
 
 def consume(stream, after, event, follow):
-    for sequence, line in enumerate(stream, 1):
+    sequence = 0
+    pending = ""
+    while True:
+        chunk = stream.readline()
+        if not chunk:
+            if pending.strip():
+                line = pending
+                pending = ""
+            else:
+                break
+        elif not chunk.endswith("\n"):
+            pending += chunk
+            continue
+        else:
+            line = pending + chunk
+            pending = ""
+        if not line.strip():
+            continue
+        sequence += 1
         data = json.loads(line)
         # Event logs from earlier versions have the same one-record-per-line format.
         data.setdefault("sequence", sequence)
@@ -108,12 +134,21 @@ def consume(stream, after, event, follow):
     return 0
 
 
+def wait_for_job_files(path, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while not ((path / "owner").is_file() and (path / "events").is_file()):
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.025)
+
+
 def read_events(path, after, event=None, follow=False):
     if after < 0:
         raise ValueError("expected a nonnegative event sequence")
     if not follow:
         with (path / "events").open() as stream:
             return consume(stream, after, event, False)
+    wait_for_job_files(path)
     pid = int((path / "owner").read_text())
     with subprocess.Popen(
         ["tail", "-n", "+1", "-f", f"--pid={pid}", str(path / "events")],

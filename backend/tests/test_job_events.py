@@ -93,3 +93,68 @@ server.server_close()
                     "GET /health", json.loads(read("wait", "http", "match"))["line"]
                 )
                 self.assertIn("GET /health", read("tail", "http"))
+                reused = subprocess.run(
+                    [*command, "run", "http", "--", sys.executable, "-c", "pass"],
+                    text=True,
+                    capture_output=True,
+                    env=env,
+                )
+                self.assertNotEqual(reused.returncode, 0)
+                self.assertIn("already exists", reused.stderr)
+
+    def test_debug_waits_for_initialize_before_forwarding_requests(self):
+        debug_cli = (
+            Path(__file__).resolve().parents[1] / "src/node_runtime/debug_session.py"
+        )
+        fake_adapter = """import json, sys, time
+def read_msg():
+    headers = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        if not line.strip():
+            break
+        k, v = line.decode('ascii').split(':', 1)
+        headers[k.lower()] = v.strip()
+    return json.loads(sys.stdin.buffer.read(int(headers['content-length'])))
+def send_msg(obj):
+    data = json.dumps(obj).encode()
+    sys.stdout.buffer.write(f'Content-Length: {len(data)}\\r\\n\\r\\n'.encode() + data)
+    sys.stdout.buffer.flush()
+seen = []
+while True:
+    msg = read_msg()
+    if msg is None:
+        break
+    cmd = msg['command']
+    seen.append(cmd)
+    if cmd == 'initialize':
+        time.sleep(0.15)
+        send_msg({'type': 'response', 'command': 'initialize', 'request_seq': msg['seq'], 'success': True, 'seq': 1})
+    elif cmd == 'threads':
+        send_msg({'type': 'response', 'command': 'threads', 'request_seq': msg['seq'], 'success': True, 'body': {'seen': seen}, 'seq': 2})
+    elif cmd == 'disconnect':
+        send_msg({'type': 'response', 'command': 'disconnect', 'request_seq': msg['seq'], 'success': True, 'seq': 3})
+        break
+"""
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(debug_cli),
+                sys.executable,
+                "-u",
+                "-c",
+                fake_adapter,
+            ],
+            input='{"command":"threads"}\n{"command":"disconnect"}\n',
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        messages = [json.loads(line) for line in proc.stdout.splitlines()]
+        self.assertEqual(
+            [m["command"] for m in messages], ["initialize", "threads", "disconnect"]
+        )

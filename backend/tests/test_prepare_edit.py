@@ -91,3 +91,45 @@ class NativeEditPreparation(unittest.TestCase):
             self.assertNotEqual(rejected.returncode, 0)
             self.assertIn("ambiguous", rejected.stderr)
             self.assertEqual(path.read_text(), repeated)
+
+    def test_line_deletion_replacements_match_patch_without_leaving_blank_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "sample.py")
+            original = "a = 1\nb = 2\nc = 3\n"
+            path.write_text(original)
+            snapshot = hashlib.sha256(original.encode()).hexdigest()
+            script = (
+                Path(__file__).resolve().parents[1] / "src/node_runtime/prepare_edit.py"
+            )
+            hunk = json.dumps([{"start": 2, "old": "b = 2\n", "new": ""}])
+            prepared = json.loads(
+                subprocess.check_output(
+                    [sys.executable, "-I", str(script), str(path), snapshot, hunk],
+                    text=True,
+                )
+            )
+            rep = prepared["replacements"][0]
+            applied = original.replace(rep["old_string"], rep["new_string"], 1)
+            self.assertEqual(applied, "a = 1\nc = 3\n")
+
+    def test_conflict_reader_ignores_dividers_and_handles_paths_outside_git(self):
+        script = Path(__file__).resolve().parents[1] / "src/node_runtime/conflicts.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "notes.md")
+            path.write_text(
+                "Title\n=======\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\n"
+            )
+            summary = json.loads(
+                subprocess.check_output(
+                    [sys.executable, "-I", str(script), str(path)], text=True
+                )
+            )
+            self.assertEqual(len(summary["selection"]), 1)
+            self.assertEqual(summary["selection"][0]["start"], 3)
+            region = json.loads(
+                subprocess.check_output(
+                    [sys.executable, "-I", str(script), str(path), "1"], text=True
+                )
+            )
+            self.assertEqual(region["selection"]["ours"], ["ours"])
+            self.assertEqual(region["selection"]["theirs"], ["theirs"])

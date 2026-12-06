@@ -18,12 +18,14 @@ WITH observed AS (
         WHEN diagnostic ~* '(?m)^(apply_patch verification failed:|Failed to find expected lines in|Update File Error: Duplicate Path)' THEN 'Native edit rejected'
         WHEN diagnostic ~* '(?m)^(with-cred|credential-helper):.*(denied|refused|forbidden)' THEN 'Credential denied'
         WHEN diagnostic ~ '(?m)^(test result: FAILED|FAIL +[^ ]|FAILED .+::)' THEN 'Test failed'
-        WHEN command ~ '^\s*(rg|grep)\s' AND command !~ '[|;&]' AND exit_code = '1'
+        WHEN (command ~ '^\s*(rg|grep)\s' OR command ~ '^\s*(?:/bin/)?(?:ba|z)?sh\s+-[a-z]*c\s+[''"]?\s*(rg|grep)\s')
+          AND command !~ '[|;&]' AND exit_code = '1'
           AND coalesce(diagnostic,'') !~ '(?m)^(rg|grep):' THEN 'Negative lookup'
         WHEN flagged OR exit_code ~ '^(-[0-9]+|[1-9][0-9]*)$' THEN 'Other recorded error'
         WHEN is_pending THEN 'Pending'
         WHEN exit_code = '0' THEN 'Successful exit'
         WHEN NOT has_result THEN 'No retained result'
+        WHEN command IS NULL AND exit_code IS NULL THEN 'Completed'
         ELSE 'Outcome unknown'
     END AS outcome FROM observed
 ), ranked AS (

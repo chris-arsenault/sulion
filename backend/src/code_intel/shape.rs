@@ -121,29 +121,48 @@ pub(crate) struct SourceLine<'a> {
     pub text: &'a str,
 }
 
-/// Keep the ends and syntax boundaries before using spare space for ordinary lines.
+/// Keep the ends, declarations, and syntax boundaries before using spare space for ordinary lines.
 pub(crate) fn summarize<'a>(
     lines: &[&'a str],
     start: usize,
     end: usize,
     limit: usize,
     blocks: &[Block],
+    symbols: &[ExtractedSymbol],
 ) -> Vec<SourceLine<'a>> {
-    let mut priority = vec![2u8; end - start + 1];
+    if start == 0 || end < start || end > lines.len() || limit == 0 {
+        return Vec::new();
+    }
+    let mut priority = vec![3u8; end - start + 1];
+    for n in start..=end {
+        if lines[n - 1].trim().is_empty() {
+            priority[n - start] = 4;
+        }
+    }
     for b in blocks {
         for n in [b.start, b.end] {
             if (start..=end).contains(&n) {
-                priority[n - start] = 1;
+                priority[n - start] = priority[n - start].min(2);
             }
         }
         if let Some(n) = b.last_statement.filter(|n| (start..=end).contains(n)) {
-            priority[n - start] = if b.end == end { 0 } else { 1 };
+            let rank = if b.end == end { 0 } else { 2 };
+            priority[n - start] = priority[n - start].min(rank);
+        }
+    }
+    for s in symbols {
+        let n = s.decl_range.start.line;
+        if (start..=end).contains(&n) {
+            priority[n - start] = priority[n - start].min(1);
         }
     }
     priority[0] = 0;
     priority[end - start] = 0;
     let mut selected = Vec::new();
-    for rank in 0..=2 {
+    for rank in 0..=4 {
+        if selected.len() >= limit {
+            break;
+        }
         let choices: Vec<_> = (start..=end)
             .filter(|&n| priority[n - start] == rank)
             .collect();
