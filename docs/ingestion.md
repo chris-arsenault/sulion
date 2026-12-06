@@ -18,10 +18,12 @@ Claude, Codex, and Antigravity write into the same canonical event model and
 share `ingester_state`, event storage, block storage, and projection behavior.
 Antigravity's conversation UUID comes from the directory containing
 `.system_generated/logs/transcript.jsonl` under `~/.gemini/antigravity-cli/brain`.
-The ingester reads the compact transcript once per conversation. Google can
-truncate long fields in that file. The parser keeps raw records, strips the
-prompt envelope for display, and uses the native step order to pair calls with
-results. The timeline follows persisted steps as they append.
+The compact transcript supplies the byte offsets. For records with
+`truncated_fields`, the ingester stores the matching step from the sibling
+`transcript_full.jsonl`. It waits at that offset while the full record is
+still being written. This keeps event and turn IDs stable for resumed
+conversations. The parser strips the prompt envelope for display and uses the
+native step order to pair calls with results.
 
 ## Live projection
 

@@ -71,19 +71,53 @@ async fn antigravity_transcript_projects_native_history_and_rebuilds_usage() {
             "created_at": "2026-12-03T12:00:03Z", "model": "gemini-4-neon-high", "input_tokens": 30,
             "cache_read_tokens": 600, "output_tokens": 12, "content": "One check failed."}),
     ];
-    let content = rows
+    let full = rows
         .iter()
         .map(|row| format!("{row}\n"))
         .collect::<String>();
-    std::fs::write(logs.join("transcript.jsonl"), &content).unwrap();
-    std::fs::write(logs.join("transcript_full.jsonl"), &content).unwrap();
+    let compact_path = logs.join("transcript.jsonl");
+    let full_path = logs.join("transcript_full.jsonl");
+    let prefix = rows[..2]
+        .iter()
+        .map(|row| format!("{row}\n"))
+        .collect::<String>();
+    std::fs::write(&compact_path, &prefix).unwrap();
 
     let config = IngesterConfig::new(brain.path().join("unused-claude"))
         .with_antigravity_brain_dir(brain.path().to_path_buf());
     let ingester = Ingester::new();
     assert_eq!(
         ingester.tick(&pool, &config).await.unwrap().events_inserted,
-        5
+        2
+    );
+
+    let mut compact_call = rows[2].clone();
+    compact_call["tool_calls"][0]["args"]["CommandLine"] = json!("<truncated 10 bytes>");
+    compact_call["truncated_fields"] = json!(["tool_calls"]);
+    let mut compact_result = rows[3].clone();
+    compact_result["content"] = json!("A check\n<truncated 5 bytes>\ned");
+    compact_result["truncated_fields"] = json!(["content"]);
+    let mut compact_reply = rows[4].clone();
+    compact_reply["content"] = json!("One\n<truncated 10 bytes>\nled.");
+    compact_reply["truncated_fields"] = json!(["content"]);
+    let compact_prefix = format!("{prefix}{compact_call}\n{compact_result}\n");
+    let reply_offset = compact_prefix.len();
+    std::fs::write(&compact_path, format!("{compact_prefix}{compact_reply}\n")).unwrap();
+
+    // The compact file may be visible before the corresponding full lines.
+    assert_eq!(
+        ingester.tick(&pool, &config).await.unwrap().events_inserted,
+        0
+    );
+    std::fs::write(&full_path, full.trim_end_matches('\n')).unwrap();
+    assert_eq!(
+        ingester.tick(&pool, &config).await.unwrap().events_inserted,
+        2
+    );
+    std::fs::write(&full_path, &full).unwrap();
+    assert_eq!(
+        ingester.tick(&pool, &config).await.unwrap().events_inserted,
+        1
     );
     assert_eq!(
         Ingester::new()
@@ -92,6 +126,23 @@ async fn antigravity_transcript_projects_native_history_and_rebuilds_usage() {
             .unwrap()
             .events_inserted,
         0
+    );
+
+    let reply: (i64, Value, String) = sqlx::query_as(
+        "SELECT byte_offset, payload, text FROM events JOIN event_blocks USING (session_uuid, byte_offset) \
+         WHERE session_uuid = $1 AND payload ->> 'step_index' = '4'",
+    )
+    .bind(session)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        reply,
+        (
+            reply_offset as i64,
+            rows[4].clone(),
+            "One check failed.".to_string()
+        )
     );
 
     let turn: (String, i64, i64) = sqlx::query_as(

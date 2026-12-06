@@ -29,6 +29,7 @@ use crate::db::Pool;
 
 use super::file_scan::{dirty_transcript_files, DirtyTranscriptFile};
 
+mod antigravity_full;
 mod canonical_backfill;
 mod codex_lineage;
 mod insert;
@@ -36,6 +37,7 @@ mod replay;
 
 pub use replay::{replay_session_lines, ReplayLine, ReplayStats};
 
+use antigravity_full::FullTranscript;
 pub use canonical_backfill::backfill_canonical_blocks;
 pub(super) use canonical_backfill::backfill_conversation_blocks;
 use canonical_backfill::set_parent_session;
@@ -605,6 +607,8 @@ async fn process_file(
         TranscriptSource::Codex => Some(load_codex_context(pool, file.session_uuid).await?),
         TranscriptSource::ClaudeCode | TranscriptSource::Antigravity => None,
     };
+    let mut full_transcript =
+        (source == TranscriptSource::Antigravity).then(|| FullTranscript::new(&file.path));
     let mut admitted = 0usize;
     let admission_started = Instant::now();
 
@@ -617,8 +621,20 @@ async fn process_file(
             break;
         }
         admitted += 1;
-        let line = &buf[line_start..i];
         let byte_offset = file.committed_offset + line_start as i64;
+        let compact_line = &buf[line_start..i];
+        let line = if let Some(full) = &mut full_transcript {
+            match full.resolve(compact_line) {
+                Ok(Some(line)) => line,
+                Ok(None) => break,
+                Err(err) => {
+                    tracing::warn!(%err, path = %file.path.display(), byte_offset, "read full Antigravity transcript");
+                    break;
+                }
+            }
+        } else {
+            compact_line
+        };
         match insert_event(
             pool,
             file.session_uuid,
@@ -650,7 +666,10 @@ async fn process_file(
 
     // Any tail after the last newline is a partial line. Left in the
     // file; will be re-read on the next tick once it's newline-terminated.
-    if next_committed == file.committed_offset && buf.len() >= MAX_READ_BYTES {
+    if next_committed == file.committed_offset
+        && buf.len() >= MAX_READ_BYTES
+        && !buf.contains(&b'\n')
+    {
         skip_oversized_line(pool, file, buf.len(), &mut result).await?;
         return Ok(result);
     }
