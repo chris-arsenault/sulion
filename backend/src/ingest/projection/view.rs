@@ -80,7 +80,7 @@ pub async fn load_timeline_turn_view(
     .fetch_all(pool)
     .await
     .context("load turn items")?;
-    let items: Vec<TimelineItem> = item_rows
+    let mut items: Vec<TimelineItem> = item_rows
         .into_iter()
         .map(|(offset, body)| {
             Ok(TimelineItem {
@@ -90,6 +90,7 @@ pub async fn load_timeline_turn_view(
         })
         .collect::<anyhow::Result<_>>()
         .context("decode turn items")?;
+    super::restore_legacy_assistant_order(pool, session_uuid, items.iter_mut()).await?;
 
     // Changed operations, linked ones, and any a new item refers to, so the
     // item's visibility can be decided.
@@ -222,7 +223,7 @@ pub(super) fn chunk_pair_ids(chunk: &TimelineChunk) -> Vec<String> {
             .iter()
             .filter_map(|item| match item {
                 TimelineAssistantItem::Tool { pair_id } => Some(pair_id.clone()),
-                TimelineAssistantItem::Text { .. } => None,
+                TimelineAssistantItem::Text { .. } | TimelineAssistantItem::Thinking { .. } => None,
             })
             .collect(),
         _ => Vec::new(),

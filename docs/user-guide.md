@@ -394,13 +394,11 @@ stalled writers, and recent completed, failed, or interrupted jobs.
 ![Metrics](screenshots/16-metrics.png)
 ![Delivery flow and DORA](screenshots/16-metrics-flow.png)
 
-## Thinking fly-out
+## Inline thinking
 
-Extended-thinking blocks collapse to a single chip in the turn detail.
-Clicking **View thinking** pops them into a pinned fly-out that stays
-on screen while you read the rest of the turn.
-
-![Thinking fly-out](screenshots/04-thinking-flyout.png)
+Thinking appears in the turn detail with the same Markdown formatting as
+assistant text, in the order the agent produced it. Use the thinking toggle in
+**Timeline settings** to hide it.
 
 ## Tool hover card
 

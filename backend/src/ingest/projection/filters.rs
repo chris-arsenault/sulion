@@ -48,7 +48,9 @@ fn filter_chunk(
             let items = items
                 .into_iter()
                 .filter_map(|item| match item {
-                    TimelineAssistantItem::Text { .. } => Some(item),
+                    TimelineAssistantItem::Text { .. } | TimelineAssistantItem::Thinking { .. } => {
+                        Some(item)
+                    }
                     TimelineAssistantItem::Tool { pair_id } => pair_by_id
                         .get(pair_id.as_str())
                         .filter(|pair| pair_visible(pair, filters))

@@ -344,6 +344,9 @@ pub struct TimelineItem {
 pub enum TimelineChunk {
     Assistant {
         items: Vec<TimelineAssistantItem>,
+        // Older projections use this field for thinking. Older clients still
+        // expect the array to be present when it is empty.
+        #[serde(default)]
         thinking: Vec<String>,
     },
     Summary {
@@ -399,6 +402,7 @@ impl TimelineChunk {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TimelineAssistantItem {
     Text { text: String },
+    Thinking { text: String },
     Tool { pair_id: String },
 }
 

@@ -57,9 +57,10 @@ Turn detail is served from `timeline_items` and `timeline_operations`. The
 response carries `through`, the session's cursor when the read began; an open
 view reads a turn once and then asks for `since=<through>`, which returns the
 items at later offsets and the operations with a later `changed_at`. The
-client joins consecutive assistant items into one block and lists a block's
-calls after it. A spawning call references its child transcript through
-`timeline_child_links`; a Claude subagent's batch inserts that link, and
+client groups consecutive assistant text and thinking and renders tool calls
+in their recorded positions. Older mixed items recover their order from
+the canonical blocks for their event. A spawning call references its child
+transcript through `timeline_child_links`; a Claude subagent's batch inserts that link, and
 nothing else, into its parent. Every read attaches the child's current totals,
 and the app-state timeline revision of a session adds its direct children's
 revisions, so an open parent view refreshes as a child grows.

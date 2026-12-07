@@ -1,5 +1,4 @@
 import {
-  type MouseEvent,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -31,7 +30,6 @@ import {
   formatTurn,
   stripAssistantAnnotations,
 } from "./markdown-export";
-import { ThinkingFlyout } from "./ThinkingFlyout";
 import { ToolHoverCard } from "./ToolHoverCard";
 import { ToolCallRenderer } from "./tools/renderers";
 import { planCommandSummary } from "./tools/planCommandData";
@@ -66,11 +64,6 @@ interface Props {
   fileTarget?: FileLinkTarget | null;
 }
 
-interface ThinkingAnchor {
-  el: HTMLElement;
-  text: string;
-}
-
 interface HoverAnchor {
   el: HTMLElement;
   pair: ToolPair;
@@ -93,7 +86,12 @@ export function TurnDetail({
     [turn.tool_pairs],
   );
   const groupItems = useMemo(() => createItemGrouper(), []);
-  const blocks = useMemo(() => groupItems(turn.items), [groupItems, turn.items]);
+  const blocks = useMemo(() => {
+    const grouped = groupItems(turn.items);
+    return showThinking ? grouped : grouped.filter(
+      (block) => block.kind !== "assistant" || block.items.some((item) => item.kind === "text"),
+    );
+  }, [groupItems, showThinking, turn.items]);
 
   // Card expansion lives here, not in the rows: the newest card arrives
   // expanded and collapses again when the next one lands, manual toggles
@@ -173,12 +171,10 @@ export function TurnDetail({
     [],
   );
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [thinking, setThinking] = useState<ThinkingAnchor | null>(null);
   const [hover, setHover] = useState<HoverAnchor | null>(null);
   useEffect(() => {
     if (!reader.open) return;
     setHover(null);
-    setThinking(null);
   }, [reader.open]);
   const hoverPair = hover ? pairById.get(hover.pair.id) ?? hover.pair : null;
   const hoverPairId = hoverPair?.id;
@@ -326,17 +322,9 @@ export function TurnDetail({
     [openCtx, buildPromptMenu],
   );
 
-  const onClearThinking = useCallback(() => setThinking(null), []);
   const onClearHover = useCallback(() => setHover(null), []);
   const onPinHover = useCallback(
     () => setHover((prev) => (prev ? { ...prev, pinned: true } : prev)),
-    [],
-  );
-  const onThinkingChip = useCallback(
-    (el: HTMLElement, text: string) => {
-      setHover(null);
-      setThinking({ el, text });
-    },
     [],
   );
   const openSubagent = useCallback((pair: ToolPair) => {
@@ -456,11 +444,9 @@ export function TurnDetail({
               <AssistantBlock
                 key={blockKey(idx, chunk)}
                 items={chunk.items}
-                thinking={chunk.thinking}
                 pairById={pairById}
                 showThinking={showThinking}
                 onSaveReference={saveReferenceFireAndForget}
-                onThinkingChip={onThinkingChip}
                 fileTarget={fileTarget}
               />
             );
@@ -526,14 +512,6 @@ export function TurnDetail({
         }}</TurnBlocks>
       </div>
 
-      {thinking && showThinking && (
-        <ThinkingFlyout
-          anchor={thinking.el}
-          thinkingText={thinking.text}
-          onClose={onClearThinking}
-          portalTarget={reader.open ? scroller : null}
-        />
-      )}
       {hover && hoverPair && !isMobile && (
         <ToolHoverCard
           anchor={hover.el}
@@ -562,29 +540,18 @@ export function TurnDetail({
 
 const AssistantBlock = memo(function AssistantBlock({
   items,
-  thinking,
   pairById,
   showThinking,
   onSaveReference,
-  onThinkingChip,
   fileTarget,
 }: {
   items: TimelineAssistantItem[];
-  thinking: string[];
   pairById: Map<string, ToolPair>;
   showThinking: boolean;
   onSaveReference: (body: string, name: string) => void;
-  onThinkingChip: (el: HTMLElement, text: string) => void;
   fileTarget: FileLinkTarget | null;
 }) {
-  const texts = useMemo(
-    () =>
-      items.flatMap((item) =>
-        item.kind === "text" ? [stripAssistantAnnotations(item.text)] : [],
-      ),
-    [items],
-  );
-  const hasCopyable = texts.length > 0;
+  const hasCopyable = items.some((item) => item.kind === "text");
   const fullBody = useMemo(
     () => formatAssistantItems(items, pairById),
     [items, pairById],
@@ -635,60 +602,17 @@ const AssistantBlock = memo(function AssistantBlock({
       aria-label="Assistant block actions"
       {...triggerProps}
     >
-      {texts.map((text, idx) => (
-        <div key={`t-${idx}`} className="td__text">
-          <Markdown source={text} fileTarget={fileTarget} />
-        </div>
-      ))}
-      {showThinking && thinking.length > 0 && (
-        <div className="td__thinking-chips">
-          {thinking.map((text, idx) => (
-            <ThinkingChip
-              key={`k-${idx}`}
-              text={text}
-              index={idx}
-              total={thinking.length}
-              onOpen={onThinkingChip}
-            />
-          ))}
-        </div>
-      )}
+      {items.map((item, index) => {
+        if (item.kind === "tool" || (item.kind === "thinking" && !showThinking)) return null;
+        return (
+          <div key={index} className="td__text">
+            <Markdown source={stripAssistantAnnotations(item.text)} fileTarget={fileTarget} />
+          </div>
+        );
+      })}
     </div>
   );
 });
-
-function ThinkingChip({
-  text,
-  index,
-  total,
-  onOpen,
-}: {
-  text: string;
-  index: number;
-  total: number;
-  onOpen: (el: HTMLElement, text: string) => void;
-}) {
-  const onClick = useCallback(
-    (e: MouseEvent<HTMLButtonElement>) => onOpen(e.currentTarget, text),
-    [onOpen, text],
-  );
-  return (
-    <button
-      type="button"
-      className="td__thinking-chip"
-      onClick={onClick}
-      aria-label="View thinking"
-    >
-      <Icon name="sparkles" size={12} />
-      <span>thinking</span>
-      {total > 1 ? (
-        <span className="tabular">
-          {index + 1}/{total}
-        </span>
-      ) : null}
-    </button>
-  );
-}
 
 function defaultPromptName(text: string): string {
   return defaultReferenceName(text).replace(/^Reference:\s*/, "Prompt: ");

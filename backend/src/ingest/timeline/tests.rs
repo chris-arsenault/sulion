@@ -262,6 +262,14 @@ fn prompts_open_turns_that_collect_calls_results_and_items() {
     assert_eq!((turn.event_count, turn.thinking_count), (3, 1));
     assert!(!turn.tool_pairs[0].is_pending);
     assert_eq!(turn.items.len(), 1, "a tool result shows on its call");
+    assert_eq!(
+        serde_json::to_value(&turn.items[0].chunk).unwrap()["items"],
+        json!([
+            {"kind": "text", "text": "working"},
+            {"kind": "thinking", "text": "step"},
+            {"kind": "tool", "pair_id": "t1"},
+        ])
+    );
     assert!(turn
         .markdown
         .contains("**Prompt**\n\n> hello\n\nworking\n\n**Tool:** `bash` `ls`"));

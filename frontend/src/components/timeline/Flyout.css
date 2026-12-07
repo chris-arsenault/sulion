@@ -1,7 +1,6 @@
-/* Shared chrome for anchor-relative popover flyouts (ThinkingFlyout,
- * TimelineControlsFlyout, TurnGridFlyout): a floating card positioned by
- * useFlyoutPosition, collapsing to a full-width bottom sheet on narrow
- * viewports. Each flyout supplies its own body content/styling. */
+/* TimelineControlsFlyout and TurnGridFlyout share this chrome.
+ * useFlyoutPosition anchors the card and uses a full-width bottom sheet
+ * on narrow viewports. Each flyout supplies its own body and styling. */
 
 .flyout__card {
   position: fixed;

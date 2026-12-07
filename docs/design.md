@@ -78,7 +78,7 @@ When contributing, ask "which tier is this?" before picking a component.
   session menus use 44px touch targets; input text stays at 16px to avoid mobile
   browser zoom.
 
-No right-side inspector column. Reading surfaces (timeline TurnDetail, file body, diff hunks) stay embedded in their panes; overlays (ToolHoverCard, ThinkingFlyout, SubagentModal) stay transient.
+No right-side inspector column. Reading surfaces (timeline TurnDetail, file body, diff hunks) stay embedded in their panes; overlays (ToolHoverCard, SubagentModal) stay transient.
 
 ## Primitives
 
@@ -86,7 +86,7 @@ Live in `frontend/src/components/ui/`. Re-export from `./ui` barrel.
 
 - **Sigil** — 16×16 icon + tone/category modifier. Tier-0 on-screen status indicator.
 - **Tooltip** — Tier-1 primitive.
-- **Overlay** — modal or anchored transient frame. Shared header / close / Esc / z-index for ToolHoverCard, ThinkingFlyout, SubagentModal.
+- **Overlay** — modal or anchored transient frame. Shared header / close / Esc / z-index for ToolHoverCard and SubagentModal.
 - **CommandPalette** — Cmd/Ctrl-K. Entry for navigation and actions.
   An empty palette lists actions; sessions, meta-repos, repos, and plans appear
   as the user types. Cmd/Ctrl-M opens the Overview modal, which also hosts

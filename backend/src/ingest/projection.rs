@@ -11,10 +11,10 @@ use crate::db::Pool;
 use crate::ingest::canonical::OperationCategory;
 
 use super::timeline::{
-    compose_turn_markdown, subagent_title, FileTouchContext, ProjectionFilters, TimelineFileTouch,
-    TimelineItem, TimelineOperationBadge, TimelineResponse, TimelineSubagent,
-    TimelineSummaryResponse, TimelineToolPair, TimelineToolResult, TimelineTurn,
-    TimelineTurnSummary,
+    compose_turn_markdown, subagent_title, FileTouchContext, ProjectionFilters,
+    TimelineAssistantItem, TimelineChunk, TimelineFileTouch, TimelineItem, TimelineOperationBadge,
+    TimelineResponse, TimelineSubagent, TimelineSummaryResponse, TimelineToolPair,
+    TimelineToolResult, TimelineTurn, TimelineTurnSummary,
 };
 
 mod file_trace;
@@ -464,7 +464,49 @@ async fn load_projected_items(
             .or_default()
             .push(TimelineItem { offset, chunk });
     }
+    restore_legacy_assistant_order(pool, session_uuid, items.values_mut().flatten()).await?;
     Ok(items)
+}
+
+/// Older projected items stored thinking separately. The original order only
+/// needs a lookup when that event also contains text or calls.
+async fn restore_legacy_assistant_order<'a>(
+    pool: &Pool,
+    session: Uuid,
+    items: impl Iterator<Item = &'a mut TimelineItem>,
+) -> anyhow::Result<()> {
+    let legacy: Vec<_> = items
+        .filter_map(|item| match &mut item.chunk {
+            TimelineChunk::Assistant { items, thinking } if !thinking.is_empty() => {
+                Some((item.offset, items, thinking))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut canonical = super::timeline::load_event_blocks(
+        pool,
+        session,
+        legacy
+            .iter()
+            .filter(|(_, items, _)| !items.is_empty())
+            .map(|(offset, _, _)| *offset),
+    )
+    .await
+    .context("load canonical order for legacy thinking")?;
+    for (offset, items, thinking) in legacy {
+        if let Some(blocks) = canonical.remove(&offset) {
+            *items = super::timeline::reduce::assistant_items(&blocks);
+            thinking.clear();
+        } else {
+            items.splice(
+                0..0,
+                thinking
+                    .drain(..)
+                    .map(|text| TimelineAssistantItem::Thinking { text }),
+            );
+        }
+    }
+    Ok(())
 }
 
 async fn load_projected_operation_badge_rows(

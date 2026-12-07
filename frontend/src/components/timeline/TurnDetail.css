@@ -230,28 +230,6 @@
   margin: 0 0 8px;
 }
 
-.td__thinking-chips {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin: 4px 0;
-}
-
-.td__thinking-chip {
-  background: var(--atn-bg);
-  color: var(--atn-fg);
-  border: 1px solid var(--atn-bg);
-  border-radius: 3px;
-  padding: 2px 8px;
-  font: inherit;
-  font-size: var(--timeline-t-meta);
-  cursor: pointer;
-}
-
-.td__thinking-chip:hover {
-  background: var(--atn-bg);
-}
-
 .td__sub--summary {
   background: var(--atn-bg);
   padding: 6px 8px;

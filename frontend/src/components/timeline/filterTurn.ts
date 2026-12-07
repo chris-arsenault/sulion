@@ -13,7 +13,7 @@ export function filterTurn(turn: TimelineTurn, filters: TimelineFilters): Timeli
         const pair = pairs.get(part.pair_id);
         return !!pair && (!pair.category || !filters.hiddenOperationCategories.has(pair.category));
       });
-      if (!visible.length && !item.thinking.length) return [];
+      if (!visible.length && !item.thinking?.length) return [];
       if (visible.length === item.items.length) return [item];
       const signature = visible.filter((part) => part.kind === "tool").map((part) => part.pair_id).join("\0");
       const cached = filteredAssistant.get(item);

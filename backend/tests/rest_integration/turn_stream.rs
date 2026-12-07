@@ -75,6 +75,66 @@ async fn drain(h: &Harness, session: Uuid, mut cursor: Cursor) -> (Cursor, Vec<i
 }
 
 #[tokio::test]
+async fn retained_thinking_recovers_its_position_in_turn_detail_and_streams() {
+    let h = Harness::new().await;
+    let session = fixture(&h, 1).await;
+    let pool = &h.state.pool;
+    sqlx::query(
+        "INSERT INTO events (session_uuid, byte_offset, timestamp, kind, speaker) \
+        VALUES ($1, 1, NOW(), 'assistant', 'assistant')",
+    )
+    .bind(session)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO event_blocks (session_uuid, byte_offset, ord, kind, text, tool_id) \
+        VALUES ($1, 1, 0, 'text', 'before', NULL), ($1, 1, 1, 'tool_use', NULL, 'tool'), \
+               ($1, 1, 2, 'thinking', 'progress', NULL), ($1, 1, 3, 'text', 'after', NULL)",
+    )
+    .bind(session)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE timeline_items SET body = $2 WHERE session_uuid = $1")
+        .bind(session)
+        .bind(json!({"kind": "assistant", "items": [
+            {"kind": "text", "text": "before"},
+            {"kind": "tool", "pair_id": "tool"},
+            {"kind": "text", "text": "after"}
+        ], "thinking": ["progress"]}))
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let expected = json!([
+        {"kind": "text", "text": "before"},
+        {"kind": "tool", "pair_id": "tool"},
+        {"kind": "thinking", "text": "progress"},
+        {"kind": "text", "text": "after"},
+    ]);
+    let view = sulion::ingest::load_timeline_turn_view(pool, session, 0, &Default::default(), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&view.turn.items[0]).unwrap()["items"],
+        expected
+    );
+    assert!(!view.turn.markdown.contains("progress"));
+
+    let cursor = start(&h, session, None).await;
+    let Record::Batch {
+        items, operations, ..
+    } = turn_stream::next(pool, session, 0, cursor).await.unwrap()
+    else {
+        panic!("expected batch");
+    };
+    assert_eq!(serde_json::to_value(&items[0]).unwrap()["items"], expected);
+    assert_eq!(operations[0]["id"], "tool");
+}
+
+#[tokio::test]
 async fn bounded_turn_batches_resume_and_deliver_late_results() {
     let h = Harness::new().await;
     let session = fixture(&h, 150).await;

@@ -11,11 +11,9 @@ test("walks timeline details, filters, hover cards, and file trace links", async
   await firstTurn.click();
   await expect(page.getByLabel("Prompt actions")).toContainText("PROMPT_TIMELINE_SENTINEL");
 
-  await page.getByLabel("View thinking").click();
-  await expect(page.getByTestId("thinking-flyout")).toContainText(
-    "Need to confirm the old implementation first.",
-  );
-  await page.getByLabel("Close thinking").click();
+  const output = timelinePane.getByTestId("turn-detail").locator(".td__text");
+  await expect(output.nth(0)).toHaveText("Inspecting src/lib.rs before editing.");
+  await expect(output.nth(1)).toHaveText("Need to confirm the old implementation first.");
 
   // The filters live in the timeline settings flyout.
   await page.getByRole("button", { name: "Timeline settings" }).click();

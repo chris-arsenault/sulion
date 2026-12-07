@@ -197,16 +197,12 @@ describe("TurnDetail", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  it("keeps thinking and context menus above the reader and dismisses them before the reader", async () => {
+  it("renders thinking in the full screen reader and dismisses its context menu first", async () => {
     renderWithContextMenu(<TurnDetail turn={makeTurn({ items: itemsOf(assistantChunk(assistantItems("inspect output"), ["reasoning text"])) })} showThinking />);
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Full screen" }));
     const reader = screen.getByRole("dialog", { name: "Turn output" });
-    await user.click(screen.getByRole("button", { name: /thinking/i }));
-    expect(reader.contains(screen.getByTestId("thinking-flyout"))).toBe(true);
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByTestId("thinking-flyout")).toBeNull();
-    expect(screen.getByRole("dialog", { name: "Turn output" })).toBe(reader);
+    expect(reader.contains(screen.getByText("reasoning text"))).toBe(true);
     fireEvent.contextMenu(screen.getByText("inspect output"));
     expect(screen.getByRole("menu")).toBeDefined();
     fireEvent.keyDown(window, { key: "Escape" });
@@ -314,17 +310,31 @@ describe("TurnDetail", () => {
     expect(screen.queryByTestId("turn-archived")).toBeNull();
   });
 
-  it("hides thinking chips when showThinking=false", () => {
-    renderWithContextMenu(
-      <TurnDetail
-        turn={makeTurn({
-          thinking_count: 1,
-          items: itemsOf(assistantChunk(assistantItems("reply"), ["private thought"])),
-        })}
-        showThinking={false}
-      />,
+  it("renders thinking as assistant Markdown in order and respects the filter", () => {
+    const turn = makeTurn({
+      thinking_count: 3,
+      items: itemsOf(
+        assistantChunk([{ kind: "thinking", text: "**Starting**" }]),
+        assistantChunk([
+          { kind: "text", text: "Checking the source" },
+          { kind: "thinking", text: "**Following up**" },
+          { kind: "tool", pair_id: "read" },
+          { kind: "thinking", text: "**Preparing the answer**" },
+          { kind: "text", text: "Finished" },
+        ]),
+      ),
+      tool_pairs: [makePair({ id: "read", name: "read" })],
+    });
+    const { rerender } = render(<TurnDetail turn={turn} showThinking />);
+    const body = screen.getByTestId("turn-detail");
+    const content = ".td__text, [data-testid='tool-pair-row']";
+    const order = () => Array.from(body.querySelectorAll(content), (element) =>
+      element.matches(".td__text") ? element.textContent : "tool row",
     );
-    expect(screen.queryByText(/thinking/i)).toBeNull();
+    expect(order()).toEqual(["Starting", "Checking the source", "Following up", "tool row", "Preparing the answer", "Finished"]);
+    expect(screen.getByText("Following up").tagName).toBe("STRONG");
+    rerender(<TurnDetail turn={turn} showThinking={false} />);
+    expect(order()).toEqual(["Checking the source", "tool row", "Finished"]);
   });
 
   it("shows tool error state and result body", () => {

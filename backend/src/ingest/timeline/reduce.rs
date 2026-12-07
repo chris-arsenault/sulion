@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::ingest::canonical::{BlockKind, OperationCategory};
+use crate::ingest::canonical::{Block, BlockKind, OperationCategory};
 
 use super::events::{
     advances_turn_time, first_paragraph, has_useful_thinking, is_assistant_event,
@@ -624,37 +624,11 @@ fn visible_item(event: &StoredEvent) -> Option<TimelineChunk> {
         return None;
     }
     if is_assistant_event(event) {
-        let mut items = Vec::new();
-        let mut thinking = Vec::new();
-        for block in &event.blocks {
-            match block.kind {
-                BlockKind::Text => {
-                    if let Some(text) = block.text.as_ref().filter(|text| !text.is_empty()) {
-                        items.push(TimelineAssistantItem::Text { text: text.clone() });
-                    }
-                }
-                BlockKind::Thinking => {
-                    if let Some(text) = block
-                        .text
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|text| !text.is_empty())
-                    {
-                        thinking.push(text.to_string());
-                    }
-                }
-                BlockKind::ToolUse => {
-                    if let Some(pair_id) = &block.tool_id {
-                        items.push(TimelineAssistantItem::Tool {
-                            pair_id: pair_id.clone(),
-                        });
-                    }
-                }
-                _ => {}
-            }
-        }
-        return (!items.is_empty() || !thinking.is_empty())
-            .then_some(TimelineChunk::Assistant { items, thinking });
+        let items = assistant_items(&event.blocks);
+        return (!items.is_empty()).then_some(TimelineChunk::Assistant {
+            items,
+            thinking: Vec::new(),
+        });
     }
     if let Some(message) = super::agent_messages::project(event) {
         return Some(message);
@@ -686,4 +660,34 @@ fn visible_item(event: &StoredEvent) -> Option<TimelineChunk> {
             },
         }
     })
+}
+
+pub(crate) fn assistant_items(blocks: &[Block]) -> Vec<TimelineAssistantItem> {
+    blocks
+        .iter()
+        .filter_map(|block| match block.kind {
+            BlockKind::Text => block
+                .text
+                .as_ref()
+                .filter(|text| !text.is_empty())
+                .map(|text| TimelineAssistantItem::Text { text: text.clone() }),
+            BlockKind::Thinking => block
+                .text
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(|text| TimelineAssistantItem::Thinking {
+                    text: text.to_owned(),
+                }),
+            BlockKind::ToolUse => {
+                block
+                    .tool_id
+                    .as_ref()
+                    .map(|pair_id| TimelineAssistantItem::Tool {
+                        pair_id: pair_id.clone(),
+                    })
+            }
+            _ => None,
+        })
+        .collect()
 }

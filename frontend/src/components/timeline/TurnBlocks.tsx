@@ -9,7 +9,7 @@ export function TurnBlocks({ blocks, scroller, focusPairId, focusKey, children }
   const list = useRef<VirtuosoHandle>(null);
   const appliedFocus = useRef<string | null>(null);
   const virtual = blocks.length > 100 || blocks.reduce((count, block) => count + (
-    block.kind === "assistant" ? block.items.length + block.thinking.length : 1
+    block.kind === "assistant" ? block.items.length : 1
   ), 0) > 100;
   const renderItem = useCallback((index: number, block: TurnBlock) => (
     <div className="td__virtual-block">{children(block, index)}</div>

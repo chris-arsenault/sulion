@@ -34,6 +34,7 @@ pub(crate) fn compose_turn_markdown(
                 for part in items {
                     match part {
                         TimelineAssistantItem::Text { text } => parts.push(text.trim().to_string()),
+                        TimelineAssistantItem::Thinking { .. } => {}
                         TimelineAssistantItem::Tool { pair_id } => {
                             if let Some(pair) = pair_by_id.get(pair_id.as_str()) {
                                 parts.push(format_tool_pair_markdown(pair));

@@ -1,7 +1,6 @@
-// Shared positioning for anchor-relative popover flyouts (ThinkingFlyout,
-// TimelineControlsFlyout, TurnGridFlyout): float below the anchor,
-// flipping above when clipped, clamped horizontally to the viewport; on
-// narrow viewports collapse to a full-width bottom sheet instead.
+// TimelineControlsFlyout and TurnGridFlyout share this positioning. The
+// card floats below its anchor, flips above when clipped, and stays within
+// the viewport. Narrow viewports use a full-width bottom sheet.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 

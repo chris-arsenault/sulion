@@ -33,6 +33,7 @@ export function formatAssistantItems(
       if (item.kind === "text") {
         return [stripAssistantAnnotations(item.text).trim()].filter(Boolean);
       }
+      if (item.kind !== "tool") return [];
       const pair = pairById.get(item.pair_id);
       return pair ? [formatToolPair(pair)] : [];
     })

@@ -167,7 +167,7 @@ struct EventBlockRow {
     is_error: Option<bool>,
 }
 
-async fn load_event_blocks(
+pub(crate) async fn load_event_blocks(
     pool: &Pool,
     session_uuid: Uuid,
     offsets: impl Iterator<Item = i64>,

@@ -128,14 +128,12 @@ test.describe("desktop", () => {
       await recordCrop("03-timeline-turn", "03-timeline-turn.png", timeline, 4);
     });
 
-    await step("04-thinking-flyout", async () => {
-      await page.getByLabel("View thinking").first().click();
-      const flyout = page.getByTestId("thinking-flyout");
-      await expect(flyout).toBeVisible();
+    await step("04-inline-thinking", async () => {
+      const detail = visibleTimelinePane(page).getByTestId("turn-detail");
+      await expect(detail.getByText("Need to confirm the old implementation first.")).toBeVisible();
       await settle(page);
-      await shot(page, "04-thinking-flyout.png");
-      await recordCrop("04-thinking-flyout", "04-thinking-flyout.png", flyout, 12);
-      await page.getByLabel("Close thinking").click();
+      await shot(page, "04-inline-thinking.png");
+      await recordCrop("04-inline-thinking", "04-inline-thinking.png", detail, 4);
     });
 
     await step("05-tool-hover", async () => {

@@ -27,5 +27,6 @@ pub use types::{
     TimelineTurnDetailResponse, TimelineTurnSummary,
 };
 
+pub(crate) use load::load_event_blocks;
 pub(crate) use render::{compose_turn_markdown, subagent_title};
 pub(crate) use types::{is_bookkeeping_record, record_speaker};

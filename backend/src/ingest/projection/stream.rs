@@ -239,6 +239,7 @@ pub async fn next(
             items.push(TimelineItem { offset, chunk });
             cursor.item_after = offset;
         }
+        super::restore_legacy_assistant_order(pool, session, items.iter_mut()).await?;
         let references: Vec<_> = items
             .iter()
             .flat_map(|i| super::view::chunk_pair_ids(&i.chunk))

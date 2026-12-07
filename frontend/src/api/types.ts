@@ -743,10 +743,11 @@ export interface TimelineToolPair {
 
 export type TimelineAssistantItem =
   | { kind: "text"; text: string }
+  | { kind: "thinking"; text: string }
   | { kind: "tool"; pair_id: string };
 
 export type TimelineChunk =
-  | { kind: "assistant"; items: TimelineAssistantItem[]; thinking: string[] }
+  | { kind: "assistant"; items: TimelineAssistantItem[]; thinking?: string[] }
   | { kind: "summary"; subtype: string | null; text: string }
   | { kind: "system"; subtype: string | null; text: string; is_meta: boolean }
   | { kind: "agent_message"; author: string; recipient: string; message_type: string | null; text: string }

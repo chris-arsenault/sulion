@@ -52,17 +52,30 @@ describe("groupItems", () => {
           { kind: "tool", pair_id: "a" },
           { kind: "tool", pair_id: "b" },
         ],
-        thinking: [],
       },
       { kind: "tool", pair_id: "a" },
       { kind: "tool", pair_id: "b" },
-      { kind: "assistant", items: [{ kind: "text", text: "three" }], thinking: [] },
+      { kind: "assistant", items: [{ kind: "text", text: "three" }] },
       { kind: "system", subtype: "note", text: "note", is_meta: false },
-      { kind: "assistant", items: [{ kind: "text", text: "four" }], thinking: [] },
+      { kind: "assistant", items: [{ kind: "text", text: "four" }] },
     ]);
   });
 
   it("leaves out a block that only made calls", () => {
     expect(groupItems([assistant(1, { tool: "a" })])).toEqual([{ kind: "tool", pair_id: "a" }]);
+  });
+
+  it("retains a mixed event's blocks when the next streamed event arrives", () => {
+    const group = createItemGrouper();
+    const mixed: TimelineItem = { offset: 1, kind: "assistant", items: [
+      { kind: "text", text: "starting" },
+      { kind: "tool", pair_id: "a" },
+      { kind: "thinking", text: "next step" },
+    ] };
+    const first = group([mixed]);
+    expect(first.map((block) => block.kind)).toEqual(["assistant", "tool", "assistant"]);
+    const next = group([mixed, assistant(2, "reply")]);
+    expect(next).toHaveLength(4);
+    first.forEach((block, index) => expect(next[index]).toBe(block));
   });
 });
