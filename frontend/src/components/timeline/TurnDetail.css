@@ -230,6 +230,11 @@
   margin: 0 0 8px;
 }
 
+.td__text--thinking {
+  border-inline-start: 2px solid var(--text-lo);
+  padding-inline-start: 10px;
+}
+
 .td__sub--summary {
   background: var(--atn-bg);
   padding: 6px 8px;

@@ -605,7 +605,7 @@ const AssistantBlock = memo(function AssistantBlock({
       {items.map((item, index) => {
         if (item.kind === "tool" || (item.kind === "thinking" && !showThinking)) return null;
         return (
-          <div key={index} className="td__text">
+          <div key={index} className={item.kind === "thinking" ? "td__text td__text--thinking" : "td__text"}>
             <Markdown source={stripAssistantAnnotations(item.text)} fileTarget={fileTarget} />
           </div>
         );
