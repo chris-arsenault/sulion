@@ -119,7 +119,7 @@ describe("TurnDetail", () => {
     expect(within(dialog).getByLabelText("Collapse tool details")).toBeDefined();
     rerender(<TurnDetail turn={{ ...turn, event_count: turn.event_count + 1 }} showThinking />);
     expect(screen.getByRole("dialog", { name: "Turn output" })).toBeDefined();
-    fireEvent.keyDown(window, { key: "Escape" });
+    await user.keyboard("{Control>}{Shift>}X{/Shift}{/Control}");
     expect(screen.queryByRole("dialog", { name: "Turn output" })).toBeNull();
     expect(screen.getByTestId("turn-detail").scrollTop).toBe(130);
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Full screen" }));
@@ -142,10 +142,10 @@ describe("TurnDetail", () => {
     </Overlay>);
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Full screen" }));
-    fireEvent.keyDown(window, { key: "Escape" });
+    await user.keyboard("{Control>}{Shift>}X{/Shift}{/Control}");
     expect(screen.queryByRole("dialog", { name: "Turn output" })).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
-    fireEvent.keyDown(window, { key: "Escape" });
+    await user.keyboard("{Control>}{Shift>}X{/Shift}{/Control}");
     expect(onClose).toHaveBeenCalledOnce();
   });
 

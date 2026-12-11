@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { createLabeledSession, deleteSessionById, expectTerminalToContain, gotoApp, openSession, runTerminalCommand } from "./helpers";
+import { createLabeledSession, deleteSessionById, DISMISS_MODAL_SHORTCUT, expectTerminalToContain, gotoApp, openSession, runTerminalCommand } from "./helpers";
 
 test("folds long prompts and opens mobile output in a full-screen reader", async ({ page, request }) => {
   const label = "Mobile reader mock agent";
@@ -59,8 +59,24 @@ test("folds long prompts and opens mobile output in a full-screen reader", async
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await cdp.detach();
     await page.keyboard.press("Escape");
+    await expect(reader).toBeVisible();
+    await page.keyboard.press(DISMISS_MODAL_SHORTCUT);
     await expect(reader).toBeHidden();
     await expect(page.getByRole("button", { name: "Back to timeline" })).toBeVisible();
+
+    await page.getByRole("button", { name: "Timeline settings" }).click();
+    const settings = page.getByRole("dialog", { name: "timeline settings" });
+    await expect(settings).toBeVisible();
+    await page.keyboard.press("Control+k");
+    const palette = page.getByPlaceholder("Type a command or jump to…");
+    await expect(palette).toBeVisible();
+    await page.keyboard.press(DISMISS_MODAL_SHORTCUT);
+    await expect(palette).toBeHidden();
+    await expect(settings).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(settings).toBeVisible();
+    await page.keyboard.press(DISMISS_MODAL_SHORTCUT);
+    await expect(settings).toBeHidden();
   } finally {
     await deleteSessionById(request, sessionId);
   }

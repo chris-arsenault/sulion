@@ -176,7 +176,7 @@ export function Layout() {
   // overlay. ⌘⇧B toggles the sidebar, ⌘⇧D cycles the display mode, and
   // ⌘⇧E peeks at the hidden projection in the single-pane modes.
   // (TerminalPane excludes these chords from xterm so they never reach
-  // the PTY.) Esc is handled by the Overlay.
+  // the PTY.) Modal dismissal is handled by the modal itself.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey) return;

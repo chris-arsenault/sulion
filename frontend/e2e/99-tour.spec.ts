@@ -4,6 +4,7 @@ import path from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import {
+  DISMISS_MODAL_SHORTCUT,
   gotoApp,
   openContextMenu,
   openSession,
@@ -115,7 +116,7 @@ test.describe("desktop", () => {
         page.getByRole("dialog").first(),
         12,
       );
-      await page.keyboard.press("Escape");
+      await page.keyboard.press(DISMISS_MODAL_SHORTCUT);
     });
 
     await step("03-timeline-turn", async () => {
@@ -168,7 +169,7 @@ test.describe("desktop", () => {
       await settle(page);
       await shot(page, "19-submitted-prompts.png");
       await recordCrop("19-submitted-prompts", "19-submitted-prompts.png", dialog, 12);
-      await page.keyboard.press("Escape");
+      await page.keyboard.press(DISMISS_MODAL_SHORTCUT);
       await expect(dialog).toBeHidden();
     });
 
@@ -261,7 +262,7 @@ test.describe("desktop", () => {
       await settle(page);
       await shot(page, "11-codex-subagent.png");
       await recordCrop("11-codex-subagent", "11-codex-subagent.png", modal, 16);
-      await page.keyboard.press("Escape");
+      await page.keyboard.press(DISMISS_MODAL_SHORTCUT);
       await expect(modal).toBeHidden();
     });
 
@@ -325,7 +326,7 @@ test.describe("desktop", () => {
       await settle(page);
       await shot(page, "20-plan-index.png");
       await recordCrop("20-plan-index", "20-plan-index.png", dialog, 12);
-      await page.keyboard.press("Escape");
+      await page.keyboard.press(DISMISS_MODAL_SHORTCUT);
       await expect(dialog).toBeHidden();
     });
 
@@ -367,7 +368,7 @@ test.describe("desktop", () => {
       await settle(page);
       await shot(page, "17-display-settings.png");
       await recordCrop("17-display-settings", "17-display-settings.png", display, 12);
-      await page.keyboard.press("Escape");
+      await page.keyboard.press(DISMISS_MODAL_SHORTCUT);
       await expect(dialog).toBeHidden();
     });
 
@@ -393,7 +394,7 @@ test.describe("desktop", () => {
       await settle(page);
       await shot(page, "22-new-session.png");
       await recordCrop("22-new-session", "22-new-session.png", dialog, 12);
-      await page.keyboard.press("Escape");
+      await page.keyboard.press(DISMISS_MODAL_SHORTCUT);
       await expect(dialog).toBeHidden();
       await sidebarViews.getByRole("button", { name: "Full", exact: true }).click();
     });

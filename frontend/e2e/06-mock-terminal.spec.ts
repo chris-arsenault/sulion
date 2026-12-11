@@ -3,8 +3,10 @@ import { expect, test } from "@playwright/test";
 import {
   createMockTerminalSession,
   deleteSessionById,
+  DISMISS_MODAL_SHORTCUT,
   dropSessionWebSocket,
   expectTerminalToContain,
+  focusTerminal,
   gotoApp,
   listRepoEntries,
   openSession,
@@ -45,6 +47,38 @@ test("renders the seeded snapshot, echoes input, streams chunks, and reports res
 
   await page.setViewportSize({ width: 1440, height: 760 });
   await expectTerminalToContain(page, "MOCK_RESIZE rows=");
+});
+
+test("sends Escape to the terminal in Peek and dismisses Peek with Ctrl+Shift+X", async ({
+  page,
+  request,
+}) => {
+  const label = "Atlas Mock Peek";
+  mockSessionId = await createMockTerminalSession(request, label);
+  await gotoApp(page);
+  const [socket] = await Promise.all([
+    page.waitForEvent("websocket", (ws) => ws.url().endsWith(`/ws/sessions/${mockSessionId}`)),
+    openSession(page, label),
+  ]);
+  await expectTerminalToContain(page, "SULION MOCK TERMINAL READY");
+
+  await page.keyboard.press("Control+Shift+D");
+  await page.keyboard.press("Control+Shift+D");
+  await expect(page.getByTestId("terminal-pane")).toBeHidden();
+  await page.keyboard.press("Control+Shift+E");
+  const peek = page.getByRole("dialog").filter({ has: page.getByTestId("terminal-pane") });
+  await expect(peek).toBeVisible();
+  await focusTerminal(page);
+
+  await Promise.all([
+    socket.waitForEvent("framesent", {
+      predicate: ({ payload }) => payload === JSON.stringify({ t: "input", data: "\u001b" }),
+    }),
+    page.keyboard.press("Escape"),
+  ]);
+  await expect(peek).toBeVisible();
+  await page.keyboard.press(DISMISS_MODAL_SHORTCUT);
+  await expect(peek).toBeHidden();
 });
 
 test("supports text and image paste-as-file across a websocket reconnect", async ({

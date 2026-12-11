@@ -78,7 +78,7 @@ describe("ConfirmDialog", () => {
     expect(onConfirm).not.toHaveBeenCalled();
   });
 
-  it("Escape cancels, Enter confirms", async () => {
+  it("Cmd+Shift+X cancels, Enter confirms", async () => {
     const onConfirm = vi.fn();
     const onCancel = vi.fn();
     const user = userEvent.setup();
@@ -91,6 +91,8 @@ describe("ConfirmDialog", () => {
       />,
     );
     await user.keyboard("{Escape}");
+    expect(onCancel).not.toHaveBeenCalled();
+    await user.keyboard("{Meta>}{Shift>}X{/Shift}{/Meta}");
     expect(onCancel).toHaveBeenCalled();
 
     onCancel.mockClear();

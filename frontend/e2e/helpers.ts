@@ -5,6 +5,8 @@ import {
   type Page,
 } from "@playwright/test";
 
+export const DISMISS_MODAL_SHORTCUT = "Control+Shift+X";
+
 interface SessionView {
   id: string;
   label: string | null;

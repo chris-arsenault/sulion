@@ -153,6 +153,7 @@ export function SessionCreationDialog({
             mainOnly={Boolean(target.metaRepoId)}
             onSubmit={submit}
             onCancel={close}
+            cancelOnEscape={false}
             pending={pending}
           />
         </>
@@ -203,12 +204,14 @@ export function NewSessionForm({
   mainOnly = false,
   onSubmit,
   onCancel,
+  cancelOnEscape = true,
   pending = false,
 }: {
   repoName: string;
   mainOnly?: boolean;
   onSubmit: (form: NewSessionFormValue) => void;
   onCancel: () => void;
+  cancelOnEscape?: boolean;
   pending?: boolean;
 }) {
   const [workingDir, setWorkingDir] = useState("");
@@ -257,7 +260,7 @@ export function NewSessionForm({
         type="text"
         value={workingDir}
         onChange={onInputChange}
-        onKeyDown={onInputKeyDown}
+        onKeyDown={cancelOnEscape ? onInputKeyDown : undefined}
         placeholder={
           workspaceMode === "main"
             ? `working dir (default: repos/${repoName})`

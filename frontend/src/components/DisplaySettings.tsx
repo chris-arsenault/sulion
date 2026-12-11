@@ -123,6 +123,10 @@ export function DisplaySettings({
             <dt>{MOD}M</dt>
             <dd>team overview modal</dd>
           </div>
+          <div>
+            <dt>{IS_MAC ? "⌘⇧X" : "Ctrl+Shift+X"}</dt>
+            <dd>close the top modal</dd>
+          </div>
         </dl>
       </section>
     </div>

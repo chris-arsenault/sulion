@@ -86,7 +86,8 @@ Live in `frontend/src/components/ui/`. Re-export from `./ui` barrel.
 
 - **Sigil** — 16×16 icon + tone/category modifier. Tier-0 on-screen status indicator.
 - **Tooltip** — Tier-1 primitive.
-- **Overlay** — modal or anchored transient frame. Shared header / close / Esc / z-index for ToolHoverCard and SubagentModal.
+- **Overlay** — modal or anchored transient frame with shared header, close
+  control, and stacking styles. Modals close with Cmd/Ctrl-Shift-X.
 - **CommandPalette** — Cmd/Ctrl-K. Entry for navigation and actions.
   An empty palette lists actions; sessions, meta-repos, repos, and plans appear
   as the user types. Cmd/Ctrl-M opens the Overview modal, which also hosts
@@ -115,7 +116,7 @@ Show full prompt and Show less toggle the complete Markdown. On mobile,
 tapping or holding assistant text opens a full-screen Turn output modal.
 The Full screen button also opens it from any viewport. The reader reuses
 the turn renderer and shared Overlay, preserves tool expansion and reading
-position, and closes with its close button or Escape.
+position, and closes with its close button or Cmd/Ctrl-Shift-X.
 
 ## Motion
 

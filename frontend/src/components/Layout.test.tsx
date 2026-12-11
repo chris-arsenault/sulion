@@ -280,7 +280,7 @@ describe("Layout", () => {
     });
   });
 
-  it("closes the monitor overlay with Escape", async () => {
+  it("closes the monitor overlay with Ctrl+Shift+X", async () => {
     stubMatchMedia(() => false); // desktop
     render(
       <>
@@ -293,6 +293,8 @@ describe("Layout", () => {
     expect(await screen.findByTestId(MONITOR_PANE)).toBeDefined();
 
     await user.keyboard("{Escape}");
+    expect(screen.getByTestId(MONITOR_PANE)).toBeDefined();
+    await user.keyboard("{Control>}{Shift>}X{/Shift}{/Control}");
     await waitFor(() => {
       expect(screen.queryByTestId(MONITOR_PANE)).toBeNull();
     });

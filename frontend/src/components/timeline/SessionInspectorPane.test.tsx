@@ -64,7 +64,7 @@ describe("SessionInspectorPane", () => {
     expect(screen.queryByTestId("inspector-overlay")).toBeNull();
   });
 
-  it("overlay Escape fires onClose", async () => {
+  it("overlay Ctrl+Shift+X fires onClose", async () => {
     const onClose = vi.fn();
     const user = userEvent.setup();
     render(
@@ -76,6 +76,8 @@ describe("SessionInspectorPane", () => {
       />,
     );
     await user.keyboard("{Escape}");
+    expect(onClose).not.toHaveBeenCalled();
+    await user.keyboard("{Control>}{Shift>}X{/Shift}{/Control}");
     expect(onClose).toHaveBeenCalled();
   });
 });

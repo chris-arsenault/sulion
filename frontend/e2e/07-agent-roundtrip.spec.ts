@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 import {
   createLabeledSession,
   deleteSessionById,
+  DISMISS_MODAL_SHORTCUT,
   expectTerminalToContain,
   gotoApp,
   openSession,
@@ -88,7 +89,7 @@ for (const scenario of roundtripCases) {
     // A spawned Codex session is its own transcript. The sidechain filter, in
     // the timeline settings flyout, lists its turns beside the parent's, and
     // its turn detail is read from the child session.
-    await page.keyboard.press("Escape");
+    await page.keyboard.press(DISMISS_MODAL_SHORTCUT);
     await page.getByRole("button", { name: "Timeline settings" }).click();
     await page.getByRole("button", { name: "sidechain" }).click();
     await page.getByRole("button", { name: "Close timeline settings" }).click();

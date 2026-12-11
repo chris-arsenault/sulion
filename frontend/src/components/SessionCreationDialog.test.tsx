@@ -45,7 +45,7 @@ describe("SessionCreationDialog", () => {
         .disabled,
     ).toBe(true);
     await user.click(screen.getByRole("button", { name: "Starting…" }));
-    await user.keyboard("{Escape}");
+    await user.keyboard("{Control>}{Shift>}X{/Shift}{/Control}");
     expect(onClose).not.toHaveBeenCalled();
     await act(async () => rejectLaunch(new Error("Node unavailable")));
     await waitFor(() =>
@@ -62,6 +62,11 @@ describe("SessionCreationDialog", () => {
       (screen.getByRole("button", { name: "Spawn" }) as HTMLButtonElement)
         .disabled,
     ).toBe(false);
+    await user.click(screen.getByLabelText("working directory"));
+    await user.keyboard("{Escape}");
+    expect(onClose).not.toHaveBeenCalled();
+    await user.keyboard("{Control>}{Shift>}X{/Shift}{/Control}");
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("disables unavailable repositories", () => {

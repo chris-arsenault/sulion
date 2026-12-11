@@ -3,11 +3,12 @@
 // overlay modal instead (driven by a useMediaQuery hook in the parent
 // TimelinePane).
 
-import { useEffect } from "react";
+import { useRef } from "react";
 import { createPortal } from "react-dom";
 
 import type { ToolPair, Turn } from "./grouping";
 import { Icon } from "../../icons";
+import { MODAL_DISMISS_KEYS, useModalDismiss } from "../ui/useModalDismiss";
 import type { FileLinkTarget } from "./markdownLinks";
 import { TurnDetail } from "./TurnDetail";
 import "./SessionInspectorPane.css";
@@ -49,14 +50,8 @@ export function SessionInspectorPane({
   focusKey,
   fileTarget = null,
 }: Props) {
-  useEffect(() => {
-    if (!asOverlay) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && onClose) onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [asOverlay, onClose]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalDismiss(dialogRef, asOverlay && (turn || loading) ? onClose : undefined);
 
   const body = turn ? (
     <TurnDetail
@@ -95,6 +90,7 @@ export function SessionInspectorPane({
           onClick={onClose}
         />
         <div
+          ref={dialogRef}
           className="sip__overlay-content"
           role="dialog"
           aria-modal="true"
@@ -106,6 +102,7 @@ export function SessionInspectorPane({
               className="sip__overlay-close"
               onClick={onClose}
               aria-label="Close turn detail"
+              aria-keyshortcuts={onClose ? MODAL_DISMISS_KEYS : undefined}
             >
               <Icon name="x" size={14} />
             </button>

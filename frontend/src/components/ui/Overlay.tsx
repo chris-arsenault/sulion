@@ -1,6 +1,7 @@
 import type { CSSProperties, HTMLAttributes, ReactNode } from "react";
 import { useEffect, useMemo, useRef } from "react";
 import { Icon } from "../../icons";
+import { MODAL_DISMISS_KEYS, useModalDismiss } from "./useModalDismiss";
 
 type DivProps = Omit<HTMLAttributes<HTMLDivElement>, "title">;
 
@@ -35,9 +36,10 @@ export function Overlay({
   ...rest
 }: OverlayProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalDismiss(dialogRef, open && modal ? onClose : undefined);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || modal) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         const surfaces = document.querySelectorAll('.ui-overlay__surface, [role="dialog"], [role="menu"]');
@@ -48,7 +50,7 @@ export function Overlay({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, onClose]);
+  }, [open, modal, onClose]);
 
   useEffect(() => {
     if (open && dialogRef.current) {
@@ -116,6 +118,7 @@ export function Overlay({
               className="ui-overlay__close"
               onClick={onClose}
               aria-label="Close"
+              aria-keyshortcuts={modal ? MODAL_DISMISS_KEYS : undefined}
             >
               <Icon name="x" size={14} />
             </button>

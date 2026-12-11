@@ -64,7 +64,7 @@ describe("SubagentModal", () => {
     expect(screen.getByText(/7 events · 2 turns/)).toBeDefined();
   });
 
-  it("Escape fires onClose", async () => {
+  it("Ctrl+Shift+X fires onClose", async () => {
     const onClose = vi.fn();
     const user = userEvent.setup();
     render(
@@ -75,7 +75,7 @@ describe("SubagentModal", () => {
         onClose={onClose}
       />,
     );
-    await user.keyboard("{Escape}");
+    await user.keyboard("{Control>}{Shift>}X{/Shift}{/Control}");
     expect(onClose).toHaveBeenCalled();
   });
 

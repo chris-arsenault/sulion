@@ -5,6 +5,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 
 import type { Maybe } from "../../lib/types";
+import { useModalDismiss } from "../ui/useModalDismiss";
 
 export function useFlyoutPosition(
   anchor: HTMLElement | null,
@@ -14,6 +15,7 @@ export function useFlyoutPosition(
   const cardRef = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const [isNarrow, setIsNarrow] = useState(false);
+  useModalDismiss(cardRef, isNarrow ? onClose : undefined);
 
   useEffect(() => {
     const onResize = () => setIsNarrow(window.innerWidth < 720);
@@ -23,12 +25,13 @@ export function useFlyoutPosition(
   }, []);
 
   useEffect(() => {
+    if (isNarrow) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [isNarrow, onClose]);
 
   useLayoutEffect(() => {
     if (isNarrow) return;

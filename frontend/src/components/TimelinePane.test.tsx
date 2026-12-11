@@ -488,7 +488,7 @@ describe("TimelinePane", () => {
 
     const user = userEvent.setup();
     // Closing without deciding leaves a banner that reopens the dialog.
-    await user.keyboard("{Escape}");
+    await user.keyboard("{Control>}{Shift>}X{/Shift}{/Control}");
     expect(screen.queryByTestId("model-switch-modal")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Review" }));
     expect(screen.getByTestId("model-switch-modal")).toBeDefined();

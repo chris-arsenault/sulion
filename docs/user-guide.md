@@ -187,6 +187,9 @@ session-timeline tabs whose backing session is no longer associated.
 | Cmd/Ctrl-Shift-D | Cycle desktop display modes |
 | Cmd/Ctrl-Shift-E | Peek at the hidden desktop terminal or timeline |
 | Cmd/Ctrl-Shift-B | Toggle the desktop sidebar |
+| Cmd/Ctrl-Shift-X | Close the top modal |
+
+Escape goes to the focused terminal, including in terminal Peek.
 
 ## Timeline — turns, filters, detail
 

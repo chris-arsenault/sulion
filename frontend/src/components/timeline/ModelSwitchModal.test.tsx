@@ -225,7 +225,7 @@ describe("ModelSwitchModal", () => {
     expect(screen.getByTestId("model-switch-modal")).toBeTruthy();
   });
 
-  it("hides on Escape and the banner reopens it", async () => {
+  it("hides on Ctrl+Shift+X and the banner reopens it", async () => {
     stubFetch();
     const onHide = vi.fn();
     render(
@@ -238,7 +238,7 @@ describe("ModelSwitchModal", () => {
         onAcknowledged={asyncNoop}
       />,
     );
-    await userEvent.keyboard("{Escape}");
+    await userEvent.keyboard("{Control>}{Shift>}X{/Shift}{/Control}");
     expect(onHide).toHaveBeenCalledTimes(1);
 
     const onReview = vi.fn();

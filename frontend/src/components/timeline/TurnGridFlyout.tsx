@@ -8,6 +8,7 @@ import type { TurnSummary } from "./grouping";
 import { TurnGrid } from "./TurnGrid";
 import { useFlyoutPosition } from "./useFlyoutPosition";
 import { Icon } from "../../icons";
+import { MODAL_DISMISS_KEYS } from "../ui/useModalDismiss";
 import "./Flyout.css";
 import "./TurnGrid.css";
 
@@ -34,6 +35,7 @@ export function TurnGridFlyout({ anchor, turns, selectedTurnKey, onSelect, onClo
           className="flyout__close"
           onClick={onClose}
           aria-label="Close turn grid"
+          aria-keyshortcuts={isNarrow ? MODAL_DISMISS_KEYS : undefined}
         >
           <Icon name="x" size={12} />
         </button>

@@ -22,6 +22,7 @@ import { FilterChips } from "./FilterChips";
 import { useFlyoutPosition } from "./useFlyoutPosition";
 import { Icon } from "../../icons";
 import { Tooltip } from "../ui";
+import { MODAL_DISMISS_KEYS } from "../ui/useModalDismiss";
 import "./Flyout.css";
 import "./TimelineControlsFlyout.css";
 
@@ -73,6 +74,7 @@ export function TimelineControlsFlyout({ anchor, onClose }: Props) {
           className="flyout__close"
           onClick={onClose}
           aria-label="Close timeline settings"
+          aria-keyshortcuts={isNarrow ? MODAL_DISMISS_KEYS : undefined}
         >
           <Icon name="x" size={12} />
         </button>

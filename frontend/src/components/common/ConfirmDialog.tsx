@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { MODAL_DISMISS_KEYS, useModalDismiss } from "../ui/useModalDismiss";
 
 import "./ConfirmDialog.css";
 
@@ -49,11 +50,13 @@ export function ConfirmDialog({
   onSecondaryConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const dialogRef = useRef<HTMLDivElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [typed, setTyped] = useState("");
   const gated = requireText != null && requireText.length > 0;
   const canConfirm = !busy && (!gated || typed === requireText);
+  useModalDismiss(dialogRef, onCancel);
 
   const handleConfirm = useCallback(() => {
     if (!canConfirm) return;
@@ -70,10 +73,7 @@ export function ConfirmDialog({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onCancel();
-      } else if (e.key === "Enter") {
+      if (e.key === "Enter") {
         e.preventDefault();
         handleConfirm();
       }
@@ -88,7 +88,7 @@ export function ConfirmDialog({
       confirmRef.current?.focus();
     }
     return () => window.removeEventListener("keydown", onKey);
-  }, [handleConfirm, onCancel, gated]);
+  }, [handleConfirm, gated]);
 
   return createPortal(
     <div className="cd__backdrop">
@@ -99,6 +99,7 @@ export function ConfirmDialog({
         onClick={onCancel}
       />
       <div
+        ref={dialogRef}
         className="cd__content"
         role="dialog"
         aria-modal="true"
@@ -126,7 +127,12 @@ export function ConfirmDialog({
           </label>
         )}
         <div className="cd__actions">
-          <button type="button" className="cd__btn" onClick={onCancel}>
+          <button
+            type="button"
+            className="cd__btn"
+            onClick={onCancel}
+            aria-keyshortcuts={MODAL_DISMISS_KEYS}
+          >
             {cancelLabel}
           </button>
           <button
