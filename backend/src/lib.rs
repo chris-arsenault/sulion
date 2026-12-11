@@ -11,6 +11,7 @@ pub mod api;
 pub mod archive;
 pub mod auth;
 pub mod brain;
+pub mod brain_cli;
 pub mod cli_http;
 pub mod code_cli;
 pub mod code_intel;

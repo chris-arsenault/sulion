@@ -348,3 +348,518 @@ async fn effective_knowledge_honors_authority_and_the_scope_of_an_exception() {
     assert!(ids.contains(&&general["memory_id"]));
     assert!(ids.contains(&&group["memory_id"]));
 }
+
+#[tokio::test]
+async fn episodes_inquiries_historical_search_and_related_graph_work_together() {
+    let harness = Harness::new().await;
+    let pool = &harness.state.pool;
+
+    response_json(
+        harness
+            .client
+            .post(format!("{}/api/repos", harness.base))
+            .json(&json!({"name": "brain-graph"}))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::CREATED,
+    )
+    .await;
+
+    let session = Uuid::new_v4();
+    insert_source(pool, session, "codex", "Initial failing approach").await;
+    let plan = response_json(
+        harness
+            .client
+            .post(format!("{}/api/repos/brain-graph/plans", harness.base))
+            .json(&json!({"title": "Graph plan", "phases": [{"title": "Verify"}]}))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::CREATED,
+    )
+    .await;
+    let plan_id: Uuid = serde_json::from_value(plan["id"].clone()).unwrap();
+    let event_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM plan_events WHERE plan_id = $1 AND event_type = 'plan_created'",
+    )
+    .bind(plan_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+
+    let deployment_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO dora_deployments (id, repo_name, source_key, revision, deployed_at, source_url, outcome, failed_at, rework)
+         VALUES ($1, 'brain-graph', 'run-1', 'abc123', NOW() - interval '1 hour', 'https://ci.local/1', 'failed', NOW() - interval '30 minutes', true)",
+    )
+    .bind(deployment_id)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // 1. Create an episode citing a block + plan event, then extend it with a deployment outcome.
+    let ep_url = format!("{}/brain/v1/episodes", harness.base);
+    let created_ep = response_json(
+        harness
+            .client
+            .post(&ep_url)
+            .json(&json!({
+                "title": "Deploy rollback episode",
+                "summary": "Initial approach triggered a failed rollout",
+                "repository": "brain-graph",
+                "evidence": [
+                    {"role": "support", "source": {"kind": "block", "session_uuid": session, "byte_offset": 20, "block_ordinal": 0}, "note": "Initial attempt"},
+                    {"role": "motivation", "source": {"kind": "plan_event", "plan_id": plan_id, "event_id": event_id}}
+                ]
+            }))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::CREATED,
+    )
+    .await;
+    let ep_id = created_ep["id"].as_str().unwrap();
+    assert_eq!(created_ep["evidence"].as_array().unwrap().len(), 2);
+
+    let updated_ep = response_json(
+        harness
+            .client
+            .patch(format!("{ep_url}/{ep_id}"))
+            .json(&json!({
+                "state": "resolved",
+                "append_evidence": [
+                    {"role": "verification", "source": {"kind": "deployment", "deployment_id": deployment_id}, "note": "Observed failure"}
+                ]
+            }))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(updated_ep["state"], "resolved");
+    assert_eq!(updated_ep["evidence"].as_array().unwrap().len(), 3);
+    assert_eq!(updated_ep["evidence"][2]["content"]["outcome"], "failed");
+
+    // 2. Derive a memory from the episode with explicit temporal validity, then revise it.
+    let mem_url = format!("{}/brain/v1/memories", harness.base);
+    let t0 = Utc::now() - chrono::Duration::days(2);
+    let t1 = Utc::now() - chrono::Duration::days(1);
+    let m1 = response_json(
+        harness
+            .client
+            .post(&mem_url)
+            .json(&json!({
+                "kind": "lesson",
+                "title": "Check migration lock",
+                "body": "Legacy timeout policy caused rollout failures",
+                "authority": "observation",
+                "repository": "brain-graph",
+                "valid_from": t0,
+                "valid_until": t1,
+                "evidence": [{"role": "derivation", "source": {"kind": "episode", "episode_id": ep_id}}]
+            }))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::CREATED,
+    )
+    .await;
+    let m1_id = m1["memory_id"].as_str().unwrap();
+
+    // Revise to rev 2 valid from t1 onward.
+    let m1_v2 = response_json(
+        harness
+            .client
+            .put(format!("{mem_url}/{m1_id}"))
+            .json(&json!({
+                "expected_revision": 1,
+                "kind": "lesson",
+                "title": "Check migration lock",
+                "body": "Use concurrent indexes to avoid rollout lock contention",
+                "authority": "observation",
+                "repository": "brain-graph",
+                "valid_from": t1
+            }))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(m1_v2["revision"], 2);
+
+    // Historical valid_at search returns rev 1 when queried at t0 + 1h.
+    let historical = response_json(
+        harness
+            .client
+            .get(&mem_url)
+            .query(&[
+                ("q", "Legacy timeout"),
+                ("valid_at", &(t0 + chrono::Duration::hours(1)).to_rfc3339()),
+            ])
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(historical.as_array().unwrap().len(), 1);
+    assert_eq!(historical[0]["revision"], 1);
+
+    // Episode now lists derived_memories pointing at the head revision citing it.
+    let fetched_ep = response_json(
+        harness
+            .client
+            .get(format!("{ep_url}/{ep_id}"))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(fetched_ep["derived_memories"].as_array().unwrap().len(), 1);
+    assert_eq!(fetched_ep["derived_memories"][0]["memory_id"], m1_id);
+
+    // 3. Link a second memory and inspect incoming/outgoing related edges.
+    let m2 = response_json(
+        harness
+            .client
+            .post(&mem_url)
+            .json(&json!({
+                "kind": "pattern",
+                "title": "Zero-downtime index pattern",
+                "body": "Always add CONCURRENTLY on large tables",
+                "authority": "project",
+                "repository": "brain-graph",
+                "relations": [{"kind": "refines", "target_id": m1_id, "target_revision": 2}]
+            }))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::CREATED,
+    )
+    .await;
+    let related = response_json(
+        harness
+            .client
+            .get(format!("{mem_url}/{m1_id}/related"))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(related["incoming"].as_array().unwrap().len(), 1);
+    assert_eq!(related["incoming"][0]["memory_id"], m2["memory_id"]);
+    assert_eq!(related["incoming"][0]["kind"], "refines");
+
+    // 4. Open and resolve an inquiry referencing the memory and deployment.
+    let inq_url = format!("{}/brain/v1/inquiries", harness.base);
+    let opened = response_json(
+        harness
+            .client
+            .post(&inq_url)
+            .json(&json!({
+                "question": "Does CONCURRENTLY require no-transaction header in sqlx?",
+                "context": "Checking migration runner contract",
+                "priority": "high",
+                "repository": "brain-graph",
+                "evidence": [
+                    {"role": "support", "source": {"kind": "memory", "memory_id": m1_id, "revision": 2}},
+                    {"role": "motivation", "source": {"kind": "deployment", "deployment_id": deployment_id}}
+                ]
+            }))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::CREATED,
+    )
+    .await;
+    let inq_id = opened["id"].as_str().unwrap();
+    assert_eq!(opened["status"], "open");
+    assert_eq!(opened["evidence"].as_array().unwrap().len(), 2);
+
+    let resolved = response_json(
+        harness
+            .client
+            .patch(format!("{inq_url}/{inq_id}"))
+            .json(&json!({
+                "status": "resolved",
+                "resolution": "Yes, use -- no-transaction as in migration 0089",
+                "resolved_memory_id": m2["memory_id"]
+            }))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(resolved["status"], "resolved");
+    assert_eq!(resolved["resolved_memory_id"], m2["memory_id"]);
+    assert!(!resolved["resolved_at"].is_null());
+}
+
+#[tokio::test]
+async fn shared_brain_mcp_and_correlate_surface_leads_and_log_recall() {
+    use sulion::brain::control::BrainControlRequest;
+    use sulion::brain::mcp::BrainMcp;
+    use sulion::brain::EffectiveQuery;
+    use sulion::correlate::{self, ControlRequest};
+
+    let harness = Harness::new().await;
+    let pool = &harness.state.pool;
+
+    response_json(
+        harness
+            .client
+            .post(format!("{}/api/repos", harness.base))
+            .json(&json!({"name": "shared-brain"}))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::CREATED,
+    )
+    .await;
+    let repo_path: String =
+        sqlx::query_scalar("SELECT path FROM repo_runtime_state WHERE repo_name = 'shared-brain'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+
+    // Insert a two-turn development session (turn 2 is a user follow-up with an error op).
+    let dev_session = Uuid::new_v4();
+    sqlx::query("INSERT INTO claude_sessions (session_uuid, agent) VALUES ($1, 'codex')")
+        .bind(dev_session)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO agent_session_metadata (session_uuid, agent, cwd) VALUES ($1, 'codex', $2)",
+    )
+    .bind(dev_session)
+    .bind(&repo_path)
+    .execute(pool)
+    .await
+    .unwrap();
+    for (offset, age_mins, text) in [
+        (20i64, 90i32, "Initial implementation request"),
+        (
+            120i64,
+            30i32,
+            "Stop using runner-selected batches; let the agent explore with Brain tools",
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO events (session_uuid, byte_offset, timestamp, kind, agent, speaker)
+             VALUES ($1, $2, NOW() - make_interval(mins => $3), 'user', 'codex', 'user')",
+        )
+        .bind(dev_session)
+        .bind(offset)
+        .bind(age_mins)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO event_blocks (session_uuid, byte_offset, ord, kind, text)
+             VALUES ($1, $2, 0, 'text', $3)",
+        )
+        .bind(dev_session)
+        .bind(offset)
+        .bind(text)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    sulion::ingest::rebuild_session_projection(pool, dev_session)
+        .await
+        .unwrap();
+
+    // Insert a cognition session that MUST be excluded from leads and activity search.
+    let cog_session = Uuid::new_v4();
+    insert_source(
+        pool,
+        cog_session,
+        "claude-code",
+        "Background cognition noise",
+    )
+    .await;
+    sqlx::query("INSERT INTO agent_session_metadata (session_uuid, agent, cwd) VALUES ($1, 'claude-code', $2)")
+        .bind(cog_session)
+        .bind(&repo_path)
+        .execute(pool)
+        .await
+        .unwrap();
+    sulion::ingest::rebuild_session_projection(pool, cog_session)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO brain_cognition_sessions (session_uuid, job_id, kind) VALUES ($1, 7, 'reflection')",
+    )
+    .bind(cog_session)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    // Mount the shared BrainMcp loopback server and drive it via real HTTP MCP calls.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (router, config) = BrainMcp::new(pool.clone(), "brain:reflection")
+        .with_reflection_job(42)
+        .into_loopback_router("/mcp", vec![addr.to_string()]);
+    let shutdown = config.cancellation_token.clone().drop_guard();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let mcp_url = format!("http://{addr}/mcp");
+    let client = reqwest::Client::new();
+
+    let init: Value = client
+        .post(&mcp_url)
+        .header("Accept", "application/json, text/event-stream")
+        .json(&json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        init["result"]["capabilities"]["tools"].is_object(),
+        "{init}"
+    );
+
+    let mcp_call = |id: u64, name: &str, args: Value| {
+        let client = client.clone();
+        let mcp_url = mcp_url.clone();
+        let name = name.to_owned();
+        async move {
+            let resp = client
+                .post(&mcp_url)
+                .header("Accept", "application/json, text/event-stream")
+                .header("MCP-Protocol-Version", "2025-11-25")
+                .json(&json!({
+                    "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                    "params": {"name": name, "arguments": args}
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body: Value = resp.json().await.unwrap();
+            assert_ne!(body["result"]["isError"], json!(true), "MCP error: {body}");
+            body["result"]["structuredContent"].clone()
+        }
+    };
+
+    // 1. Discover leads: finds dev follow-up turn 120 and excludes cognition session.
+    let leads = mcp_call(
+        2,
+        "list_activity_leads",
+        json!({"repository": "shared-brain"}),
+    )
+    .await;
+    let followups = leads["user_followups"].as_array().unwrap();
+    assert_eq!(followups.len(), 1);
+    assert_eq!(followups[0]["session_uuid"], dev_session.to_string());
+    assert_eq!(followups[0]["turn_id"], 120);
+
+    // 2. Open the chosen turn and get its durable block locator.
+    let opened = mcp_call(
+        3,
+        "open_turn",
+        json!({"session_uuid": dev_session, "turn_id": 120}),
+    )
+    .await;
+    let locator = opened["parts"][0]["locator"].clone();
+    assert_eq!(locator["kind"], "block");
+
+    // 3. Create a memory via MCP citing that durable locator (independent of review checkpoints!).
+    let created = mcp_call(
+        4,
+        "create_memory",
+        json!({
+            "kind": "guidance",
+            "title": "Agent-directed Brain exploration",
+            "body": "Reflection agents discover and open their own evidence through Brain tools.",
+            "authority": "user",
+            "mandatory": true,
+            "repository": "shared-brain",
+            "evidence": [{"role": "correction", "source": locator}]
+        }),
+    )
+    .await;
+    assert_eq!(created["reflection_job_id"], 42);
+    let mem_id = created["memory_id"].as_str().unwrap();
+
+    // 4. Mark turn reviewed separately via mark_turns_reviewed.
+    let marked = mcp_call(
+        5,
+        "mark_turns_reviewed",
+        json!({"turns": [{"session_uuid": dev_session, "turn_id": 120}]}),
+    )
+    .await;
+    assert_eq!(marked["marked_turns"], 1);
+    drop(shutdown);
+
+    // 5. Recall via correlate unix socket (exact path used by `sulion brain recall`) and verify recall log.
+    let sock_dir = tempfile::tempdir().unwrap();
+    let sock_path = sock_dir.path().join("correlate.sock");
+    let sock_pool = pool.clone();
+    let sock_path_bg = sock_path.clone();
+    let server = tokio::spawn(async move {
+        let _ = correlate::run(sock_pool, sock_path_bg).await;
+    });
+    for _ in 0..40 {
+        if sock_path.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let pty_id = insert_test_pty(pool, "shared-brain", Path::new(&repo_path)).await;
+    sqlx::query("UPDATE pty_sessions SET current_session_uuid = $2 WHERE id = $1")
+        .bind(pty_id)
+        .bind(dev_session)
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let resp = correlate::send_control(
+        &sock_path,
+        pty_id,
+        ControlRequest::Brain(Box::new(BrainControlRequest::Recall {
+            query: EffectiveQuery {
+                q: Some("reflection".into()),
+                ..Default::default()
+            },
+            use_pty_repo_default: true,
+        })),
+    )
+    .await
+    .unwrap();
+    assert!(resp.ok, "{resp:?}");
+    let data = resp.data.unwrap();
+    assert_eq!(data["mandatory"][0]["memory_id"], mem_id);
+    let recall_event_id: Uuid = serde_json::from_value(data["recall_event_id"].clone()).unwrap();
+
+    let logged: (Option<Uuid>, Option<Uuid>, i64) = sqlx::query_as(
+        "SELECT e.pty_session_id, e.agent_session_uuid, count(r.memory_id)
+         FROM brain_recall_events e
+         JOIN brain_recall_event_revisions r ON r.recall_event_id = e.id
+         WHERE e.id = $1
+         GROUP BY e.id",
+    )
+    .bind(recall_event_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(logged, (Some(pty_id), Some(dev_session), 1));
+    server.abort();
+}

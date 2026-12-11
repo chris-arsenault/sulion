@@ -1,17 +1,26 @@
 use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::db::Pool;
 
+pub mod activity;
+pub mod control;
 mod effective;
+pub mod episodes;
 mod evidence;
+pub mod inquiries;
+pub mod mcp;
 
-pub use effective::{effective_knowledge, EffectiveKnowledge, EffectiveQuery};
-pub use evidence::{Evidence, EvidenceInput};
+pub use effective::{
+    effective_knowledge, effective_knowledge_with_options, EffectiveKnowledge, EffectiveMemory,
+    EffectiveQuery, RecallContext, RevisionRef,
+};
+pub use evidence::{Evidence, EvidenceInput, EvidenceRole, EvidenceSource};
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, sqlx::Type, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, sqlx::Type, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 pub enum KnowledgeKind {
@@ -27,7 +36,7 @@ pub enum KnowledgeKind {
     Procedure,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, sqlx::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, sqlx::Type, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 pub enum Authority {
@@ -37,7 +46,9 @@ pub enum Authority {
     Project,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, sqlx::Type)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, sqlx::Type, JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 pub enum KnowledgeState {
@@ -47,7 +58,7 @@ pub enum KnowledgeState {
     Invalidated,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct RevisionInput {
     pub kind: KnowledgeKind,
     pub title: String,
@@ -100,7 +111,7 @@ pub struct Memory {
     pub relations: Vec<Relation>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, sqlx::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, sqlx::Type, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
 pub enum RelationKind {
@@ -114,11 +125,30 @@ pub enum RelationKind {
     DerivedFrom,
 }
 
-#[derive(Debug, Deserialize, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema, sqlx::FromRow)]
 pub struct Relation {
     pub kind: RelationKind,
     pub target_id: Uuid,
     pub target_revision: i64,
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct RelatedEdge {
+    pub kind: RelationKind,
+    pub memory_id: Uuid,
+    pub revision: i64,
+    pub knowledge_kind: KnowledgeKind,
+    pub title: String,
+    pub authority: Authority,
+    pub state: KnowledgeState,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RelatedMemories {
+    pub memory_id: Uuid,
+    pub revision: i64,
+    pub outgoing: Vec<RelatedEdge>,
+    pub incoming: Vec<RelatedEdge>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -142,14 +172,154 @@ pub async fn save(
     input: RevisionInput,
     actor: &str,
 ) -> Result<Memory, Error> {
+    save_with_job(pool, id, expected_revision, input, actor, None).await
+}
+
+pub async fn save_with_job(
+    pool: &Pool,
+    id: Uuid,
+    expected_revision: Option<i64>,
+    input: RevisionInput,
+    actor: &str,
+    reflection_job_id: Option<i64>,
+) -> Result<Memory, Error> {
     let mut tx = pool.begin().await?;
-    let stored = save_revision(&mut tx, id, expected_revision, input, actor, None).await?;
+    let stored = save_revision(
+        &mut tx,
+        id,
+        expected_revision,
+        input,
+        actor,
+        reflection_job_id,
+    )
+    .await?;
     let (evidence, relations) = load_links(&mut tx, id, stored.revision).await?;
     tx.commit().await?;
     Ok(Memory {
         revision: stored,
         evidence,
         relations,
+    })
+}
+
+/// Add a semantic relation to an existing memory by creating the next revision
+/// with the existing content, evidence, and relations preserved.
+pub async fn link(
+    pool: &Pool,
+    id: Uuid,
+    expected_revision: i64,
+    relation: Relation,
+    change_reason: Option<String>,
+    actor: &str,
+    reflection_job_id: Option<i64>,
+) -> Result<Memory, Error> {
+    let mut tx = pool.begin().await?;
+    let current = sqlx::query_as::<_, Revision>(
+        "SELECT r.*, repo.repo_name AS repository
+         FROM brain_memories m JOIN brain_revisions r ON (r.memory_id, r.revision) = (m.id, m.head_revision)
+         LEFT JOIN repo_runtime_state repo ON repo.repo_id = r.repository_id
+         WHERE m.id = $1 FOR UPDATE OF m",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(Error::NotFound)?;
+    if current.revision != expected_revision {
+        return Err(Error::Conflict);
+    }
+    let mut relations = sqlx::query_as::<_, Relation>(
+        "SELECT kind, target_id, target_revision FROM brain_relations
+         WHERE (memory_id, revision) = ($1, $2) ORDER BY kind, target_id, target_revision",
+    )
+    .bind(id)
+    .bind(current.revision)
+    .fetch_all(&mut *tx)
+    .await?;
+    if relations.contains(&relation) {
+        return Err(Error::Invalid(
+            "unknown, duplicate, or self-related revision",
+        ));
+    }
+    relations.push(relation);
+    let input = RevisionInput {
+        kind: current.kind,
+        title: current.title,
+        body: current.body,
+        authority: current.authority,
+        mandatory: current.mandatory,
+        confidence: current.confidence,
+        repository: current.repository,
+        collection_id: current.collection_id,
+        applicability: current.applicability,
+        state: current.state,
+        valid_from: Some(current.valid_from),
+        valid_until: current.valid_until,
+        change_reason,
+        evidence: None,
+        relations: Some(relations),
+    };
+    let stored = save_revision(
+        &mut tx,
+        id,
+        Some(expected_revision),
+        input,
+        actor,
+        reflection_job_id,
+    )
+    .await?;
+    let (evidence, relations) = load_links(&mut tx, id, stored.revision).await?;
+    tx.commit().await?;
+    Ok(Memory {
+        revision: stored,
+        evidence,
+        relations,
+    })
+}
+
+pub async fn related(
+    pool: &Pool,
+    id: Uuid,
+    revision: Option<i64>,
+) -> Result<RelatedMemories, Error> {
+    let rev: i64 = sqlx::query_scalar(
+        "SELECT r.revision
+         FROM brain_memories m JOIN brain_revisions r ON r.memory_id = m.id
+         WHERE m.id = $1 AND r.revision = COALESCE($2, m.head_revision)",
+    )
+    .bind(id)
+    .bind(revision)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(Error::NotFound)?;
+    let outgoing = sqlx::query_as::<_, RelatedEdge>(
+        "SELECT rel.kind, r.memory_id, r.revision, r.kind AS knowledge_kind,
+                r.title, r.authority, r.state
+         FROM brain_relations rel
+         JOIN brain_revisions r ON (r.memory_id, r.revision) = (rel.target_id, rel.target_revision)
+         WHERE (rel.memory_id, rel.revision) = ($1, $2)
+         ORDER BY rel.kind, r.memory_id, r.revision",
+    )
+    .bind(id)
+    .bind(rev)
+    .fetch_all(pool)
+    .await?;
+    let incoming = sqlx::query_as::<_, RelatedEdge>(
+        "SELECT rel.kind, r.memory_id, r.revision, r.kind AS knowledge_kind,
+                r.title, r.authority, r.state
+         FROM brain_relations rel
+         JOIN brain_revisions r ON (r.memory_id, r.revision) = (rel.memory_id, rel.revision)
+         WHERE (rel.target_id, rel.target_revision) = ($1, $2)
+         ORDER BY rel.kind, r.memory_id, r.revision",
+    )
+    .bind(id)
+    .bind(rev)
+    .fetch_all(pool)
+    .await?;
+    Ok(RelatedMemories {
+        memory_id: id,
+        revision: rev,
+        outgoing,
+        incoming,
     })
 }
 
@@ -369,7 +539,7 @@ pub async fn history(
     .await
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 pub struct SearchQuery {
     pub q: Option<String>,
     pub kind: Option<KnowledgeKind>,
@@ -382,7 +552,7 @@ pub struct SearchQuery {
     pub offset: Option<i64>,
 }
 
-pub(crate) async fn search(
+pub async fn search(
     pool: &Pool,
     query: SearchQuery,
     semantic: Option<(&str, &str, f32)>,
@@ -392,21 +562,28 @@ pub(crate) async fn search(
         None => (None, None, None),
     };
     sqlx::query_as::<_, Revision>(
-        "WITH term AS (SELECT websearch_to_tsquery('simple', $1) AS value)
-         SELECT r.*, repo.repo_name AS repository FROM brain_memories m JOIN brain_revisions r
-           ON (r.memory_id, r.revision) = (m.id, m.head_revision)
+        "WITH term AS (SELECT websearch_to_tsquery('simple', $1) AS value),
+         candidates AS (
+            SELECT DISTINCT ON (r.memory_id) r.*
+            FROM brain_memories m JOIN brain_revisions r ON r.memory_id = m.id
+            WHERE ($7::timestamptz IS NULL AND r.revision = m.head_revision)
+               OR ($7::timestamptz IS NOT NULL AND tstzrange(r.valid_from, r.valid_until) @> $7)
+            ORDER BY r.memory_id, r.revision DESC
+         )
+         SELECT r.*, repo.repo_name AS repository
+         FROM candidates r
          CROSS JOIN term
          LEFT JOIN repo_runtime_state repo ON repo.repo_id = r.repository_id
          LEFT JOIN brain_embeddings e ON (e.memory_id, e.revision, e.model) = (r.memory_id, r.revision, $11)
          WHERE (($10::vector IS NULL AND (term.value IS NULL OR r.search_document @@ term.value))
-                OR 1 - (e.embedding <=> $10::vector) >= $12)
+                OR (e.embedding IS NOT NULL AND 1 - (e.embedding <=> $10::vector) >= $12))
            AND ($2 IS NULL OR r.kind = $2)
            AND ($3 IS NULL OR r.authority = $3)
            AND ($4 IS NULL OR repo.repo_name = $4)
            AND ($5 IS NULL OR r.collection_id = $5)
            AND r.state = COALESCE($6, 'active')
-           AND (r.state <> 'active' AND $7 IS NULL OR
-                tstzrange(r.valid_from, r.valid_until) @> COALESCE($7, NOW()))
+           AND (r.state <> 'active' OR $7 IS NOT NULL OR
+                tstzrange(r.valid_from, r.valid_until) @> NOW())
          ORDER BY e.embedding <=> $10::vector ASC NULLS LAST,
                   ts_rank(r.search_document, term.value) DESC NULLS LAST, r.recorded_at DESC, r.memory_id
          LIMIT $8 OFFSET $9",

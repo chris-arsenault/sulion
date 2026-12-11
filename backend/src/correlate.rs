@@ -183,6 +183,8 @@ pub enum ControlRequest {
         #[serde(default)]
         deep: bool,
     },
+    /// Shared Brain service operations invoked from a PTY via `sulion brain`.
+    Brain(Box<crate::brain::control::BrainControlRequest>),
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -448,6 +450,9 @@ async fn dispatch_pty_control(pool: &Pool, msg: ControlMsg) -> anyhow::Result<Va
         }
         control @ (ControlRequest::SessionNameSet { .. } | ControlRequest::SessionNameGet) => {
             dispatch_session_name(pool, msg.pty_id, control).await
+        }
+        ControlRequest::Brain(request) => {
+            crate::brain::control::dispatch(pool, msg.pty_id, &repo_name, *request).await
         }
         // Every remaining variant is an archive command; the helper refuses
         // anything else, so a new non-archive variant cannot fall through.

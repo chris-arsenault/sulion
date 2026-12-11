@@ -1,3 +1,4 @@
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use uuid::Uuid;
@@ -6,7 +7,7 @@ use crate::db::Pool;
 
 use super::{Error, Revision};
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 pub struct EffectiveQuery {
     pub repository: Option<String>,
     pub collection_id: Option<Uuid>,
@@ -14,9 +15,17 @@ pub struct EffectiveQuery {
     pub applicability: Vec<String>,
     pub q: Option<String>,
     pub limit: Option<i64>,
+    #[serde(default)]
+    pub log_recall: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RecallContext {
+    pub pty_session_id: Option<Uuid>,
+    pub agent_session_uuid: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema, sqlx::FromRow)]
 pub struct RevisionRef {
     pub memory_id: Uuid,
     pub revision: i64,
@@ -27,6 +36,8 @@ pub struct EffectiveMemory {
     #[serde(flatten)]
     #[sqlx(flatten)]
     pub knowledge: Revision,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<f32>,
     pub conflicts: Json<Vec<RevisionRef>>,
 }
 
@@ -34,6 +45,8 @@ pub struct EffectiveMemory {
 pub struct EffectiveKnowledge {
     pub mandatory: Vec<EffectiveMemory>,
     pub relevant: Vec<EffectiveMemory>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recall_event_id: Option<Uuid>,
 }
 
 /// Resolve authored relationships only after establishing whether both sides apply.
@@ -41,20 +54,132 @@ pub async fn effective_knowledge(
     pool: &Pool,
     query: EffectiveQuery,
 ) -> Result<EffectiveKnowledge, Error> {
+    effective_knowledge_with_options(pool, query, None, None).await
+}
+
+/// Resolve effective knowledge with optional hybrid semantic vector ranking and
+/// recall delivery logging.
+pub async fn effective_knowledge_with_options(
+    pool: &Pool,
+    query: EffectiveQuery,
+    semantic: Option<(&str, &str, f32)>,
+    recall_context: Option<RecallContext>,
+) -> Result<EffectiveKnowledge, Error> {
     let (repository, collection) = resolve_context(pool, &query).await?;
+    let trimmed_q = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .map(str::to_owned);
+    let (vector, model, min_score) = match semantic {
+        Some((v, m, s)) => (Some(v), Some(m), Some(s)),
+        None => (None, None, None),
+    };
     let rows: Vec<EffectiveMemory> = sqlx::query_as(include_str!("effective.sql"))
         .bind(repository)
         .bind(collection)
-        .bind(query.applicability)
-        .bind(query.q.as_deref().map(str::trim).filter(|q| !q.is_empty()))
+        .bind(&query.applicability)
+        .bind(trimmed_q.as_deref())
         .bind(query.limit.unwrap_or(25).clamp(1, 100))
+        .bind(vector)
+        .bind(model)
+        .bind(min_score)
         .fetch_all(pool)
         .await?;
-    let (mandatory, relevant) = rows.into_iter().partition(|row| row.knowledge.mandatory);
+    let (mandatory, relevant): (Vec<_>, Vec<_>) =
+        rows.into_iter().partition(|row| row.knowledge.mandatory);
+
+    let should_log = query.log_recall.unwrap_or(recall_context.is_some());
+    let recall_event_id = if should_log {
+        Some(
+            log_recall_event(
+                pool,
+                recall_context.unwrap_or_default(),
+                repository,
+                collection,
+                trimmed_q.as_deref(),
+                &query.applicability,
+                &mandatory,
+                &relevant,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+
     Ok(EffectiveKnowledge {
         mandatory,
         relevant,
+        recall_event_id,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn log_recall_event(
+    pool: &Pool,
+    ctx: RecallContext,
+    repository_id: Option<Uuid>,
+    collection_id: Option<Uuid>,
+    query_text: Option<&str>,
+    applicability: &[String],
+    mandatory: &[EffectiveMemory],
+    relevant: &[EffectiveMemory],
+) -> Result<Uuid, sqlx::Error> {
+    let event_id = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    // Verify optional session references still exist so stale headers never break recall.
+    let pty_id: Option<Uuid> = if let Some(id) = ctx.pty_session_id {
+        sqlx::query_scalar("SELECT id FROM pty_sessions WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+    } else {
+        None
+    };
+    let session_uuid: Option<Uuid> = if let Some(id) = ctx.agent_session_uuid {
+        sqlx::query_scalar("SELECT session_uuid FROM claude_sessions WHERE session_uuid = $1")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+    } else {
+        None
+    };
+    sqlx::query(
+        "INSERT INTO brain_recall_events
+           (id, pty_session_id, agent_session_uuid, repository_id, collection_id, query_text, applicability)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(event_id)
+    .bind(pty_id)
+    .bind(session_uuid)
+    .bind(repository_id)
+    .bind(collection_id)
+    .bind(query_text)
+    .bind(applicability)
+    .execute(&mut *tx)
+    .await?;
+
+    for (channel, rows) in [("mandatory", mandatory), ("relevant", relevant)] {
+        for row in rows {
+            sqlx::query(
+                "INSERT INTO brain_recall_event_revisions
+                   (recall_event_id, memory_id, revision, channel, score)
+                 VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(event_id)
+            .bind(row.knowledge.memory_id)
+            .bind(row.knowledge.revision)
+            .bind(channel)
+            .bind(row.score)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(event_id)
 }
 
 async fn resolve_context(

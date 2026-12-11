@@ -16,12 +16,30 @@ use crate::{brain, AppState};
 pub(super) fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/brain/v1/effective", post(effective))
+        .route("/brain/v1/leads", get(leads))
         .route("/brain/v1/memories", get(search).post(create))
         .route("/brain/v1/memories/:id", get(current).put(revise))
         .route("/brain/v1/memories/:id/revisions", get(history))
         .route(
             "/brain/v1/memories/:id/revisions/:revision",
             get(at_revision),
+        )
+        .route("/brain/v1/memories/:id/related", get(related))
+        .route(
+            "/brain/v1/episodes",
+            get(list_episodes).post(create_episode),
+        )
+        .route(
+            "/brain/v1/episodes/:id",
+            get(get_episode).patch(update_episode),
+        )
+        .route(
+            "/brain/v1/inquiries",
+            get(list_inquiries).post(open_inquiry),
+        )
+        .route(
+            "/brain/v1/inquiries/:id",
+            get(get_inquiry).patch(update_inquiry),
         )
 }
 
@@ -43,6 +61,11 @@ struct ReviseInput {
 struct HistoryQuery {
     before: Option<i64>,
     limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct RelatedQuery {
+    revision: Option<i64>,
 }
 
 fn brain_error(error: brain::Error) -> ApiError {
@@ -114,6 +137,17 @@ async fn history(
     ))
 }
 
+async fn related(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<RelatedQuery>,
+) -> ApiResult<Json<brain::RelatedMemories>> {
+    brain::related(&state.pool, id, query.revision)
+        .await
+        .map(Json)
+        .map_err(brain_error)
+}
+
 async fn search(
     State(state): State<Arc<AppState>>,
     Query(query): Query<brain::SearchQuery>,
@@ -126,6 +160,100 @@ async fn effective(
     Json(query): Json<brain::EffectiveQuery>,
 ) -> ApiResult<Json<brain::EffectiveKnowledge>> {
     brain::effective_knowledge(&state.pool, query)
+        .await
+        .map(Json)
+        .map_err(brain_error)
+}
+
+async fn leads(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<brain::activity::LeadsQuery>,
+) -> ApiResult<Json<brain::activity::ActivityLeads>> {
+    brain::activity::list_leads(&state.pool, query)
+        .await
+        .map(Json)
+        .map_err(brain_error)
+}
+
+async fn list_episodes(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<brain::episodes::ListEpisodesQuery>,
+) -> ApiResult<Json<Vec<brain::episodes::EpisodeSummary>>> {
+    brain::episodes::list(&state.pool, query)
+        .await
+        .map(Json)
+        .map_err(brain_error)
+}
+
+async fn create_episode(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthenticatedUser>,
+    Json(input): Json<brain::episodes::CreateEpisodeInput>,
+) -> ApiResult<(StatusCode, Json<brain::episodes::Episode>)> {
+    let ep = brain::episodes::create(&state.pool, input, &user.sub, None)
+        .await
+        .map_err(brain_error)?;
+    Ok((StatusCode::CREATED, Json(ep)))
+}
+
+async fn get_episode(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<brain::episodes::Episode>> {
+    brain::episodes::get(&state.pool, id)
+        .await
+        .map(Json)
+        .map_err(brain_error)
+}
+
+async fn update_episode(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<Uuid>,
+    Json(input): Json<brain::episodes::UpdateEpisodeInput>,
+) -> ApiResult<Json<brain::episodes::Episode>> {
+    brain::episodes::update(&state.pool, id, input)
+        .await
+        .map(Json)
+        .map_err(brain_error)
+}
+
+async fn list_inquiries(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<brain::inquiries::ListInquiriesQuery>,
+) -> ApiResult<Json<Vec<brain::inquiries::InquirySummary>>> {
+    brain::inquiries::list(&state.pool, query)
+        .await
+        .map(Json)
+        .map_err(brain_error)
+}
+
+async fn open_inquiry(
+    State(state): State<Arc<AppState>>,
+    Extension(user): Extension<AuthenticatedUser>,
+    Json(input): Json<brain::inquiries::OpenInquiryInput>,
+) -> ApiResult<(StatusCode, Json<brain::inquiries::Inquiry>)> {
+    let inquiry = brain::inquiries::open(&state.pool, input, &user.sub, None)
+        .await
+        .map_err(brain_error)?;
+    Ok((StatusCode::CREATED, Json(inquiry)))
+}
+
+async fn get_inquiry(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<brain::inquiries::Inquiry>> {
+    brain::inquiries::get(&state.pool, id)
+        .await
+        .map(Json)
+        .map_err(brain_error)
+}
+
+async fn update_inquiry(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<Uuid>,
+    Json(input): Json<brain::inquiries::UpdateInquiryInput>,
+) -> ApiResult<Json<brain::inquiries::Inquiry>> {
+    brain::inquiries::update(&state.pool, id, input)
         .await
         .map(Json)
         .map_err(brain_error)

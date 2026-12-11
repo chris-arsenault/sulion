@@ -242,6 +242,7 @@ async fn dispatch_cli(argv: &[std::ffi::OsString]) -> anyhow::Result<Option<i32>
         "retrieve" => sulion::retrieval_cli::run(args).await?,
         "code" => sulion::code_cli::run(args).await?,
         "plan" => sulion::plan_cli::run_plan(args).await?,
+        "brain" => sulion::brain_cli::run(args).await?,
         "ci" => sulion::repo_ci::cli::run(args)?,
         "artifact" | "conflict" | "debug" | "profile" | "job" => {
             std::process::Command::new("python3")

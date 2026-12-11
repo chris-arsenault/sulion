@@ -354,6 +354,7 @@ pub fn app(state: Arc<RetrievalState>) -> Router {
         .route("/v1/operations", get(routes_extra::operation_route))
         .route("/v1/plans", get(plan_records::plan_route))
         .route("/v1/brain/search", get(brain_index::semantic_search))
+        .route("/v1/brain/effective", post(brain_index::effective_recall))
         .route("/v1/reindex", post(reindex_route))
         .route("/v1/index/status", get(index_status_route))
         .route("/v1/index/reset", post(reset_route))

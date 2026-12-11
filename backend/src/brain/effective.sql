@@ -32,14 +32,46 @@ WITH applicable AS (
     SELECT target_id, target_revision, memory_id, revision FROM conflicts
 ), term AS (
     SELECT websearch_to_tsquery('simple', $4) AS value
+), scored_optional AS (
+    SELECT r.*,
+           CASE
+             WHEN term.value IS NOT NULL AND r.search_document @@ term.value
+               THEN ts_rank(r.search_document, term.value)::REAL
+           END AS lex_score,
+           CASE
+             WHEN $6::vector IS NOT NULL AND e.embedding IS NOT NULL
+                  AND (1 - (e.embedding <=> $6::vector)) >= $8
+               THEN (1 - (e.embedding <=> $6::vector))::REAL
+           END AS sem_score
+    FROM current r
+    CROSS JOIN term
+    LEFT JOIN brain_embeddings e
+      ON (e.memory_id, e.revision, e.model) = (r.memory_id, r.revision, $7)
+    WHERE NOT r.mandatory
+      AND ((term.value IS NULL AND $6::vector IS NULL)
+           OR (term.value IS NOT NULL AND r.search_document @@ term.value)
+           OR ($6::vector IS NOT NULL AND e.embedding IS NOT NULL
+               AND (1 - (e.embedding <=> $6::vector)) >= $8))
 ), optional AS (
-    SELECT r.*, ts_rank(r.search_document, term.value) AS score
-    FROM current r CROSS JOIN term
-    WHERE NOT r.mandatory AND (term.value IS NULL OR r.search_document @@ term.value)
-    ORDER BY score DESC NULLS LAST, r.recorded_at DESC, r.memory_id
+    SELECT memory_id, revision, kind, title, body, authority, mandatory, confidence,
+           repository_id, collection_id, applicability, state, valid_from, valid_until,
+           recorded_at, recorded_by, reflection_job_id, change_reason, search_document,
+           repository, authority_rank,
+           CASE
+             WHEN sem_score IS NOT NULL AND lex_score IS NOT NULL
+               THEN (0.7 * sem_score + 0.3 * (lex_score / (1.0 + lex_score)))::REAL
+             WHEN sem_score IS NOT NULL THEN sem_score
+             ELSE lex_score
+           END AS score
+    FROM scored_optional
+    ORDER BY score DESC NULLS LAST, authority_rank DESC, recorded_at DESC, memory_id
     LIMIT $5
 ), recalled AS (
-    SELECT r.*, NULL::REAL AS score FROM current r WHERE r.mandatory
+    SELECT memory_id, revision, kind, title, body, authority, mandatory, confidence,
+           repository_id, collection_id, applicability, state, valid_from, valid_until,
+           recorded_at, recorded_by, reflection_job_id, change_reason, search_document,
+           repository, authority_rank, NULL::REAL AS score
+    FROM current WHERE mandatory
     UNION ALL
     SELECT * FROM optional
 )

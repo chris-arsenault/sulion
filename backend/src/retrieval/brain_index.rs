@@ -79,6 +79,72 @@ pub(super) async fn semantic_search(
     ))
 }
 
+pub(super) async fn effective_recall(
+    State(state): State<Arc<RetrievalState>>,
+    headers: HeaderMap,
+    Json(mut query): Json<crate::brain::EffectiveQuery>,
+) -> Result<Json<crate::brain::EffectiveKnowledge>, RetrievalError> {
+    if query.repository.is_none() && query.collection_id.is_none() {
+        query.repository = headers
+            .get("x-sulion-repo")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+    }
+    let pty_session_id = headers
+        .get("x-sulion-pty-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| Uuid::parse_str(s.trim()).ok());
+    let agent_session_uuid = headers
+        .get("x-sulion-agent-session-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| Uuid::parse_str(s.trim()).ok());
+    let recall_ctx = if pty_session_id.is_some() || agent_session_uuid.is_some() {
+        Some(crate::brain::RecallContext {
+            pty_session_id,
+            agent_session_uuid,
+        })
+    } else {
+        None
+    };
+
+    let vector = if let Some(text) = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        match state.embedding_client().embed_one(text).await {
+            Ok(embedding) => Some(checked_vector(&state, &embedding)?),
+            Err(err) => {
+                tracing::warn!(%err, "brain effective recall embedding failed; falling back to lexical");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    let semantic = vector.as_deref().map(|v| {
+        (
+            v,
+            state.config.embedding_model.as_str(),
+            state.config.semantic_min_score,
+        )
+    });
+    let result =
+        crate::brain::effective_knowledge_with_options(&state.pool, query, semantic, recall_ctx)
+            .await
+            .map_err(|err| match err {
+                crate::brain::Error::Invalid(msg) => RetrievalError::bad_request(msg),
+                crate::brain::Error::NotFound => RetrievalError::bad_request("not found"),
+                crate::brain::Error::Conflict => RetrievalError::bad_request("conflict"),
+                crate::brain::Error::Storage(db) => db.into(),
+            })?;
+    Ok(Json(result))
+}
+
 fn checked_vector(state: &RetrievalState, values: &[f32]) -> Result<String, RetrievalError> {
     if values.len() != state.config.embedding_dimensions as usize
         || values.iter().any(|value| !value.is_finite())
