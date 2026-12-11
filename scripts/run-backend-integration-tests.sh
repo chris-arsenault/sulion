@@ -168,7 +168,7 @@ run_targets() {
     cargo_target_args+=(--test "${target}")
   done
 
-  echo "==> cargo test --release --features ${INTEGRATION_FEATURE} ${cargo_target_args[*]} -- --test-threads=1"
+  echo "==> cargo test --features ${INTEGRATION_FEATURE} ${cargo_target_args[*]} -- --test-threads=1"
   local status=0
   # `timeout` sends TERM to the whole process group after --kill-after, so a
   # leaked PTY child cannot keep the run alive past the ceiling. stdin is closed
@@ -176,7 +176,7 @@ run_targets() {
   (
     cd "${BACKEND_DIR}"
     timeout --signal=TERM --kill-after=30s "${SUITE_TIMEOUT_SECONDS}" \
-      cargo test --release --features "${INTEGRATION_FEATURE}" "${cargo_target_args[@]}" \
+      cargo test --features "${INTEGRATION_FEATURE}" "${cargo_target_args[@]}" \
       -- --test-threads=1 < /dev/null
   ) || status=$?
 

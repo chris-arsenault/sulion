@@ -53,14 +53,14 @@ test-nix:
 
 lint-rust:
 	cd backend && cargo clippy --release -- -D warnings -W clippy::cognitive_complexity
-	cd backend && cargo test --release --test structure_lint
+	cd backend && cargo test --test structure_lint
 
 fmt-rust:
 	cd backend && cargo fmt -- --check
 
 test-rust:
-	cd backend && cargo test --release --lib --bins
-	cd backend && cargo test --release --doc
+	cd backend && cargo test --lib --bins
+	cd backend && cargo test --doc
 
 test-rust-integration:
 	./scripts/run-backend-integration-tests.sh
