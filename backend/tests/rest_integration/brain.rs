@@ -780,16 +780,46 @@ async fn shared_brain_mcp_and_correlate_surface_leads_and_log_recall() {
     let locator = opened["parts"][0]["locator"].clone();
     assert_eq!(locator["kind"], "block");
 
-    // 3. Create a memory via MCP citing that durable locator (independent of review checkpoints!).
+    // 3. Background reflection MCP must reject user/project authority or mandatory policy.
+    let denied_resp = client
+        .post(&mcp_url)
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2025-11-25")
+        .json(&json!({
+            "jsonrpc": "2.0", "id": 40, "method": "tools/call",
+            "params": {
+                "name": "create_memory",
+                "arguments": {
+                    "kind": "guidance",
+                    "title": "Should be rejected",
+                    "body": "Background reflection must not mint mandatory user guidance.",
+                    "authority": "user",
+                    "mandatory": true,
+                    "repository": "shared-brain",
+                    "evidence": [{"role": "correction", "source": locator}]
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    let denied_body: Value = denied_resp.json().await.unwrap();
+    assert_eq!(
+        denied_body["result"]["isError"],
+        json!(true),
+        "{denied_body}"
+    );
+
+    // 4. Create an observation memory via reflection MCP citing that durable locator
+    // (independent of review checkpoints!).
     let created = mcp_call(
         4,
         "create_memory",
         json!({
-            "kind": "guidance",
+            "kind": "decision",
             "title": "Agent-directed Brain exploration",
             "body": "Reflection agents discover and open their own evidence through Brain tools.",
-            "authority": "user",
-            "mandatory": true,
+            "authority": "observation",
             "repository": "shared-brain",
             "evidence": [{"role": "correction", "source": locator}]
         }),
@@ -846,7 +876,7 @@ async fn shared_brain_mcp_and_correlate_surface_leads_and_log_recall() {
     .unwrap();
     assert!(resp.ok, "{resp:?}");
     let data = resp.data.unwrap();
-    assert_eq!(data["mandatory"][0]["memory_id"], mem_id);
+    assert_eq!(data["relevant"][0]["memory_id"], mem_id);
     let recall_event_id: Uuid = serde_json::from_value(data["recall_event_id"].clone()).unwrap();
 
     let logged: (Option<Uuid>, Option<Uuid>, i64) = sqlx::query_as(
@@ -862,4 +892,173 @@ async fn shared_brain_mcp_and_correlate_surface_leads_and_log_recall() {
     .unwrap();
     assert_eq!(logged, (Some(pty_id), Some(dev_session), 1));
     server.abort();
+}
+
+#[tokio::test]
+async fn daily_reflection_runner_registers_cognition_session_and_persists_shared_tool_writes() {
+    use std::os::unix::fs::PermissionsExt;
+    use sulion::brain::reflection::{Reflection, ReflectionOptions};
+
+    let harness = Harness::new().await;
+    let pool = &harness.state.pool;
+
+    response_json(
+        harness
+            .client
+            .post(format!("{}/api/repos", harness.base))
+            .json(&json!({"name": "reflect-repo"}))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::CREATED,
+    )
+    .await;
+    let repo_path: String =
+        sqlx::query_scalar("SELECT path FROM repo_runtime_state WHERE repo_name = 'reflect-repo'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+
+    // Seed a two-turn session, a plan creation event, and a failed deployment.
+    let session = Uuid::new_v4();
+    sqlx::query("INSERT INTO claude_sessions (session_uuid, agent) VALUES ($1, 'codex')")
+        .bind(session)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO agent_session_metadata (session_uuid, agent, cwd) VALUES ($1, 'codex', $2)",
+    )
+    .bind(session)
+    .bind(&repo_path)
+    .execute(pool)
+    .await
+    .unwrap();
+    for (offset, age_mins, text) in [
+        (20i64, 120i32, "Build daily reflection"),
+        (
+            120i64,
+            40i32,
+            "Give reflection agents shared Brain tools instead of fixed batches",
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO events (session_uuid, byte_offset, timestamp, kind, agent, speaker)
+             VALUES ($1, $2, NOW() - make_interval(mins => $3), 'user', 'codex', 'user')",
+        )
+        .bind(session)
+        .bind(offset)
+        .bind(age_mins)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO event_blocks (session_uuid, byte_offset, ord, kind, text)
+             VALUES ($1, $2, 0, 'text', $3)",
+        )
+        .bind(session)
+        .bind(offset)
+        .bind(text)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    sulion::ingest::rebuild_session_projection(pool, session)
+        .await
+        .unwrap();
+
+    response_json(
+        harness
+            .client
+            .post(format!("{}/api/repos/reflect-repo/plans", harness.base))
+            .json(&json!({"title": "Brain reflect plan", "phases": [{"title": "Build tools"}]}))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::CREATED,
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO dora_deployments (id, repo_name, source_key, revision, deployed_at, source_url, outcome, failed_at, rework)
+         VALUES ($1, 'reflect-repo', 'run-99', 'deadbeef', NOW() - interval '1 hour', 'https://ci.local/99', 'failed', NOW() - interval '30 minutes', true)",
+    )
+    .bind(Uuid::new_v4())
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let agent_home = tempfile::tempdir().unwrap();
+    let bin_dir = agent_home.path().join(".local/bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let claude = bin_dir.join("claude");
+    std::fs::write(&claude, include_str!("brain_reflection_fixture.py")).unwrap();
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let runner = Reflection::new(agent_home.path().into(), 14).unwrap();
+    let err = runner
+        .run_now(
+            pool,
+            ReflectionOptions {
+                repository: Some("reflect-repo".into()),
+                lookback_days: Some(7),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("requires an existing Claude subscription"),
+        "{err:#}"
+    );
+
+    std::fs::File::create(agent_home.path().join("fixture-subscribed")).unwrap();
+    let first = runner
+        .run_now(
+            pool,
+            ReflectionOptions {
+                repository: Some("reflect-repo".into()),
+                lookback_days: Some(7),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.memories_written, 1);
+    assert_eq!(first.episodes_written, 1);
+    assert_eq!(first.inquiries_opened, 1);
+    assert_eq!(first.turns_reviewed, 1);
+
+    let recorded_session =
+        std::fs::read_to_string(agent_home.path().join("last-session-id")).unwrap();
+    assert_eq!(recorded_session, first.cognition_session_uuid.to_string());
+    let registered: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM brain_cognition_sessions WHERE session_uuid = $1 AND job_id = $2)",
+    )
+    .bind(first.cognition_session_uuid)
+    .bind(first.job_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(registered);
+
+    let job_progress: (String, i64) =
+        sqlx::query_as("SELECT status, progress_current FROM ingest_jobs WHERE id = $1")
+            .bind(first.job_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(job_progress, ("completed".to_owned(), 1));
+
+    // Second run finds zero unreviewed follow-up leads and does not duplicate memories.
+    let second = runner
+        .run_now(
+            pool,
+            ReflectionOptions {
+                repository: Some("reflect-repo".into()),
+                lookback_days: Some(7),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(second.memories_written, 0);
+    assert_eq!(second.turns_reviewed, 0);
 }

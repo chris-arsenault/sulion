@@ -208,6 +208,29 @@ Add `--apply` to clean, `--artifacts-only` to omit cache commands, or `--weekly`
 to include package-cache cleanup immediately. Container logs contain candidates,
 deletions, command failures, and free space before/after each cycle.
 
+## Brain daily reflection
+
+Set `SULION_BRAIN_REFLECTION_ENABLED=1` to run daily reflection from the
+development node. The worker uses the native Claude Code installation in the
+shared development home and its existing Claude subscription sign-in. It runs
+in a temporary working directory with an explicit pre-registered cognition
+session UUID (`brain_cognition_sessions`) so the run is observable through
+Sulion's normal timeline ingestion while excluded from independent development
+evidence.
+
+The agent connects to a private loopback `BrainMcp` endpoint exposing the
+shared Brain tools (activity leads across follow-ups/plans/deployments/inquiries,
+turn inspection with durable locators, knowledge search/recall/write/link,
+first-class episodes, inquiries, and independent review checkpoints). Sulion
+tracks job status and reviewed-turn progress in `ingest_jobs`; the agent's
+final text output is discarded and Postgres serves all committed results.
+
+Trigger a manual run from a Sulion PTY with `sulion brain reflect` (or against
+an isolated test database with `sulion brain reflect --db-url <postgres-url>`).
+Set `SULION_BRAIN_REFLECTION_BACKFILL_DAYS` to change the default 30-day
+lookback window and optionally `SULION_BRAIN_REFLECTION_MODEL` to override the
+model.
+
 ## Retrieval Search
 
 The retrieval service reads the existing Sulion Postgres tables directly. Migrations add non-blocking indexes for lexical search and a `retrieval_embeddings` table that stores embedding vectors plus source keys only; transcript text remains in the canonical event/timeline tables.

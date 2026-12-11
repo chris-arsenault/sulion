@@ -10,6 +10,8 @@ services:
       SULION_CODEX_SESSIONS: /home/sulion/.codex/sessions
       SULION_CODE_INTEL_URL: http://sulion-code-intel:8084
       SULION_RUNNER_URL: http://sulion-runner:8082
+      SULION_BRAIN_REFLECTION_ENABLED: ${SULION_BRAIN_REFLECTION_ENABLED:-0}
+      SULION_BRAIN_REFLECTION_BACKFILL_DAYS: ${SULION_BRAIN_REFLECTION_BACKFILL_DAYS:-30}
     # Replaced, not extended: this role hosts the node runtime in-process, so
     # there is no remote node and the LAN node control port would be surface
     # with nothing on the other end of it.

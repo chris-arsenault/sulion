@@ -21,7 +21,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::cli_http::{bearer_headers, build_url, env_optional, insert_header};
 use crate::db::Pool;
+use crate::ingest::jobs::JobHandle;
 
 use super::activity::{self, ActivitySearchQuery, LeadsQuery, MarkReviewedInput, OpenTurnQuery};
 use super::episodes::{self, CreateEpisodeInput, ListEpisodesQuery, UpdateEpisodeInput};
@@ -31,12 +33,52 @@ use super::{
     EffectiveQuery, Error, RecallContext, Relation, RevisionInput, SearchQuery,
 };
 
+pub const SHARED_TOOL_NAMES: &[&str] = &[
+    "recall_knowledge",
+    "search_knowledge",
+    "get_memory",
+    "memory_history",
+    "memory_related",
+    "create_memory",
+    "revise_memory",
+    "link_memories",
+    "list_episodes",
+    "get_episode",
+    "upsert_episode",
+    "list_inquiries",
+    "get_inquiry",
+    "open_inquiry",
+    "resolve_inquiry",
+    "list_activity_leads",
+    "search_activity",
+    "open_turn",
+];
+
+pub const CHECKPOINT_TOOL_NAME: &str = "mark_turns_reviewed";
+
+#[derive(Clone)]
+pub struct RetrievalEndpoint {
+    pub url: String,
+    pub token: String,
+}
+
+impl RetrievalEndpoint {
+    pub fn from_env() -> Option<Self> {
+        Some(Self {
+            url: env_optional("SULION_RETRIEVAL_URL")?,
+            token: env_optional("SULION_RETRIEVAL_TOKEN")?,
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct BrainMcp {
     pool: Pool,
     actor: String,
     reflection_job_id: Option<i64>,
+    job_handle: Option<Arc<JobHandle>>,
     recall_context: Option<RecallContext>,
+    retrieval: Option<RetrievalEndpoint>,
     enable_review_checkpoints: bool,
 }
 
@@ -46,7 +88,9 @@ impl BrainMcp {
             pool,
             actor: actor.into(),
             reflection_job_id: None,
+            job_handle: None,
             recall_context: None,
+            retrieval: None,
             enable_review_checkpoints: false,
         }
     }
@@ -57,8 +101,20 @@ impl BrainMcp {
         self
     }
 
+    pub fn with_job_handle(mut self, job: Arc<JobHandle>) -> Self {
+        self.reflection_job_id = Some(job.id());
+        self.job_handle = Some(job);
+        self.enable_review_checkpoints = true;
+        self
+    }
+
     pub fn with_recall_context(mut self, ctx: RecallContext) -> Self {
         self.recall_context = Some(ctx);
+        self
+    }
+
+    pub fn with_retrieval(mut self, retrieval: Option<RetrievalEndpoint>) -> Self {
+        self.retrieval = retrieval;
         self
     }
 
@@ -241,7 +297,7 @@ impl ServerHandler for BrainMcp {
         ];
         if self.enable_review_checkpoints {
             tools.push(tool::<MarkReviewedInput>(
-                "mark_turns_reviewed",
+                CHECKPOINT_TOOL_NAME,
                 "Record which turns have been reviewed during this reflection job. Independent of creating or revising memories, episodes, or inquiries.",
             ));
         }
@@ -270,13 +326,7 @@ impl ServerHandler for BrainMcp {
 impl BrainMcp {
     async fn dispatch_tool(&self, name: &str, arguments: Value) -> Result<Value, Error> {
         match name {
-            "recall_knowledge" => {
-                let query: EffectiveQuery = decode(&arguments)?;
-                let out =
-                    effective_knowledge_with_options(&self.pool, query, None, self.recall_context)
-                        .await?;
-                Ok(json!(out))
-            }
+            "recall_knowledge" => self.recall_knowledge(decode(&arguments)?).await,
             "search_knowledge" => {
                 let query: SearchQuery = decode(&arguments)?;
                 Ok(json!(search(&self.pool, query, None).await?))
@@ -297,6 +347,7 @@ impl BrainMcp {
             }
             "create_memory" => {
                 let p: CreateMemoryParams = decode(&arguments)?;
+                self.enforce_authority_bounds(&p.input)?;
                 let id = p.id.unwrap_or_else(Uuid::new_v4);
                 Ok(json!(
                     save_with_job(
@@ -312,6 +363,7 @@ impl BrainMcp {
             }
             "revise_memory" => {
                 let p: ReviseMemoryParams = decode(&arguments)?;
+                self.enforce_authority_bounds(&p.input)?;
                 Ok(json!(
                     save_with_job(
                         &self.pool,
@@ -343,6 +395,36 @@ impl BrainMcp {
         }
     }
 
+    fn enforce_authority_bounds(&self, input: &RevisionInput) -> Result<(), Error> {
+        if self.reflection_job_id.is_some()
+            && (input.mandatory
+                || matches!(
+                    input.authority,
+                    super::Authority::User | super::Authority::Project
+                ))
+        {
+            return Err(Error::Invalid(
+                "background reflection cannot mint user/project authority or mandatory guidance; use observation or inference",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn recall_knowledge(&self, query: EffectiveQuery) -> Result<Value, Error> {
+        if let Some(endpoint) = &self.retrieval {
+            if query.q.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                if let Ok(value) =
+                    call_retrieval_effective(endpoint, &query, self.recall_context).await
+                {
+                    return Ok(value);
+                }
+            }
+        }
+        let out =
+            effective_knowledge_with_options(&self.pool, query, None, self.recall_context).await?;
+        Ok(json!(out))
+    }
+
     async fn dispatch_secondary(&self, name: &str, arguments: Value) -> Result<Value, Error> {
         match name {
             "list_episodes" => {
@@ -353,43 +435,7 @@ impl BrainMcp {
                 let p: EpisodeIdParams = decode(&arguments)?;
                 Ok(json!(episodes::get(&self.pool, p.episode_id).await?))
             }
-            "upsert_episode" => {
-                let p: UpsertEpisodeParams = decode(&arguments)?;
-                let ep = if let Some(id) = p.episode_id {
-                    episodes::update(
-                        &self.pool,
-                        id,
-                        UpdateEpisodeInput {
-                            title: p.title,
-                            summary: p.summary,
-                            state: p.state,
-                            append_evidence: p.evidence,
-                        },
-                    )
-                    .await?
-                } else {
-                    let title = p.title.ok_or(Error::Invalid("episode title is required"))?;
-                    let summary = p
-                        .summary
-                        .ok_or(Error::Invalid("episode summary is required"))?;
-                    episodes::create(
-                        &self.pool,
-                        CreateEpisodeInput {
-                            id: None,
-                            title,
-                            summary,
-                            repository: p.repository,
-                            collection_id: p.collection_id,
-                            state: p.state.unwrap_or_default(),
-                            evidence: p.evidence,
-                        },
-                        &self.actor,
-                        self.reflection_job_id,
-                    )
-                    .await?
-                };
-                Ok(json!(ep))
-            }
+            "upsert_episode" => self.upsert_episode(decode(&arguments)?).await,
             "list_inquiries" => {
                 let query: ListInquiriesQuery = decode(&arguments)?;
                 Ok(json!(inquiries::list(&self.pool, query).await?))
@@ -422,15 +468,90 @@ impl BrainMcp {
                 let query: OpenTurnQuery = decode(&arguments)?;
                 Ok(json!(activity::open_turn(&self.pool, query).await?))
             }
-            "mark_turns_reviewed" if self.enable_review_checkpoints => {
+            CHECKPOINT_TOOL_NAME if self.enable_review_checkpoints => {
                 let input: MarkReviewedInput = decode(&arguments)?;
-                Ok(json!(
-                    activity::mark_reviewed(&self.pool, input, self.reflection_job_id).await?
-                ))
+                let receipt =
+                    activity::mark_reviewed(&self.pool, input, self.reflection_job_id).await?;
+                if let Some(job) = &self.job_handle {
+                    for _ in 0..receipt.marked_turns {
+                        job.advance(None).await;
+                    }
+                }
+                Ok(json!(receipt))
             }
             _ => Err(Error::Invalid("unknown Brain tool")),
         }
     }
+
+    async fn upsert_episode(&self, p: UpsertEpisodeParams) -> Result<Value, Error> {
+        let ep = if let Some(id) = p.episode_id {
+            episodes::update(
+                &self.pool,
+                id,
+                UpdateEpisodeInput {
+                    title: p.title,
+                    summary: p.summary,
+                    state: p.state,
+                    append_evidence: p.evidence,
+                },
+            )
+            .await?
+        } else {
+            let title = p.title.ok_or(Error::Invalid("episode title is required"))?;
+            let summary = p
+                .summary
+                .ok_or(Error::Invalid("episode summary is required"))?;
+            episodes::create(
+                &self.pool,
+                CreateEpisodeInput {
+                    id: None,
+                    title,
+                    summary,
+                    repository: p.repository,
+                    collection_id: p.collection_id,
+                    state: p.state.unwrap_or_default(),
+                    evidence: p.evidence,
+                },
+                &self.actor,
+                self.reflection_job_id,
+            )
+            .await?
+        };
+        Ok(json!(ep))
+    }
+}
+
+async fn call_retrieval_effective(
+    endpoint: &RetrievalEndpoint,
+    query: &EffectiveQuery,
+    recall_context: Option<RecallContext>,
+) -> anyhow::Result<Value> {
+    let client = crate::node_protocol::tls::control_http_client();
+    let url = build_url(
+        &endpoint.url,
+        "/v1/brain/effective",
+        &[],
+        "invalid retrieval URL",
+    )?;
+    let mut headers = bearer_headers(&endpoint.token, "invalid retrieval token header")?;
+    if let Some(ctx) = recall_context {
+        let pty = ctx.pty_session_id.map(|id| id.to_string());
+        let session = ctx.agent_session_uuid.map(|id| id.to_string());
+        insert_header(&mut headers, "x-sulion-pty-id", pty.as_deref())?;
+        insert_header(
+            &mut headers,
+            "x-sulion-agent-session-id",
+            session.as_deref(),
+        )?;
+    }
+    let resp = client
+        .post(url)
+        .headers(headers)
+        .json(query)
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(resp.json::<Value>().await?)
 }
 
 fn decode<T: DeserializeOwned>(arguments: &Value) -> Result<T, Error> {

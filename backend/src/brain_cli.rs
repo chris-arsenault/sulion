@@ -17,12 +17,15 @@ use crate::brain::episodes::{
 use crate::brain::inquiries::{
     InquiryPriority, InquiryStatus, ListInquiriesQuery, OpenInquiryInput, UpdateInquiryInput,
 };
+use crate::brain::reflection::{Reflection, ReflectionOptions};
 use crate::brain::{
     Authority, EffectiveQuery, EvidenceInput, KnowledgeKind, KnowledgeState, Relation,
     RelationKind, RevisionInput, SearchQuery,
 };
 use crate::cli_http::{agent_session_id, bearer_headers, build_url, env_optional, insert_header};
 use crate::correlate::{ControlRequest, ControlResponse};
+
+mod display;
 
 pub async fn run(args: &[OsString]) -> anyhow::Result<i32> {
     let mut args = args
@@ -47,6 +50,9 @@ pub async fn run(args: &[OsString]) -> anyhow::Result<i32> {
     if command == "recall" {
         return run_recall(args, json).await;
     }
+    if command == "reflect" {
+        return run_reflect(args, json).await;
+    }
 
     let request = match parse_command(&command, args) {
         Ok(req) => req,
@@ -56,7 +62,7 @@ pub async fn run(args: &[OsString]) -> anyhow::Result<i32> {
             return Ok(64);
         }
     };
-    run_control(request, json).await
+    run_control(&command, request, json).await
 }
 
 fn print_help() {
@@ -88,10 +94,11 @@ Episodes & inquiries:
   inquiry open --question <q> [--context <c>] [--priority low|normal|high] [--repo <name>] [--evidence-json <json>]
   inquiry resolve <inquiry-uuid> [--status resolved|dismissed|investigating] [--resolution <text>] [--memory <uuid>] [--evidence-json <json>]
 
-Activity discovery:
+Activity discovery & reflection:
   leads [--repo <name>] [--hours <n>] [--all] [--limit <n>]
   activity search [query] [--repo <name>] [--session <uuid>] [--agent <name>] [--all] [--limit <n>] [--offset <n>]
-  activity open <session-uuid> <turn-id> [--offset <n>]"
+  activity open <session-uuid> <turn-id> [--offset <n>]
+  reflect [--repo <name>] [--days <n>] [--db-url <postgres-url>]"
     );
 }
 
@@ -119,12 +126,13 @@ async fn run_recall(mut args: Vec<String>, json: bool) -> anyhow::Result<i32> {
         env_optional("SULION_RETRIEVAL_TOKEN"),
     ) {
         if let Ok(value) = call_retrieval_effective(&base_url, &token, &query, !global).await {
-            print_value(&value, json)?;
+            display::print_formatted("recall", &value, json)?;
             return Ok(0);
         }
     }
 
     run_control(
+        "recall",
         BrainControlRequest::Recall {
             query,
             use_pty_repo_default: !global,
@@ -132,6 +140,27 @@ async fn run_recall(mut args: Vec<String>, json: bool) -> anyhow::Result<i32> {
         json,
     )
     .await
+}
+
+async fn run_reflect(mut args: Vec<String>, json: bool) -> anyhow::Result<i32> {
+    let repository = take_option(&mut args, "--repo")?;
+    let lookback_days = take_i64_option(&mut args, "--days")?;
+    let db_url = take_option(&mut args, "--db-url")?;
+    let options = ReflectionOptions {
+        repository,
+        lookback_days,
+    };
+
+    if let Some(db_url) = db_url {
+        let pool = crate::db::connect(&db_url).await?;
+        crate::db::run_migrations(&pool).await?;
+        let runner = Reflection::from_env_unconditional()?;
+        let summary = runner.run_now(&pool, options).await?;
+        display::print_formatted("reflect", &serde_json::to_value(summary)?, json)?;
+        return Ok(0);
+    }
+
+    run_control("reflect", BrainControlRequest::Reflect { options }, json).await
 }
 
 async fn call_retrieval_effective(
@@ -498,7 +527,11 @@ fn parse_activity(mut args: Vec<String>) -> anyhow::Result<BrainControlRequest> 
     }
 }
 
-async fn run_control(request: BrainControlRequest, json: bool) -> anyhow::Result<i32> {
+async fn run_control(
+    command: &str,
+    request: BrainControlRequest,
+    json: bool,
+) -> anyhow::Result<i32> {
     let response = match call(ControlRequest::Brain(Box::new(request))).await {
         Ok(resp) => resp,
         Err(err) => {
@@ -516,13 +549,8 @@ async fn run_control(request: BrainControlRequest, json: bool) -> anyhow::Result
         return Ok(66);
     }
     let data = response.data.unwrap_or(Value::Null);
-    print_value(&data, json)?;
+    display::print_formatted(command, &data, json)?;
     Ok(0)
-}
-
-fn print_value(data: &Value, _json: bool) -> anyhow::Result<()> {
-    println!("{}", serde_json::to_string_pretty(data)?);
-    Ok(())
 }
 
 async fn call(control: ControlRequest) -> anyhow::Result<ControlResponse> {

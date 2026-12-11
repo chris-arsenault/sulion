@@ -13,6 +13,7 @@ pub mod episodes;
 mod evidence;
 pub mod inquiries;
 pub mod mcp;
+pub mod reflection;
 
 pub use effective::{
     effective_knowledge, effective_knowledge_with_options, EffectiveKnowledge, EffectiveMemory,

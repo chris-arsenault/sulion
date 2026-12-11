@@ -7,6 +7,7 @@ use crate::db::Pool;
 use super::activity::{self, ActivitySearchQuery, LeadsQuery, MarkReviewedInput, OpenTurnQuery};
 use super::episodes::{self, CreateEpisodeInput, ListEpisodesQuery, UpdateEpisodeInput};
 use super::inquiries::{self, ListInquiriesQuery, OpenInquiryInput, UpdateInquiryInput};
+use super::reflection::{Reflection, ReflectionOptions};
 use super::{
     effective_knowledge_with_options, get, history, link, related, save, search, EffectiveQuery,
     RecallContext, Relation, RevisionInput, SearchQuery,
@@ -88,6 +89,9 @@ pub enum BrainControlRequest {
     },
     MarkReviewed {
         input: MarkReviewedInput,
+    },
+    Reflect {
+        options: ReflectionOptions,
     },
 }
 
@@ -206,5 +210,10 @@ pub async fn dispatch(
         BrainControlRequest::MarkReviewed { input } => Ok(serde_json::to_value(
             activity::mark_reviewed(pool, input, None).await?,
         )?),
+        BrainControlRequest::Reflect { options } => {
+            let runner = Reflection::from_env_unconditional()?;
+            let started = runner.trigger_background(pool.clone(), options).await?;
+            Ok(serde_json::to_value(started)?)
+        }
     }
 }
