@@ -347,6 +347,56 @@ async fn effective_knowledge_honors_authority_and_the_scope_of_an_exception() {
     assert_eq!(ids.len(), 2);
     assert!(ids.contains(&&general["memory_id"]));
     assert!(ids.contains(&&group["memory_id"]));
+
+    // Non-mandatory memories with topic/applicability tags remain discoverable by
+    // free-text recall when no explicit tags are passed, match partial overlapping
+    // tags, and are excluded when explicit non-overlapping tags are passed.
+    let tagged = create(json!({
+        "kind": "decision",
+        "title": "Agent-directed reflection",
+        "body": "Reflection agents explore evidence via shared tools.",
+        "authority": "observation",
+        "repository": "first",
+        "applicability": ["brain", "reflection", "architecture"]
+    }))
+    .await;
+
+    let by_text = effective(json!({"repository": "first", "q": "architecture tools"})).await;
+    let rel_ids = by_text["relevant"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| &x["memory_id"])
+        .collect::<Vec<_>>();
+    assert!(rel_ids.contains(&&tagged["memory_id"]));
+
+    let by_partial_tag = effective(json!({
+        "repository": "first",
+        "applicability": ["brain"],
+        "q": "reflection"
+    }))
+    .await;
+    let rel_ids = by_partial_tag["relevant"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| &x["memory_id"])
+        .collect::<Vec<_>>();
+    assert!(rel_ids.contains(&&tagged["memory_id"]));
+
+    let by_other_tag = effective(json!({
+        "repository": "first",
+        "applicability": ["unrelated"],
+        "q": "reflection"
+    }))
+    .await;
+    let rel_ids = by_other_tag["relevant"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| &x["memory_id"])
+        .collect::<Vec<_>>();
+    assert!(!rel_ids.contains(&&tagged["memory_id"]));
 }
 
 #[tokio::test]

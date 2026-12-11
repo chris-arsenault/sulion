@@ -6,12 +6,13 @@ struct PendingRevision {
     revision: i64,
     title: String,
     body: String,
+    applicability: Vec<String>,
 }
 
 pub(super) async fn index_revisions(state: &RetrievalState) -> Result<(), RetrievalError> {
     let model = &state.config.embedding_model;
     let pending = sqlx::query_as::<_, PendingRevision>(
-        "SELECT r.memory_id, r.revision, r.title, r.body
+        "SELECT r.memory_id, r.revision, r.title, r.body, r.applicability
          FROM brain_memories m JOIN brain_revisions r
               ON (r.memory_id, r.revision) = (m.id, m.head_revision)
          WHERE NOT EXISTS (SELECT 1 FROM brain_embeddings e
@@ -29,10 +30,13 @@ pub(super) async fn index_revisions(state: &RetrievalState) -> Result<(), Retrie
     let inputs = pending
         .iter()
         .map(|row| {
-            row.title
-                .chars()
-                .chain(std::iter::once('\n'))
-                .chain(row.body.chars())
+            let tags = row.applicability.join(" ");
+            let text = if tags.is_empty() {
+                format!("{}\n{}", row.title, row.body)
+            } else {
+                format!("{}\n{}\n{}", row.title, tags, row.body)
+            };
+            text.chars()
                 .take(state.config.embedding_max_chars)
                 .collect::<String>()
         })

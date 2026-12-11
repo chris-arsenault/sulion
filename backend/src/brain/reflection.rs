@@ -212,8 +212,11 @@ fn build_brief(options: &ReflectionOptions, backfill: &BackfillStatus) -> String
          Call list_activity_leads (default window, only_unreviewed: true) to review recent user \
          follow-ups/corrections, error turns, substantive plan changes, deployment outcomes, and \
          open inquiries. Check existing Brain knowledge and episodes before writing so you revise, \
-         link, or extend instead of duplicating. Mark finished turns, plan_events, and deployments \
-         via mark_reviewed."
+         link, or extend instead of duplicating. Group multi-turn arcs (approach -> correction -> \
+         revision, multi-item reviews, failure -> recovery) into first-class episodes with \
+         upsert_episode and derive memories from them. Open inquiries with open_inquiry for failed \
+         deployments, unexplained regressions, or conflicting claims. Mark finished turns, \
+         plan_events, and deployments via mark_reviewed."
     );
     match (backfill.next_slice_since, backfill.next_slice_until) {
         (Some(since), Some(until)) if !backfill.complete => format!(
