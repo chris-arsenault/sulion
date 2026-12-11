@@ -828,10 +828,10 @@ async fn shared_brain_mcp_and_correlate_surface_leads_and_log_recall() {
     assert_eq!(created["reflection_job_id"], 42);
     let mem_id = created["memory_id"].as_str().unwrap();
 
-    // 4. Mark turn reviewed separately via mark_turns_reviewed.
+    // 4. Mark turn reviewed separately via mark_reviewed.
     let marked = mcp_call(
         5,
-        "mark_turns_reviewed",
+        "mark_reviewed",
         json!({"turns": [{"session_uuid": dev_session, "turn_id": 120}]}),
     )
     .await;
@@ -919,7 +919,8 @@ async fn daily_reflection_runner_registers_cognition_session_and_persists_shared
             .await
             .unwrap();
 
-    // Seed a two-turn session, a plan creation event, and a failed deployment.
+    // Seed a recent two-turn session, a historical session (16 days ago), a plan creation
+    // event, and a failed deployment.
     let session = Uuid::new_v4();
     sqlx::query("INSERT INTO claude_sessions (session_uuid, agent) VALUES ($1, 'codex')")
         .bind(session)
@@ -967,6 +968,53 @@ async fn daily_reflection_runner_registers_cognition_session_and_persists_shared
         .await
         .unwrap();
 
+    let old_session = Uuid::new_v4();
+    sqlx::query("INSERT INTO claude_sessions (session_uuid, agent) VALUES ($1, 'claude-code')")
+        .bind(old_session)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO agent_session_metadata (session_uuid, agent, cwd) VALUES ($1, 'claude-code', $2)",
+    )
+    .bind(old_session)
+    .bind(&repo_path)
+    .execute(pool)
+    .await
+    .unwrap();
+    for (offset, age_days, text) in [
+        (20i64, 16i32, "Older architectural question"),
+        (
+            120i64,
+            15i32,
+            "Older user correction inside the 14-day backfill slice",
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO events (session_uuid, byte_offset, timestamp, kind, agent, speaker)
+             VALUES ($1, $2, NOW() - make_interval(days => $3), 'user', 'claude-code', 'user')",
+        )
+        .bind(old_session)
+        .bind(offset)
+        .bind(age_days)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO event_blocks (session_uuid, byte_offset, ord, kind, text)
+             VALUES ($1, $2, 0, 'text', $3)",
+        )
+        .bind(old_session)
+        .bind(offset)
+        .bind(text)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    sulion::ingest::rebuild_session_projection(pool, old_session)
+        .await
+        .unwrap();
+
     response_json(
         harness
             .client
@@ -994,13 +1042,12 @@ async fn daily_reflection_runner_registers_cognition_session_and_persists_shared
     std::fs::write(&claude, include_str!("brain_reflection_fixture.py")).unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
 
-    let runner = Reflection::new(agent_home.path().into(), 14).unwrap();
+    let runner = Reflection::new(agent_home.path().into()).unwrap();
     let err = runner
         .run_now(
             pool,
             ReflectionOptions {
                 repository: Some("reflect-repo".into()),
-                lookback_days: Some(7),
             },
         )
         .await
@@ -1017,7 +1064,6 @@ async fn daily_reflection_runner_registers_cognition_session_and_persists_shared
             pool,
             ReflectionOptions {
                 repository: Some("reflect-repo".into()),
-                lookback_days: Some(7),
             },
         )
         .await
@@ -1025,7 +1071,13 @@ async fn daily_reflection_runner_registers_cognition_session_and_persists_shared
     assert_eq!(first.memories_written, 1);
     assert_eq!(first.episodes_written, 1);
     assert_eq!(first.inquiries_opened, 1);
-    assert_eq!(first.turns_reviewed, 1);
+    assert_eq!(first.turns_reviewed, 2);
+    assert_eq!(first.plan_events_reviewed, 1);
+    assert_eq!(first.deployments_reviewed, 1);
+    assert!(first.backfill_complete);
+
+    let first_brief = std::fs::read_to_string(agent_home.path().join("last-brief")).unwrap();
+    assert!(first_brief.contains("Part 2 — Historical backfill slice"));
 
     let recorded_session =
         std::fs::read_to_string(agent_home.path().join("last-session-id")).unwrap();
@@ -1046,19 +1098,41 @@ async fn daily_reflection_runner_registers_cognition_session_and_persists_shared
             .fetch_one(pool)
             .await
             .unwrap();
-    assert_eq!(job_progress, ("completed".to_owned(), 1));
+    assert_eq!(job_progress, ("completed".to_owned(), 4));
 
-    // Second run finds zero unreviewed follow-up leads and does not duplicate memories.
+    // Handled plan events and deployments no longer appear in unreviewed leads.
+    let remaining_leads = sulion::brain::activity::list_leads(
+        pool,
+        sulion::brain::activity::LeadsQuery {
+            repository: Some("reflect-repo".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        remaining_leads.user_followups.is_empty(),
+        "remaining followups: {:?}",
+        remaining_leads.user_followups
+    );
+    assert!(remaining_leads.plan_changes.is_empty());
+    assert!(remaining_leads.deployments.is_empty());
+
+    // Second run omits Part 2 (backfill already complete) and duplicates nothing.
     let second = runner
         .run_now(
             pool,
             ReflectionOptions {
                 repository: Some("reflect-repo".into()),
-                lookback_days: Some(7),
             },
         )
         .await
         .unwrap();
     assert_eq!(second.memories_written, 0);
     assert_eq!(second.turns_reviewed, 0);
+    assert_eq!(second.plan_events_reviewed, 0);
+    assert_eq!(second.deployments_reviewed, 0);
+    assert!(second.backfill_complete);
+    let second_brief = std::fs::read_to_string(agent_home.path().join("last-brief")).unwrap();
+    assert!(!second_brief.contains("Part 2 — Historical backfill slice"));
 }

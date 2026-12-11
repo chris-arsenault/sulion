@@ -1,19 +1,21 @@
-//! Scheduled and on-demand Brain reflection running a signed-in coding agent
-//! against the shared `BrainMcp` service with observable cognition sessions.
+//! Daily Brain reflection running a signed-in coding agent against the shared
+//! `BrainMcp` service with observable cognition sessions and rolling 14-day
+//! historical backfill. Always on in production; no feature flags.
 
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use anyhow::{bail, ensure, Context};
+use anyhow::{bail, Context};
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::PgAdvisoryLock;
 use sqlx::Either;
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
-use crate::{config::env_optional, db::Pool, ingest::jobs};
+use crate::{db::Pool, ingest::jobs};
 
+use super::activity::{self, BackfillStatus, BACKFILL_SLICE_DAYS, DAILY_WINDOW_DAYS};
 use super::mcp::{BrainMcp, RetrievalEndpoint};
 
 mod claude;
@@ -26,7 +28,6 @@ static REFLECTION_LOCK: LazyLock<PgAdvisoryLock> =
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ReflectionOptions {
     pub repository: Option<String>,
-    pub lookback_days: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -37,6 +38,9 @@ pub struct ReflectionSummary {
     pub episodes_written: i64,
     pub inquiries_opened: i64,
     pub turns_reviewed: i64,
+    pub plan_events_reviewed: i64,
+    pub deployments_reviewed: i64,
+    pub backfill_complete: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -48,56 +52,27 @@ pub struct StartedReflection {
 #[derive(Clone)]
 pub struct Reflection {
     agent: ClaudeCode,
-    backfill_days: i64,
     retrieval: Option<RetrievalEndpoint>,
 }
 
 impl Reflection {
-    pub fn from_env() -> anyhow::Result<Option<Self>> {
-        match env_optional("SULION_BRAIN_REFLECTION_ENABLED").as_deref() {
-            Some("1" | "true") => {}
-            None | Some("0" | "false") => return Ok(None),
-            Some(_) => bail!("SULION_BRAIN_REFLECTION_ENABLED must be 0 or 1"),
-        }
-        Self::from_env_unconditional().map(Some)
-    }
-
-    /// Construct a reflection runner for explicit manual/CLI triggers even when
-    /// the background daily schedule is off.
-    pub fn from_env_unconditional() -> anyhow::Result<Self> {
+    pub fn from_env() -> anyhow::Result<Self> {
         let agent_home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .context("Brain reflection requires the coding agent's existing home directory")?;
-        let backfill_days = env_optional("SULION_BRAIN_REFLECTION_BACKFILL_DAYS")
-            .map(|days| days.parse())
-            .transpose()?
-            .unwrap_or(30);
-        let model = env_optional("SULION_BRAIN_REFLECTION_MODEL");
-        Self::new_with_options(
-            agent_home,
-            backfill_days,
-            model,
-            RetrievalEndpoint::from_env(),
-        )
+        Self::new_with_retrieval(agent_home, RetrievalEndpoint::from_env())
     }
 
-    pub fn new(agent_home: PathBuf, backfill_days: i64) -> anyhow::Result<Self> {
-        Self::new_with_options(agent_home, backfill_days, None, None)
+    pub fn new(agent_home: PathBuf) -> anyhow::Result<Self> {
+        Self::new_with_retrieval(agent_home, None)
     }
 
-    pub fn new_with_options(
+    pub fn new_with_retrieval(
         agent_home: PathBuf,
-        backfill_days: i64,
-        model: Option<String>,
         retrieval: Option<RetrievalEndpoint>,
     ) -> anyhow::Result<Self> {
-        ensure!(
-            backfill_days >= 1,
-            "reflection backfill days must be positive"
-        );
         Ok(Self {
-            agent: ClaudeCode::new(agent_home, model)?,
-            backfill_days,
+            agent: ClaudeCode::new(agent_home)?,
             retrieval,
         })
     }
@@ -152,9 +127,8 @@ impl Reflection {
             let _ = guard.release_now().await;
             return Err(err);
         }
-        let job = Arc::new(
-            jobs::start(&pool, JOB_NAME, "Brain reflection (manual)", "turns", None).await?,
-        );
+        let job =
+            Arc::new(jobs::start(&pool, JOB_NAME, "Brain daily reflection", "items", None).await?);
         let job_id = job.id();
         let cognition_session_uuid = register_cognition_session(&pool, job_id).await?;
         tokio::spawn(async move {
@@ -164,7 +138,7 @@ impl Reflection {
             match &outcome {
                 Ok(_) => job.complete().await,
                 Err(error) => {
-                    tracing::warn!(%error, job_id, "Manual Brain reflection failed");
+                    tracing::warn!(%error, job_id, "Brain reflection failed");
                     job.fail(&error.to_string()).await;
                 }
             }
@@ -183,7 +157,7 @@ impl Reflection {
     ) -> anyhow::Result<ReflectionSummary> {
         self.agent.verify_subscription().await?;
         let job =
-            Arc::new(jobs::start(pool, JOB_NAME, "Brain daily reflection", "turns", None).await?);
+            Arc::new(jobs::start(pool, JOB_NAME, "Brain daily reflection", "items", None).await?);
         let cognition_session_uuid = register_cognition_session(pool, job.id()).await?;
         let outcome = self
             .execute_job(pool, job.clone(), cognition_session_uuid, &options)
@@ -203,6 +177,7 @@ impl Reflection {
         options: &ReflectionOptions,
     ) -> anyhow::Result<ReflectionSummary> {
         let job_id = job.id();
+        let backfill = activity::backfill_status(pool).await?;
         let mcp = BrainMcp::new(pool.clone(), "brain:reflection")
             .with_job_handle(job)
             .with_retrieval(self.retrieval.clone());
@@ -212,7 +187,7 @@ impl Reflection {
         let (router, config) = mcp.into_loopback_router(&path, vec![address.to_string()]);
         let shutdown = config.cancellation_token.clone().drop_guard();
         let url = format!("http://{address}{path}");
-        let brief = build_brief(options, self.backfill_days);
+        let brief = build_brief(options, &backfill);
 
         let outcome = tokio::select! {
             outcome = self.agent.reflect(&url, cognition_session_uuid, job_id, &brief) => outcome,
@@ -227,23 +202,37 @@ impl Reflection {
     }
 }
 
-fn build_brief(options: &ReflectionOptions, default_days: i64) -> String {
-    let days = options.lookback_days.unwrap_or(default_days).max(1);
+fn build_brief(options: &ReflectionOptions, backfill: &BackfillStatus) -> String {
     let scope = match &options.repository {
-        Some(repo) => format!("Focus on repository `{repo}` over the last {days} days."),
-        None => format!(
-            "Review recent development activity across repositories over the last {days} days."
-        ),
+        Some(repo) => format!("Focus on repository `{repo}`."),
+        None => "Review development activity across all repositories.".to_owned(),
     };
-    format!(
-        "{scope} Start with list_activity_leads to identify user corrections or follow-ups, \
-         failed tool/deployment outcomes, substantive plan changes, and open inquiries. \
-         Check existing Brain knowledge and episodes first so you revise, link, or extend \
-         existing records rather than duplicating them. Open chosen turns with open_turn, \
-         follow cross-session clues with search_activity, assemble meaningful episodes with \
-         upsert_episode, record scoped cited knowledge or inquiries, and mark only the turns \
-         you finished examining via mark_turns_reviewed."
-    )
+    let daily = format!(
+        "Part 1 — Daily window (last {DAILY_WINDOW_DAYS} days): {scope} \
+         Call list_activity_leads (default window, only_unreviewed: true) to review recent user \
+         follow-ups/corrections, error turns, substantive plan changes, deployment outcomes, and \
+         open inquiries. Check existing Brain knowledge and episodes before writing so you revise, \
+         link, or extend instead of duplicating. Mark finished turns, plan_events, and deployments \
+         via mark_reviewed."
+    );
+    match (backfill.next_slice_since, backfill.next_slice_until) {
+        (Some(since), Some(until)) if !backfill.complete => format!(
+            "{daily}\n\n\
+             Part 2 — Historical backfill slice ({BACKFILL_SLICE_DAYS}-day window from {} to {}): \
+             After completing Part 1, call list_activity_leads with since=\"{}\" and until=\"{}\" \
+             (only_unreviewed: true). Focus on durable high-signal items from that window: \
+             architectural decisions, user corrections, plan boundary changes, and failed \
+             deployments. Set accurate valid_from timestamps for historical knowledge and call \
+             open_inquiry if an older claim may have drifted in current code. When finished with \
+             this slice, call advance_backfill_cursor with covered_through=\"{}\".",
+            since.to_rfc3339(),
+            until.to_rfc3339(),
+            since.to_rfc3339(),
+            until.to_rfc3339(),
+            since.to_rfc3339(),
+        ),
+        _ => daily,
+    }
 }
 
 async fn register_cognition_session(pool: &Pool, job_id: i64) -> anyhow::Result<Uuid> {
@@ -274,21 +263,26 @@ async fn summarize_job(
     job_id: i64,
     cognition_session_uuid: Uuid,
 ) -> anyhow::Result<ReflectionSummary> {
-    let (memories_written, episodes_written, inquiries_opened, turns_reviewed): (
-        i64,
-        i64,
-        i64,
-        i64,
-    ) = sqlx::query_as(
+    let (
+        memories_written,
+        episodes_written,
+        inquiries_opened,
+        turns_reviewed,
+        plan_events_reviewed,
+        deployments_reviewed,
+    ): (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
         "SELECT
-                (SELECT count(*) FROM brain_revisions WHERE reflection_job_id = $1),
-                (SELECT count(*) FROM brain_episodes WHERE reflection_job_id = $1),
-                (SELECT count(*) FROM brain_inquiries WHERE reflection_job_id = $1),
-                (SELECT count(*) FROM brain_reviewed_turns WHERE reflection_job_id = $1)",
+            (SELECT count(*) FROM brain_revisions WHERE reflection_job_id = $1),
+            (SELECT count(*) FROM brain_episodes WHERE reflection_job_id = $1),
+            (SELECT count(*) FROM brain_inquiries WHERE reflection_job_id = $1),
+            (SELECT count(*) FROM brain_reviewed_turns WHERE reflection_job_id = $1),
+            (SELECT count(*) FROM brain_reviewed_plan_events WHERE reflection_job_id = $1),
+            (SELECT count(*) FROM brain_reviewed_deployments WHERE reflection_job_id = $1)",
     )
     .bind(job_id)
     .fetch_one(pool)
     .await?;
+    let backfill = activity::backfill_status(pool).await?;
     Ok(ReflectionSummary {
         job_id,
         cognition_session_uuid,
@@ -296,12 +290,18 @@ async fn summarize_job(
         episodes_written,
         inquiries_opened,
         turns_reviewed,
+        plan_events_reviewed,
+        deployments_reviewed,
+        backfill_complete: backfill.complete,
     })
 }
 
 pub(crate) fn start(pool: Pool) {
+    if cfg!(feature = "integration-tests") {
+        return;
+    }
     match Reflection::from_env() {
-        Ok(Some(reflection)) => {
+        Ok(reflection) => {
             tokio::spawn(async move {
                 let mut tick = tokio::time::interval(Duration::from_secs(15 * 60));
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -313,7 +313,6 @@ pub(crate) fn start(pool: Pool) {
                 }
             });
         }
-        Ok(None) => {}
-        Err(error) => tracing::warn!(%error, "Brain daily reflection configuration is invalid"),
+        Err(error) => tracing::warn!(%error, "Brain daily reflection could not start"),
     }
 }

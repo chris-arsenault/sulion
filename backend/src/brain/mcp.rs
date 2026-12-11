@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use axum::Router;
+use chrono::{DateTime, Utc};
 use rmcp::{
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
@@ -54,7 +55,11 @@ pub const SHARED_TOOL_NAMES: &[&str] = &[
     "open_turn",
 ];
 
-pub const CHECKPOINT_TOOL_NAME: &str = "mark_turns_reviewed";
+pub const REFLECTION_TOOL_NAMES: &[&str] = &[
+    "mark_reviewed",
+    "get_backfill_status",
+    "advance_backfill_cursor",
+];
 
 #[derive(Clone)]
 pub struct RetrievalEndpoint {
@@ -211,6 +216,15 @@ struct ResolveInquiryParams {
     update: UpdateInquiryInput,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct EmptyParams {}
+
+#[derive(Deserialize, JsonSchema)]
+struct AdvanceBackfillParams {
+    /// RFC3339 timestamp of the older edge of the 14-day historical slice you finished reviewing.
+    covered_through: DateTime<Utc>,
+}
+
 impl ServerHandler for BrainMcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -284,7 +298,7 @@ impl ServerHandler for BrainMcp {
             ),
             tool::<LeadsQuery>(
                 "list_activity_leads",
-                "Surface high-signal starting leads: user follow-ups/corrections, substantive plan changes, deployment outcomes, and open inquiries.",
+                "Surface high-signal starting leads in a time window (default last 7 days): user follow-ups/errors, substantive plan changes, deployment outcomes, and open inquiries.",
             ),
             tool::<ActivitySearchQuery>(
                 "search_activity",
@@ -297,8 +311,16 @@ impl ServerHandler for BrainMcp {
         ];
         if self.enable_review_checkpoints {
             tools.push(tool::<MarkReviewedInput>(
-                CHECKPOINT_TOOL_NAME,
-                "Record which turns have been reviewed during this reflection job. Independent of creating or revising memories, episodes, or inquiries.",
+                "mark_reviewed",
+                "Checkpoint reviewed turns, plan_events, and deployments so they do not reappear in future leads. Independent of memory writes.",
+            ));
+            tools.push(tool::<EmptyParams>(
+                "get_backfill_status",
+                "Check the historical backfill cursor and next 14-day slice window.",
+            ));
+            tools.push(tool::<AdvanceBackfillParams>(
+                "advance_backfill_cursor",
+                "Advance the historical backfill cursor backward to covered_through after finishing a 14-day historical slice.",
             ));
         }
         Ok(ListToolsResult::with_all_items(tools))
@@ -468,16 +490,25 @@ impl BrainMcp {
                 let query: OpenTurnQuery = decode(&arguments)?;
                 Ok(json!(activity::open_turn(&self.pool, query).await?))
             }
-            CHECKPOINT_TOOL_NAME if self.enable_review_checkpoints => {
+            "mark_reviewed" if self.enable_review_checkpoints => {
                 let input: MarkReviewedInput = decode(&arguments)?;
                 let receipt =
                     activity::mark_reviewed(&self.pool, input, self.reflection_job_id).await?;
                 if let Some(job) = &self.job_handle {
-                    for _ in 0..receipt.marked_turns {
+                    for _ in 0..receipt.total() {
                         job.advance(None).await;
                     }
                 }
                 Ok(json!(receipt))
+            }
+            "get_backfill_status" if self.enable_review_checkpoints => {
+                Ok(json!(activity::backfill_status(&self.pool).await?))
+            }
+            "advance_backfill_cursor" if self.enable_review_checkpoints => {
+                let p: AdvanceBackfillParams = decode(&arguments)?;
+                Ok(json!(
+                    activity::advance_backfill_cursor(&self.pool, p.covered_through).await?
+                ))
             }
             _ => Err(Error::Invalid("unknown Brain tool")),
         }

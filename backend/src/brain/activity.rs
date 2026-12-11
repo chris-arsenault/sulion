@@ -9,12 +9,15 @@ use super::evidence::EvidenceSource;
 use super::inquiries::{self, InquirySummary, ListInquiriesQuery};
 use super::Error;
 
+pub const DAILY_WINDOW_DAYS: i64 = 7;
+pub const BACKFILL_SLICE_DAYS: i64 = 14;
+
 const DEFAULT_LEAD_LIMIT: i64 = 20;
 const DEFAULT_SEARCH_LIMIT: i64 = 20;
 const OPEN_TURN_PAGE_SIZE: usize = 8;
 const CHARACTERS_PER_PART: i32 = 4000;
 
-const SCOPED_TURNS: &str = "SELECT r.repo_name AS repository, t.session_uuid, t.turn_id, s.agent,
+const SCOPED_TURNS: &str = "SELECT r.repo_name AS repository, t.session_uuid, t.turn_id, t.turn_ord, s.agent,
        t.start_timestamp, t.end_timestamp, t.event_count, t.preview, t.user_prompt_text, t.markdown,
        s.purged_at IS NOT NULL AS archived, t.is_sidechain_turn,
        (done.end_timestamp, done.event_count) IS NOT DISTINCT FROM
@@ -46,15 +49,33 @@ pub struct TurnKey {
     pub turn_id: i64,
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize, JsonSchema)]
+pub struct PlanEventKey {
+    pub plan_id: Uuid,
+    pub event_id: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 pub struct LeadsQuery {
     pub repository: Option<String>,
     pub since: Option<DateTime<Utc>>,
     pub until: Option<DateTime<Utc>>,
-    /// When true (default), prioritize unreviewed turns in user_followups.
+    /// When true (default), return only unreviewed turns, plan events, and deployments.
     #[serde(default = "default_true")]
     pub only_unreviewed: bool,
     pub limit: Option<i64>,
+}
+
+impl Default for LeadsQuery {
+    fn default() -> Self {
+        Self {
+            repository: None,
+            since: None,
+            until: None,
+            only_unreviewed: true,
+            limit: None,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -86,6 +107,7 @@ pub struct PlanChangeLead {
     pub to_status: Option<String>,
     pub note: Option<String>,
     pub created_at: DateTime<Utc>,
+    pub reviewed: bool,
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -99,14 +121,27 @@ pub struct DeploymentLead {
     pub failed_at: Option<DateTime<Utc>>,
     pub recovered_at: Option<DateTime<Utc>>,
     pub source_url: String,
+    pub reviewed: bool,
 }
 
 #[derive(Debug, Serialize)]
 pub struct ActivityLeads {
+    pub window_since: DateTime<Utc>,
+    pub window_until: DateTime<Utc>,
     pub user_followups: Vec<FollowupLead>,
     pub plan_changes: Vec<PlanChangeLead>,
     pub deployments: Vec<DeploymentLead>,
     pub open_inquiries: Vec<InquirySummary>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BackfillStatus {
+    pub oldest_covered_at: DateTime<Utc>,
+    pub earliest_activity_at: Option<DateTime<Utc>>,
+    pub next_slice_since: Option<DateTime<Utc>>,
+    pub next_slice_until: Option<DateTime<Utc>>,
+    pub complete: bool,
+    pub completed_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -179,39 +214,57 @@ pub struct OpenedTurn {
     pub next_offset: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 pub struct MarkReviewedInput {
+    #[serde(default)]
     pub turns: Vec<TurnKey>,
+    #[serde(default)]
+    pub plan_events: Vec<PlanEventKey>,
+    #[serde(default)]
+    pub deployments: Vec<Uuid>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct MarkReviewedReceipt {
     pub marked_turns: usize,
+    pub marked_plan_events: usize,
+    pub marked_deployments: usize,
+}
+
+impl MarkReviewedReceipt {
+    pub fn total(&self) -> usize {
+        self.marked_turns + self.marked_plan_events + self.marked_deployments
+    }
 }
 
 pub async fn list_leads(pool: &Pool, query: LeadsQuery) -> Result<ActivityLeads, Error> {
     let now = Utc::now();
-    let since = query.since.unwrap_or_else(|| now - Duration::days(7));
+    let since = query
+        .since
+        .unwrap_or_else(|| now - Duration::days(DAILY_WINDOW_DAYS));
     let until = query.until.unwrap_or(now);
     let limit = query.limit.unwrap_or(DEFAULT_LEAD_LIMIT).clamp(1, 50);
 
+    // Filter by time window first (hits timeline_turns_end_ts_idx) and use
+    // timeline_turns.turn_ord (> 0 for follow-ups) instead of scanning all history.
     let followups_sql = format!(
         "WITH scoped AS ({SCOPED_TURNS}),
-         numbered AS (
-            SELECT s.*,
-                   row_number() OVER (PARTITION BY s.session_uuid ORDER BY s.start_timestamp, s.turn_id) AS turn_number,
+         windowed AS (
+            SELECT s.session_uuid, s.turn_id, s.repository, s.agent,
+                   (s.turn_ord + 1)::BIGINT AS turn_number,
                    (SELECT count(*) FROM timeline_operations o
-                    WHERE o.session_uuid = s.session_uuid AND o.turn_id = s.turn_id AND o.is_error) AS error_operation_count
+                    WHERE o.session_uuid = s.session_uuid AND o.turn_id = s.turn_id AND o.is_error) AS error_operation_count,
+                   s.end_timestamp, left(s.preview, 320) AS preview, s.reviewed
             FROM scoped s
             WHERE NOT s.is_sidechain_turn
+              AND s.end_timestamp >= $1 AND s.end_timestamp <= $2
+              AND ($3::text IS NULL OR s.repository = $3)
+              AND (NOT $4 OR NOT s.reviewed)
          )
          SELECT session_uuid, turn_id, repository, agent, turn_number, error_operation_count,
-                end_timestamp, left(preview, 320) AS preview, reviewed
-         FROM numbered
-         WHERE end_timestamp >= $1 AND end_timestamp <= $2
-           AND ($3::text IS NULL OR repository = $3)
-           AND (NOT $4 OR NOT reviewed)
-           AND (turn_number > 1 OR error_operation_count > 0)
+                end_timestamp, preview, reviewed
+         FROM windowed
+         WHERE turn_number > 1 OR error_operation_count > 0
          ORDER BY (error_operation_count > 0) DESC, end_timestamp DESC, session_uuid, turn_id
          LIMIT $5"
     );
@@ -226,39 +279,47 @@ pub async fn list_leads(pool: &Pool, query: LeadsQuery) -> Result<ActivityLeads,
 
     let plan_changes = sqlx::query_as::<_, PlanChangeLead>(
         "SELECT e.plan_id, e.id AS event_id, p.title AS plan_title, p.repo_name AS repository,
-                e.event_type, e.actor_kind, e.from_status, e.to_status, e.note, e.created_at
+                e.event_type, e.actor_kind, e.from_status, e.to_status, e.note, e.created_at,
+                (rp.event_id IS NOT NULL) AS reviewed
          FROM plan_events e
          JOIN plans p ON p.id = e.plan_id
+         LEFT JOIN brain_reviewed_plan_events rp ON (rp.plan_id, rp.event_id) = (e.plan_id, e.id)
          WHERE e.created_at >= $1 AND e.created_at <= $2
            AND ($3::text IS NULL OR p.repo_name = $3)
+           AND (NOT $4 OR rp.event_id IS NULL)
            AND e.event_type IN (
                'plan_created', 'branch_created', 'authoring_changed',
                'phase_status_changed', 'plan_status_changed', 'plan_closed'
            )
          ORDER BY (e.actor_kind = 'user' OR e.event_type = 'authoring_changed') DESC,
                   e.created_at DESC, e.id DESC
-         LIMIT $4",
+         LIMIT $5",
     )
     .bind(since)
     .bind(until)
     .bind(&query.repository)
+    .bind(query.only_unreviewed)
     .bind(limit)
     .fetch_all(pool)
     .await?;
 
     let deployments = sqlx::query_as::<_, DeploymentLead>(
         "SELECT d.id, d.repo_name AS repository, d.revision, d.outcome, d.rework,
-                d.deployed_at, d.failed_at, d.recovered_at, d.source_url
+                d.deployed_at, d.failed_at, d.recovered_at, d.source_url,
+                (rd.deployment_id IS NOT NULL) AS reviewed
          FROM dora_deployments d
+         LEFT JOIN brain_reviewed_deployments rd ON rd.deployment_id = d.id
          WHERE d.deployed_at >= $1 AND d.deployed_at <= $2
            AND ($3::text IS NULL OR d.repo_name = $3)
+           AND (NOT $4 OR rd.deployment_id IS NULL)
          ORDER BY (d.outcome = 'failed' OR COALESCE(d.rework, FALSE)) DESC,
                   d.deployed_at DESC, d.id DESC
-         LIMIT $4",
+         LIMIT $5",
     )
     .bind(since)
     .bind(until)
     .bind(&query.repository)
+    .bind(query.only_unreviewed)
     .bind(limit)
     .fetch_all(pool)
     .await?;
@@ -287,11 +348,105 @@ pub async fn list_leads(pool: &Pool, query: LeadsQuery) -> Result<ActivityLeads,
     open_inquiries.truncate(limit as usize);
 
     Ok(ActivityLeads {
+        window_since: since,
+        window_until: until,
         user_followups,
         plan_changes,
         deployments,
         open_inquiries,
     })
+}
+
+/// Ensure the singleton backfill cursor exists and return the next 14-day
+/// historical slice (if any retained activity predates `oldest_covered_at`).
+pub async fn backfill_status(pool: &Pool) -> Result<BackfillStatus, Error> {
+    let default_start = Utc::now() - Duration::days(DAILY_WINDOW_DAYS);
+    sqlx::query(
+        "INSERT INTO brain_backfill_state (id, oldest_covered_at)
+         VALUES (TRUE, $1)
+         ON CONFLICT (id) DO NOTHING",
+    )
+    .bind(default_start)
+    .execute(pool)
+    .await?;
+
+    let (oldest_covered_at, mut completed_at): (DateTime<Utc>, Option<DateTime<Utc>>) =
+        sqlx::query_as(
+            "SELECT oldest_covered_at, completed_at FROM brain_backfill_state WHERE id = TRUE",
+        )
+        .fetch_one(pool)
+        .await?;
+
+    let earliest_activity_at = earliest_retained_activity(pool).await?;
+
+    if completed_at.is_none()
+        && earliest_activity_at.is_none_or(|earliest| oldest_covered_at <= earliest)
+    {
+        completed_at = sqlx::query_scalar(
+            "UPDATE brain_backfill_state
+                SET completed_at = NOW(), updated_at = NOW()
+              WHERE id = TRUE
+             RETURNING completed_at",
+        )
+        .fetch_one(pool)
+        .await?;
+    }
+
+    let complete = completed_at.is_some();
+    let (next_slice_since, next_slice_until) = if complete {
+        (None, None)
+    } else {
+        let slice_until = oldest_covered_at;
+        let raw_since = slice_until - Duration::days(BACKFILL_SLICE_DAYS);
+        let slice_since = match earliest_activity_at {
+            Some(earliest) if earliest > raw_since => earliest,
+            _ => raw_since,
+        };
+        (Some(slice_since), Some(slice_until))
+    };
+
+    Ok(BackfillStatus {
+        oldest_covered_at,
+        earliest_activity_at,
+        next_slice_since,
+        next_slice_until,
+        complete,
+        completed_at,
+    })
+}
+
+/// Move the historical backfill cursor backward to `covered_through`.
+/// Never moves the cursor forward.
+pub async fn advance_backfill_cursor(
+    pool: &Pool,
+    covered_through: DateTime<Utc>,
+) -> Result<BackfillStatus, Error> {
+    // Initialize if not yet created.
+    let _ = backfill_status(pool).await?;
+    sqlx::query(
+        "UPDATE brain_backfill_state
+            SET oldest_covered_at = LEAST(oldest_covered_at, $1),
+                updated_at = NOW()
+          WHERE id = TRUE",
+    )
+    .bind(covered_through)
+    .execute(pool)
+    .await?;
+    backfill_status(pool).await
+}
+
+async fn earliest_retained_activity(pool: &Pool) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT LEAST(
+            (SELECT MIN(t.end_timestamp) FROM timeline_turns t
+              WHERE NOT t.is_sidechain_turn
+                AND NOT EXISTS (SELECT 1 FROM brain_cognition_sessions c WHERE c.session_uuid = t.session_uuid)),
+            (SELECT MIN(created_at) FROM plan_events),
+            (SELECT MIN(deployed_at) FROM dora_deployments)
+         )",
+    )
+    .fetch_one(pool)
+    .await
 }
 
 pub async fn search_activity(
@@ -434,11 +589,13 @@ pub async fn mark_reviewed(
     input: MarkReviewedInput,
     reflection_job_id: Option<i64>,
 ) -> Result<MarkReviewedReceipt, Error> {
-    if input.turns.is_empty() {
-        return Err(Error::Invalid("at least one turn is required"));
+    if input.turns.is_empty() && input.plan_events.is_empty() && input.deployments.is_empty() {
+        return Err(Error::Invalid(
+            "provide at least one turn, plan_event, or deployment to mark reviewed",
+        ));
     }
     let mut tx = pool.begin().await?;
-    let mut marked = 0usize;
+    let mut marked_turns = 0usize;
     for key in input.turns {
         let written = sqlx::query(
             "INSERT INTO brain_reviewed_turns
@@ -461,11 +618,57 @@ pub async fn mark_reviewed(
         if written.rows_affected() == 0 {
             return Err(Error::NotFound);
         }
-        marked += 1;
+        marked_turns += 1;
     }
+
+    let mut marked_plan_events = 0usize;
+    for key in input.plan_events {
+        let written = sqlx::query(
+            "INSERT INTO brain_reviewed_plan_events (plan_id, event_id, reflection_job_id)
+             SELECT e.plan_id, e.id, $3
+             FROM plan_events e
+             WHERE (e.plan_id, e.id) = ($1, $2)
+             ON CONFLICT (plan_id, event_id) DO UPDATE SET
+               reviewed_at = NOW(),
+               reflection_job_id = COALESCE(EXCLUDED.reflection_job_id, brain_reviewed_plan_events.reflection_job_id)",
+        )
+        .bind(key.plan_id)
+        .bind(key.event_id)
+        .bind(reflection_job_id)
+        .execute(&mut *tx)
+        .await?;
+        if written.rows_affected() == 0 {
+            return Err(Error::NotFound);
+        }
+        marked_plan_events += 1;
+    }
+
+    let mut marked_deployments = 0usize;
+    for deployment_id in input.deployments {
+        let written = sqlx::query(
+            "INSERT INTO brain_reviewed_deployments (deployment_id, reflection_job_id)
+             SELECT d.id, $2
+             FROM dora_deployments d
+             WHERE d.id = $1
+             ON CONFLICT (deployment_id) DO UPDATE SET
+               reviewed_at = NOW(),
+               reflection_job_id = COALESCE(EXCLUDED.reflection_job_id, brain_reviewed_deployments.reflection_job_id)",
+        )
+        .bind(deployment_id)
+        .bind(reflection_job_id)
+        .execute(&mut *tx)
+        .await?;
+        if written.rows_affected() == 0 {
+            return Err(Error::NotFound);
+        }
+        marked_deployments += 1;
+    }
+
     tx.commit().await?;
     Ok(MarkReviewedReceipt {
-        marked_turns: marked,
+        marked_turns,
+        marked_plan_events,
+        marked_deployments,
     })
 }
 

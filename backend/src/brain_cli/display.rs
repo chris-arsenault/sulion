@@ -188,11 +188,14 @@ fn print_reflect(data: &Value) {
     if let Some(memories) = data["memories_written"].as_i64() {
         println!(
             "Brain reflection completed (job #{job_id}, session {session}): \
-             {} memories, {} episodes, {} inquiries, {} turns reviewed",
+             {} memories, {} episodes, {} inquiries, {} turns / {} plan events / {} deployments reviewed (backfill_complete={})",
             memories,
             data["episodes_written"].as_i64().unwrap_or(0),
             data["inquiries_opened"].as_i64().unwrap_or(0),
             data["turns_reviewed"].as_i64().unwrap_or(0),
+            data["plan_events_reviewed"].as_i64().unwrap_or(0),
+            data["deployments_reviewed"].as_i64().unwrap_or(0),
+            data["backfill_complete"].as_bool().unwrap_or(false),
         );
     } else {
         println!("Brain reflection started in background (job #{job_id}, session {session})");

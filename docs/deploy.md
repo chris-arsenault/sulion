@@ -210,26 +210,22 @@ deletions, command failures, and free space before/after each cycle.
 
 ## Brain daily reflection
 
-Set `SULION_BRAIN_REFLECTION_ENABLED=1` to run daily reflection from the
-development node. The worker uses the native Claude Code installation in the
-shared development home and its existing Claude subscription sign-in. It runs
-in a temporary working directory with an explicit pre-registered cognition
-session UUID (`brain_cognition_sessions`) so the run is observable through
-Sulion's normal timeline ingestion while excluded from independent development
-evidence.
+Daily reflection runs automatically on the development node using the native
+Claude Code installation in `/home/sulion` and its existing Claude subscription
+sign-in (no feature flags). Each run pre-registers a cognition session UUID in
+`brain_cognition_sessions` so the session is observable through Sulion's normal
+timeline ingestion while excluded from independent development evidence.
 
 The agent connects to a private loopback `BrainMcp` endpoint exposing the
 shared Brain tools (activity leads across follow-ups/plans/deployments/inquiries,
 turn inspection with durable locators, knowledge search/recall/write/link,
-first-class episodes, inquiries, and independent review checkpoints). Sulion
-tracks job status and reviewed-turn progress in `ingest_jobs`; the agent's
-final text output is discarded and Postgres serves all committed results.
-
-Trigger a manual run from a Sulion PTY with `sulion brain reflect` (or against
-an isolated test database with `sulion brain reflect --db-url <postgres-url>`).
-Set `SULION_BRAIN_REFLECTION_BACKFILL_DAYS` to change the default 30-day
-lookback window and optionally `SULION_BRAIN_REFLECTION_MODEL` to override the
-model.
+first-class episodes, inquiries, reviewed checkpoints for turns/plans/deployments,
+and a backward-moving backfill cursor). Each daily pass reviews unreviewed work
+from the last 7 days first, then processes one 14-day historical backfill slice
+(`brain_backfill_state`) until all retained history is covered, after which it
+runs steady-state on daily activity only. Sulion tracks job status and reviewed
+item progress in `ingest_jobs`; the agent's final text output is discarded and
+Postgres serves all committed results.
 
 ## Retrieval Search
 

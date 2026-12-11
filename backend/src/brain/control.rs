@@ -211,7 +211,7 @@ pub async fn dispatch(
             activity::mark_reviewed(pool, input, None).await?,
         )?),
         BrainControlRequest::Reflect { options } => {
-            let runner = Reflection::from_env_unconditional()?;
+            let runner = Reflection::from_env()?;
             let started = runner.trigger_background(pool.clone(), options).await?;
             Ok(serde_json::to_value(started)?)
         }

@@ -98,7 +98,7 @@ Activity discovery & reflection:
   leads [--repo <name>] [--hours <n>] [--all] [--limit <n>]
   activity search [query] [--repo <name>] [--session <uuid>] [--agent <name>] [--all] [--limit <n>] [--offset <n>]
   activity open <session-uuid> <turn-id> [--offset <n>]
-  reflect [--repo <name>] [--days <n>] [--db-url <postgres-url>]"
+  reflect [--repo <name>] [--db-url <postgres-url>]"
     );
 }
 
@@ -144,17 +144,13 @@ async fn run_recall(mut args: Vec<String>, json: bool) -> anyhow::Result<i32> {
 
 async fn run_reflect(mut args: Vec<String>, json: bool) -> anyhow::Result<i32> {
     let repository = take_option(&mut args, "--repo")?;
-    let lookback_days = take_i64_option(&mut args, "--days")?;
     let db_url = take_option(&mut args, "--db-url")?;
-    let options = ReflectionOptions {
-        repository,
-        lookback_days,
-    };
+    let options = ReflectionOptions { repository };
 
     if let Some(db_url) = db_url {
         let pool = crate::db::connect(&db_url).await?;
         crate::db::run_migrations(&pool).await?;
-        let runner = Reflection::from_env_unconditional()?;
+        let runner = Reflection::from_env()?;
         let summary = runner.run_now(&pool, options).await?;
         display::print_formatted("reflect", &serde_json::to_value(summary)?, json)?;
         return Ok(0);
