@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context};
 use axum::extract::{Query, Request, State};
@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use crate::db::{self, Pool};
 
+mod brain_index;
 mod context;
 mod embeddings;
 mod plan_records;
@@ -287,6 +288,13 @@ pub async fn run_indexer_once_for_tests(
         .map_err(|err| anyhow!(err.to_string()))
 }
 
+#[cfg(feature = "integration-tests")]
+pub async fn run_brain_index_once_for_tests(state: &RetrievalState) -> anyhow::Result<()> {
+    brain_index::index_revisions(state)
+        .await
+        .map_err(|err| anyhow!(err.to_string()))
+}
+
 /// Reported in health and index-status responses for the UI. pgvector is a
 /// startup requirement now, so a running service always reports all three
 /// as present; the struct stays for the response contract.
@@ -309,7 +317,14 @@ impl VectorCapabilities {
 
 async fn run_background_indexer(state: Arc<RetrievalState>, seconds: u64) {
     let idle_delay = Duration::from_secs(seconds.max(5));
+    let mut next_brain_index = Instant::now();
     loop {
+        if Instant::now() >= next_brain_index {
+            if let Err(err) = brain_index::index_revisions(&state).await {
+                tracing::warn!(%err, "brain embedding update failed");
+            }
+            next_brain_index = Instant::now() + idle_delay;
+        }
         let delay = match run_retrieval_indexer_once(&state, DEFAULT_REINDEX_LIMIT).await {
             Ok(_) => match index_has_work(&state).await {
                 Ok(true) => BACKGROUND_BUSY_DELAY,
@@ -338,6 +353,7 @@ pub fn app(state: Arc<RetrievalState>) -> Router {
         .route("/v1/turns", get(turn_route))
         .route("/v1/operations", get(routes_extra::operation_route))
         .route("/v1/plans", get(plan_records::plan_route))
+        .route("/v1/brain/search", get(brain_index::semantic_search))
         .route("/v1/reindex", post(reindex_route))
         .route("/v1/index/status", get(index_status_route))
         .route("/v1/index/reset", post(reset_route))

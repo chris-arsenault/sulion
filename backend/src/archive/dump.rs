@@ -29,6 +29,8 @@ const EXCLUDED_TABLES: &[&str] = &[
     "retrieval_embeddings",
     "retrieval_embedding_sources",
     "retrieval_embedding_backfills",
+    "brain_canonical_blocks",
+    "brain_embeddings",
     "code_roots",
     "code_files",
     "code_symbols",

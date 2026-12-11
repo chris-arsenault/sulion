@@ -11,6 +11,8 @@ use sulion::{db, retrieval};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
+#[path = "retrieval_integration/brain.rs"]
+mod brain;
 #[path = "retrieval_integration/plan_provenance.rs"]
 mod plan_provenance;
 
@@ -23,7 +25,7 @@ async fn fresh_pool() -> db::Pool {
     let pool = db::connect(&url).await.expect("connect");
     db::run_migrations(&pool).await.expect("migrate");
     sqlx::query(
-        "TRUNCATE retrieval_embedding_backfills, retrieval_embedding_sources, retrieval_embeddings, \
+        "TRUNCATE retrieval_embedding_backfills, retrieval_embedding_sources, retrieval_embeddings, brain_memories, \
          plan_events, plan_attachments, plan_phases, plans, session_activity_state, \
          events, event_blocks, timeline_turns, \
          timeline_operations, timeline_file_touches, timeline_items, timeline_child_links, \

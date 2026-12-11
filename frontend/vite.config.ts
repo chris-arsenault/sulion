@@ -20,6 +20,7 @@ export default defineConfig({
   server: {
     proxy: {
       "/api": apiTarget,
+      "/brain/v1": apiTarget,
       "/broker": {
         target: brokerTarget,
         rewrite: (path) => path.replace(/^\/broker/, ""),
