@@ -106,6 +106,7 @@ pub(super) struct AppStateResponse {
     meta_repos: Vec<crate::meta_repos::MetaRepoView>,
     workspaces: Vec<WorkspaceView>,
     plans: Vec<crate::plans::PlanSummaryView>,
+    notifications: Vec<crate::notifications::NotificationView>,
     stats: stats::StatsResponse,
 }
 
@@ -562,6 +563,9 @@ async fn build_app_state(state: &AppState) -> ApiResult<AppStateResponse> {
     let plans = crate::plans::list_open_summaries(&state.pool)
         .await
         .map_err(ApiError::Internal)?;
+    let notifications = crate::notifications::list_active_for_app_state(&state.pool)
+        .await
+        .map_err(ApiError::Internal)?;
     let meta_repos = crate::meta_repos::list(&state.pool).await?;
     let stats = match state.stats_cache.get().await {
         Some(stats) => stats,
@@ -583,6 +587,7 @@ async fn build_app_state(state: &AppState) -> ApiResult<AppStateResponse> {
         meta_repos,
         workspaces,
         plans,
+        notifications,
         stats,
     })
 }

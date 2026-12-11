@@ -20,6 +20,8 @@ use uuid::Uuid;
 #[path = "rest_integration/brain.rs"]
 mod brain;
 mod common;
+#[path = "rest_integration/maintenance.rs"]
+mod maintenance;
 #[path = "rest_integration/plan_mcp.rs"]
 mod plan_mcp;
 #[path = "rest_integration/turn_stream.rs"]
@@ -36,7 +38,9 @@ async fn fresh_pool() -> db::Pool {
     let pool = db::connect(&url).await.expect("connect");
     db::run_migrations(&pool).await.expect("migrate");
     sqlx::query(
-        "TRUNCATE meta_repo_members, meta_repos, brain_memories, brain_episodes, brain_inquiries, \
+        "TRUNCATE meta_repo_members, meta_repos, notifications, maintenance_repo_settings, \
+         maintenance_rollout_targets, maintenance_rollouts, maintenance_runs, \
+         brain_memories, brain_episodes, brain_inquiries, \
          brain_recall_events, brain_reviewed_turns, brain_reviewed_plan_events, \
          brain_reviewed_deployments, brain_backfill_state, brain_cognition_sessions, \
          retrieval_embedding_backfills, retrieval_embedding_sources, retrieval_embeddings, \

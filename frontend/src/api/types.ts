@@ -310,7 +310,107 @@ export interface AppStateResponse {
   meta_repos?: MetaRepoView[];
   workspaces?: WorkspaceView[];
   plans?: PlanSummaryView[];
+  notifications?: NotificationView[];
   stats: StatsResponse;
+}
+
+export type NotificationSeverity = "info" | "warning" | "action_required";
+export type NotificationState = "open" | "acknowledged" | "resolved" | "dismissed";
+
+export interface NotificationView {
+  id: string;
+  kind: string;
+  severity: NotificationSeverity | string;
+  repo_name: string | null;
+  workspace_id: string | null;
+  session_uuid: string | null;
+  run_url: string | null;
+  brain_memory_id: string | null;
+  title: string;
+  summary: string;
+  details_json: Record<string, unknown>;
+  dedupe_key: string | null;
+  state: NotificationState | string;
+  created_at: string;
+  updated_at: string;
+  resolved_at: string | null;
+}
+
+export interface RepoEligibilityView {
+  repo_name: string;
+  path: string;
+  github_slug: string | null;
+  eligible: boolean;
+  reason: string;
+  muted: boolean;
+  mute_reason: string | null;
+  has_live_pty: boolean;
+  breaker_tripped: boolean;
+  ci_state: string | null;
+  ci_branch: string | null;
+  ci_run_updated_at: string | null;
+  last_deployed_at: string | null;
+  head_committed_at: string | null;
+}
+
+export interface MaintenanceRunView {
+  id: string;
+  bot_kind: string;
+  repo_name: string;
+  trigger_reason: string;
+  trigger_key: string;
+  workspace_id: string | null;
+  cognition_session_uuid: string | null;
+  job_id: number | null;
+  status: string;
+  base_sha: string | null;
+  head_sha: string | null;
+  pushed_sha: string | null;
+  actions_run_url: string | null;
+  actions_outcome: string | null;
+  blocked_reason: string | null;
+  summary: string | null;
+  details_json: Record<string, unknown>;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface RolloutTargetView {
+  rollout_id: string;
+  repo_name: string;
+  status: string;
+  is_canary: boolean;
+  run_id: string | null;
+  adopted_sha: string | null;
+  note: string | null;
+  updated_at: string;
+}
+
+export interface RolloutView {
+  id: string;
+  brain_memory_id: string | null;
+  source_repo: string;
+  source_commit: string | null;
+  title: string;
+  summary: string;
+  instructions: string;
+  applicability_tags: string[];
+  status: string;
+  canary_repo: string | null;
+  canary_run_id: string | null;
+  canary_verified_at: string | null;
+  pause_reason: string | null;
+  created_at: string;
+  updated_at: string;
+  targets: RolloutTargetView[];
+}
+
+export interface MaintenanceStatusView {
+  daily_pushes_24h: number;
+  daily_push_cap: number;
+  repos: RepoEligibilityView[];
+  recent_runs: MaintenanceRunView[];
+  rollouts: RolloutView[];
 }
 
 export type PlanStatus = "active" | "paused" | "completed" | "canceled";

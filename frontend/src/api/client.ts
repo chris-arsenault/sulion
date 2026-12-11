@@ -23,8 +23,11 @@ import type {
   JobsResponse,
   LibraryEntry,
   LibraryKind,
+  MaintenanceStatusView,
   MonitorTimelineRequest,
   MetricsResponse,
+  NotificationState,
+  NotificationView,
   DeploymentOutcome,
   DoraDeployment,
   DoraDeploymentCursor,
@@ -1075,6 +1078,69 @@ export function deleteFuturePrompt(
     `/api/sessions/${sessionId}/future-prompts/${encodeURIComponent(id)}`,
     {
       method: "DELETE",
+    },
+  );
+}
+
+// ─── notifications & maintenance ─────────────────────────────────────
+
+export function listNotifications(opts?: {
+  state?: NotificationState;
+  repo?: string;
+  includeClosed?: boolean;
+  limit?: number;
+}): Promise<NotificationView[]> {
+  const params = new URLSearchParams();
+  if (opts?.state) params.set("state", opts.state);
+  if (opts?.repo) params.set("repo", opts.repo);
+  if (opts?.includeClosed) params.set("include_closed", "true");
+  if (opts?.limit != null) params.set("limit", String(opts.limit));
+  const qs = params.toString();
+  const path = qs ? `/api/notifications?${qs}` : "/api/notifications";
+  return request<NotificationView[]>(path);
+}
+
+export function updateNotificationState(
+  id: string,
+  state: NotificationState,
+): Promise<NotificationView> {
+  return request<NotificationView>(
+    `/api/notifications/${encodeURIComponent(id)}/state`,
+    {
+      method: "POST",
+      body: JSON.stringify({ state }),
+    },
+  );
+}
+
+export function getMaintenanceStatus(): Promise<MaintenanceStatusView> {
+  return request<MaintenanceStatusView>("/api/maintenance/status");
+}
+
+export function setMaintenanceRepoMute(
+  repo: string,
+  muted: boolean,
+  reason?: string,
+): Promise<MaintenanceStatusView> {
+  return request<MaintenanceStatusView>(
+    `/api/maintenance/repos/${encodeURIComponent(repo)}/mute`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ muted, reason }),
+    },
+  );
+}
+
+export function updateMaintenanceRolloutStatus(
+  id: string,
+  status: "active" | "paused" | "canceled",
+  reason?: string,
+): Promise<MaintenanceStatusView> {
+  return request<MaintenanceStatusView>(
+    `/api/maintenance/rollouts/${encodeURIComponent(id)}/status`,
+    {
+      method: "POST",
+      body: JSON.stringify({ status, reason }),
     },
   );
 }

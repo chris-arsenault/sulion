@@ -460,7 +460,7 @@ fn delivered_binary_path(run_root: &std::path::Path, hash: &str, name: &str) -> 
 }
 
 /// One container per toolset image identity.
-fn container_name_for(image_id: &str) -> String {
+pub(crate) fn container_name_for(image_id: &str) -> String {
     let short: String = image_id
         .trim_start_matches("sha256:")
         .chars()

@@ -59,6 +59,7 @@ pub const REFLECTION_TOOL_NAMES: &[&str] = &[
     "mark_reviewed",
     "get_backfill_status",
     "advance_backfill_cursor",
+    "propose_ecosystem_rollout",
 ];
 
 #[derive(Clone)]
@@ -225,6 +226,24 @@ struct AdvanceBackfillParams {
     covered_through: DateTime<Utc>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct ProposeEcosystemRolloutParams {
+    /// Existing Brain memory UUID that records the evidence-backed convention.
+    brain_memory_id: Uuid,
+    /// Repository where the convention originated (e.g. `vellum-and-vector`).
+    source_repo: String,
+    /// Optional Git commit SHA in `source_repo` demonstrating the change.
+    source_commit: Option<String>,
+    /// Concise rollout title (e.g. `Fast Rust dev profile and Clippy complexity threshold 25`).
+    title: String,
+    /// Why this change improves peer repositories.
+    summary: String,
+    /// Concrete instructions for adapting the change to target repositories of the same stack.
+    instructions: String,
+    /// Stack tags required on target repos (subset of: rust, clippy, cargo, node, pnpm, typescript, python, terraform, github-actions, makefile).
+    applicability_tags: Vec<String>,
+}
+
 impl ServerHandler for BrainMcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -321,6 +340,10 @@ impl ServerHandler for BrainMcp {
             tools.push(tool::<AdvanceBackfillParams>(
                 "advance_backfill_cursor",
                 "Advance the historical backfill cursor backward to covered_through after finishing a 14-day historical slice.",
+            ));
+            tools.push(tool::<ProposeEcosystemRolloutParams>(
+                "propose_ecosystem_rollout",
+                "Queue a canary-gated cross-repo maintenance rollout for a durable, user-approved ecosystem improvement (e.g. Cargo dev profile, Clippy thresholds, test/CI conventions) backed by a Brain memory.",
             ));
         }
         Ok(ListToolsResult::with_all_items(tools))
@@ -509,6 +532,24 @@ impl BrainMcp {
                 Ok(json!(
                     activity::advance_backfill_cursor(&self.pool, p.covered_through).await?
                 ))
+            }
+            "propose_ecosystem_rollout" if self.enable_review_checkpoints => {
+                let p: ProposeEcosystemRolloutParams = decode(&arguments)?;
+                let rollout_id = crate::maintenance::ecosystem::propose_rollout(
+                    &self.pool,
+                    crate::maintenance::ecosystem::ProposeRolloutInput {
+                        brain_memory_id: p.brain_memory_id,
+                        source_repo: p.source_repo,
+                        source_commit: p.source_commit,
+                        title: p.title,
+                        summary: p.summary,
+                        instructions: p.instructions,
+                        applicability_tags: p.applicability_tags,
+                    },
+                )
+                .await
+                .map_err(|err| Error::Storage(sqlx::Error::Protocol(err.to_string())))?;
+                Ok(json!({ "rollout_id": rollout_id, "status": "canary" }))
             }
             _ => Err(Error::Invalid("unknown Brain tool")),
         }

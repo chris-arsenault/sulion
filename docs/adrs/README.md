@@ -50,3 +50,4 @@ real alternative gets a sentence in the topic doc instead.
 | [0033](0033-plan-cli-revision-defaults.md) | Terminal plan edits use the current revision by default | Accepted, amends 0031 | 2026-11-22 |
 | [0034](0034-antigravity-foreground-correlation.md) | Correlate Antigravity from the foreground CLI state | Accepted | 2026-12-05 |
 | [0035](0035-brain-knowledge-and-evidence.md) | Revisioned Brain knowledge with durable evidence locators | Accepted | 2026-12-10 |
+| [0036](0036-autonomous-maintenance-bots.md) | Autonomous maintenance bots with mechanical push gate and Sulion notifications | Accepted | 2026-12-11 |

@@ -259,57 +259,8 @@ impl WorkspaceManager {
         let base_ref = current_branch(&repo_path)
             .await?
             .unwrap_or_else(|| "HEAD".to_string());
-        let base_sha = rev_parse(&repo_path, "HEAD")
+        self.create_worktree_from_ref_owned(repo_name, id, &base_ref, &base_ref, "sulion", node_id)
             .await
-            .context("isolated workspace requires an existing HEAD commit")?;
-        let short = id.simple().to_string();
-        let short = &short[..12];
-        let branch_name = format!("sulion/{}/{}", branch_component(repo_name), short);
-        let workspace_path = self.workspaces_root.join(repo_name).join(id.to_string());
-        if workspace_path.exists() {
-            anyhow::bail!(
-                "workspace path already exists: {}",
-                workspace_path.display()
-            );
-        }
-        if let Some(parent) = workspace_path.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .with_context(|| format!("create workspace parent {}", parent.display()))?;
-        }
-
-        run_git_checked(
-            &repo_path,
-            &[
-                "worktree",
-                "add",
-                "-b",
-                &branch_name,
-                workspace_path.to_string_lossy().as_ref(),
-                &base_ref,
-            ],
-        )
-        .await
-        .with_context(|| format!("create git worktree {}", workspace_path.display()))?;
-
-        sqlx::query(
-            "INSERT INTO workspaces \
-                (id, repo_name, kind, path, branch_name, base_ref, base_sha, merge_target, \
-                 state, next_status_at, created_at, updated_at, node_id) \
-             VALUES ($1, $2, 'worktree', $3, $4, $5, $6, $5, 'active', NOW(), NOW(), NOW(), $7)",
-        )
-        .bind(id)
-        .bind(repo_name)
-        .bind(workspace_path.to_string_lossy().as_ref())
-        .bind(&branch_name)
-        .bind(&base_ref)
-        .bind(&base_sha)
-        .bind(node_id)
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("insert worktree workspace for {repo_name}"))?;
-
-        self.load_workspace(id).await
     }
 
     pub async fn load_workspace(&self, id: Uuid) -> anyhow::Result<WorkspaceRecord> {
@@ -473,6 +424,84 @@ impl WorkspaceManager {
 }
 
 impl WorkspaceManager {
+    /// Creates an isolated worktree branched from an explicit Git ref (e.g.,
+    /// `origin/main`) without touching the canonical checkout's working tree
+    /// or currently checked-out branch.
+    pub async fn create_worktree_from_ref_owned(
+        &self,
+        repo_name: &str,
+        id: Uuid,
+        base_ref: &str,
+        merge_target: &str,
+        branch_prefix: &str,
+        node_id: Option<Uuid>,
+    ) -> anyhow::Result<WorkspaceRecord> {
+        validate_repo_name(repo_name)?;
+        let repo_path = self.repos_root.join(repo_name);
+        if !repo_path.is_dir() {
+            anyhow::bail!("repo does not exist: {}", repo_path.display());
+        }
+        if !git::is_git_repo(&repo_path) {
+            anyhow::bail!(
+                "isolated workspace requires a git repo: {}",
+                repo_path.display()
+            );
+        }
+
+        let base_sha = rev_parse(&repo_path, base_ref)
+            .await
+            .with_context(|| format!("resolve base ref `{base_ref}` in {repo_name}"))?;
+        let short = id.simple().to_string();
+        let short = &short[..12];
+        let branch_name = format!("{branch_prefix}/{}/{}", branch_component(repo_name), short);
+        let workspace_path = self.workspaces_root.join(repo_name).join(id.to_string());
+        if workspace_path.exists() {
+            anyhow::bail!(
+                "workspace path already exists: {}",
+                workspace_path.display()
+            );
+        }
+        if let Some(parent) = workspace_path.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .with_context(|| format!("create workspace parent {}", parent.display()))?;
+        }
+
+        run_git_checked(
+            &repo_path,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                &branch_name,
+                workspace_path.to_string_lossy().as_ref(),
+                &base_sha,
+            ],
+        )
+        .await
+        .with_context(|| format!("create git worktree {}", workspace_path.display()))?;
+
+        sqlx::query(
+            "INSERT INTO workspaces \
+                (id, repo_name, kind, path, branch_name, base_ref, base_sha, merge_target, \
+                 state, next_status_at, created_at, updated_at, node_id) \
+             VALUES ($1, $2, 'worktree', $3, $4, $5, $6, $7, 'active', NOW(), NOW(), NOW(), $8)",
+        )
+        .bind(id)
+        .bind(repo_name)
+        .bind(workspace_path.to_string_lossy().as_ref())
+        .bind(&branch_name)
+        .bind(base_ref)
+        .bind(&base_sha)
+        .bind(merge_target)
+        .bind(node_id)
+        .execute(&self.pool)
+        .await
+        .with_context(|| format!("insert worktree workspace for {repo_name}"))?;
+
+        self.load_workspace(id).await
+    }
+
     pub async fn reconcile_due_once(&self, limit: i64) -> anyhow::Result<usize> {
         let _lifecycle_guard = self.lifecycle_gate.read().await;
         let rows: Vec<(Uuid, String)> = sqlx::query_as(

@@ -33,6 +33,27 @@
   color: var(--accent);
 }
 
+.rail__icon--badged {
+  position: relative;
+}
+
+.rail__badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--crit-mark);
+  color: var(--canvas-0);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: var(--w-600);
+  line-height: 13px;
+  text-align: center;
+}
+
 .rail__repos {
   display: flex;
   flex-direction: column;

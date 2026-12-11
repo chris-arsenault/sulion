@@ -12,6 +12,7 @@ interface RailProps {
   pinned: boolean;
   onTogglePinned: () => void;
   onOpenMonitor: () => void;
+  onOpenNotifications: () => void;
   onOpenSecrets: () => void;
   onOpenPalette: () => void;
 }
@@ -23,16 +24,22 @@ export function Rail({
   pinned,
   onTogglePinned,
   onOpenMonitor,
+  onOpenNotifications,
   onOpenSecrets,
   onOpenPalette,
 }: RailProps) {
-  const { repos, metaRepos, sessions, isUnread } = useSessions(
+  const { repos, metaRepos, sessions, notifications, isUnread } = useSessions(
     useShallow((store) => ({
       repos: store.repos,
       metaRepos: store.metaRepos,
       sessions: store.sessions,
+      notifications: store.notifications,
       isUnread: store.isUnread,
     })),
+  );
+  const openNotificationCount = useMemo(
+    () => notifications.filter((item) => item.state === "open").length,
+    [notifications],
   );
   const repoStates = useRepos((store) => store.repos);
 
@@ -139,6 +146,33 @@ export function Rail({
           aria-label="Open overview"
         >
           <Icon name="activity" size={14} />
+        </button>
+      </Tooltip>
+
+      <Tooltip
+        label={
+          openNotificationCount > 0
+            ? `Attention & Maintenance (${openNotificationCount} open)`
+            : "Attention & Maintenance"
+        }
+        placement="right"
+      >
+        <button
+          type="button"
+          className="rail__icon rail__icon--badged"
+          onClick={onOpenNotifications}
+          aria-label={
+            openNotificationCount > 0
+              ? `Open notifications (${openNotificationCount} open)`
+              : "Open notifications"
+          }
+        >
+          <Icon name="bell" size={14} />
+          {openNotificationCount > 0 && (
+            <span className="rail__badge" aria-hidden="true">
+              {openNotificationCount > 9 ? "9+" : openNotificationCount}
+            </span>
+          )}
         </button>
       </Tooltip>
 

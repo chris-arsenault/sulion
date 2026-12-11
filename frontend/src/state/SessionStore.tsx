@@ -21,6 +21,7 @@ import type {
   CreateSessionRequest,
   MetaRepoView,
   NodeView,
+  NotificationView,
   PlanSummaryView,
   RepoView,
   SessionView,
@@ -58,6 +59,7 @@ export interface SessionStore {
   workspaces: WorkspaceView[];
   stats: StatsResponse | null;
   plans: PlanSummaryView[];
+  notifications: NotificationView[];
   selectedSessionId: string | null;
   lastError: string | null;
   sessionsLoaded: boolean;
@@ -96,6 +98,7 @@ function initialState(): Pick<
   | "workspaces"
   | "stats"
   | "plans"
+  | "notifications"
   | "selectedSessionId"
   | "lastError"
   | "sessionsLoaded"
@@ -111,6 +114,7 @@ function initialState(): Pick<
     workspaces: [],
     stats: null,
     plans: [],
+    notifications: [],
     selectedSessionId: readSessionIdFromUrl(),
     lastError: null,
     sessionsLoaded: false,
@@ -135,6 +139,7 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
           const workspaces = Array.isArray(data.workspaces) ? data.workspaces : [];
           const stats = data.stats ?? null;
           const plans = Array.isArray(data.plans) ? data.plans : [];
+          const notifications = Array.isArray(data.notifications) ? data.notifications : [];
           set((state) => {
             const sameNodes = sameJson(state.nodes, nodes);
             const sameSessions = sameJson(state.sessions, sessions);
@@ -143,6 +148,7 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
             const sameWorkspaces = sameJson(state.workspaces, workspaces);
             const sameStats = sameJson(state.stats, stats);
             const samePlans = sameJson(state.plans, plans);
+            const sameNotifications = sameJson(state.notifications, notifications);
             if (
               sameNodes &&
               sameSessions &&
@@ -151,6 +157,7 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
               sameWorkspaces &&
               sameStats &&
               samePlans &&
+              sameNotifications &&
               state.sessionsLoaded &&
               state.lastError == null
             ) {
@@ -164,6 +171,7 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
               workspaces: sameWorkspaces ? state.workspaces : workspaces,
               stats: sameStats ? state.stats : stats,
               plans: samePlans ? state.plans : plans,
+              notifications: sameNotifications ? state.notifications : notifications,
               lastError: null,
               sessionsLoaded: true,
             };

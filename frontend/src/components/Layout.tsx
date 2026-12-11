@@ -7,6 +7,7 @@ import { Rail } from "./Rail";
 import { Sidebar } from "./Sidebar";
 import { WorkArea } from "./WorkArea";
 import { FuturePromptsModal } from "./FuturePromptsModal";
+import { NotificationsModal } from "./NotificationsModal";
 import { SubmittedPromptsModal } from "./SubmittedPromptsModal";
 import { PlanModal } from "./PlanModal";
 import { MetricsPane } from "./MetricsPane";
@@ -76,6 +77,7 @@ export function Layout() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [monitorOverlayOpen, setMonitorOverlayOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [monitorView, setMonitorView] = useState<MonitorOverlayView>("overview");
   const [futurePromptsSessionId, setFuturePromptsSessionId] = useState<string | null>(null);
   const [submittedPromptsSessionId, setSubmittedPromptsSessionId] = useState<string | null>(
@@ -215,6 +217,11 @@ export function Layout() {
     openTabRef.current({ kind: "monitor" }, "top");
     setDrawerOpen(false);
   }, []);
+  const openNotifications = useCallback(() => {
+    setNotificationsOpen(true);
+    setDrawerOpen(false);
+  }, []);
+  const closeNotifications = useCallback(() => setNotificationsOpen(false), []);
   const closePalette = useCallback(() => setPaletteOpen(false), []);
   const closeMonitorOverlay = useCallback(() => setMonitorOverlayOpen(false), []);
   const closeFuturePrompts = useCallback(() => setFuturePromptsSessionId(null), []);
@@ -283,6 +290,7 @@ export function Layout() {
           phaseId={planTarget?.phaseId}
           onClose={closePlan}
         />
+        <NotificationsModal open={notificationsOpen} onClose={closeNotifications} />
       </div>
     );
   }
@@ -298,6 +306,7 @@ export function Layout() {
         pinned={pinned}
         onTogglePinned={toggleSidebar}
         onOpenMonitor={openMonitor}
+        onOpenNotifications={openNotifications}
         onOpenSecrets={openSecrets}
         onOpenPalette={openPalette}
       />
@@ -349,6 +358,7 @@ export function Layout() {
         phaseId={planTarget?.phaseId}
         onClose={closePlan}
       />
+      <NotificationsModal open={notificationsOpen} onClose={closeNotifications} />
     </div>
   );
 }
