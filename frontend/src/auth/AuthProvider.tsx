@@ -16,6 +16,13 @@ import {
   type SignInResult,
 } from "./cognito";
 import {
+  beginHostedSignIn,
+  completeHostedSignIn,
+  endHostedSession,
+  isHostedSignInAvailable,
+  isHostedSignInCallback,
+} from "./hosted";
+import {
   AuthContext,
   type AuthContextValue,
   type AuthState,
@@ -42,11 +49,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     let retry: ReturnType<typeof setTimeout> | null = null;
     let delay = 1000;
-    const generation = getAuthGeneration();
+    let generation = getAuthGeneration();
     if (!isAuthConfigured()) {
       setState({ kind: "disabled" });
       return;
     }
+    const start = async () => {
+      if (isHostedSignInCallback()) {
+        try {
+          await completeHostedSignIn();
+        } catch (err) {
+          if (cancelled) return;
+          setState({ kind: "anonymous", error: err instanceof Error ? err.message : "sign-in failed" });
+          return;
+        }
+        generation = getAuthGeneration();
+      }
+      await checkSession();
+    };
     const checkSession = async () => {
       if (cancelled || generation !== getAuthGeneration()) return;
       try {
@@ -66,7 +86,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
     };
-    void checkSession();
+    void start();
     return () => {
       cancelled = true;
       if (retry !== null) clearTimeout(retry);
@@ -126,6 +146,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         signOut();
         setLogoutError(null);
         setState({ kind: "anonymous", error: null });
+        endHostedSession();
       },
       logoutPending,
       async logoutAllDevices() {
@@ -137,6 +158,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (generation !== getAuthGeneration()) return;
           signOut();
           setState({ kind: "anonymous", error: null });
+          endHostedSession();
         } catch (error) {
           if (generation === getAuthGeneration()) {
             setLogoutError(error instanceof Error ? error.message : "Sign-out failed. Try again.");
@@ -224,6 +246,17 @@ function LoginScreen({
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [hostedError, setHostedError] = useState<string | null>(null);
+  const hosted = configured && isHostedSignInAvailable();
+
+  const startHosted = useCallback(() => {
+    setSubmitting(true);
+    setHostedError(null);
+    beginHostedSignIn().catch((err: unknown) => {
+      setHostedError(err instanceof Error ? err.message : "sign-in failed");
+      setSubmitting(false);
+    });
+  }, []);
 
   const submit = useCallback(
     async (ev: React.FormEvent<HTMLFormElement>) => {
@@ -260,6 +293,18 @@ function LoginScreen({
           </div>
         )}
         {error && <div className="auth-card__error">{error}</div>}
+        {hostedError && <div className="auth-card__error">{hostedError}</div>}
+        {hosted && <>
+          <button
+            type="button"
+            className="auth-card__submit"
+            onClick={startHosted}
+            disabled={submitting}
+          >
+            sign in with Ahara
+          </button>
+          <p className="auth-card__copy">Or, if Ahara sign-in is unavailable, use your password:</p>
+        </>}
         <label className="auth-card__field">
           <span>Username or email</span>
           <input

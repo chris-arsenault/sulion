@@ -134,6 +134,16 @@ async function authHeaders(
   return headers;
 }
 
+// Posts a form to the Ahara pool's OAuth token endpoint (auth/hosted.ts). It is
+// another origin and takes no Sulion credentials.
+export function postOAuthTokenForm(tokenUrl: string, form: URLSearchParams): Promise<Response> {
+  return fetch(tokenUrl, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: form.toString(),
+  });
+}
+
 export async function authFetch(
   url: string,
   init?: RequestInit,

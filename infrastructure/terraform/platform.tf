@@ -5,14 +5,22 @@ module "ctx" {
 }
 
 resource "aws_cognito_user_pool_client" "sulion" {
-  name                    = local.cognito_client_name
-  user_pool_id            = module.ctx.cognito.user_pool_id
-  generate_secret         = false
-  explicit_auth_flows     = ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH", "ALLOW_USER_SRP_AUTH"]
-  access_token_validity   = 5
-  id_token_validity       = 5
-  refresh_token_validity  = 30
-  enable_token_revocation = true
+  name                = local.cognito_client_name
+  user_pool_id        = module.ctx.cognito.user_pool_id
+  generate_secret     = false
+  explicit_auth_flows = ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH", "ALLOW_USER_SRP_AUTH"]
+  # Managed login (frontend/src/auth/hosted.ts): one Ahara session across apps.
+  # The SRP flow above stays as the fallback sign-in.
+  allowed_oauth_flows                  = ["code"]
+  allowed_oauth_flows_user_pool_client = true
+  allowed_oauth_scopes                 = ["openid", "email", "profile"]
+  callback_urls                        = ["https://${local.public_hostname}/"]
+  logout_urls                          = ["https://${local.public_hostname}/"]
+  supported_identity_providers         = ["COGNITO"]
+  access_token_validity                = 5
+  id_token_validity                    = 5
+  refresh_token_validity               = 30
+  enable_token_revocation              = true
   token_validity_units {
     access_token  = "minutes"
     id_token      = "minutes"
