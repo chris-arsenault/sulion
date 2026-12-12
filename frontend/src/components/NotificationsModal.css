@@ -50,6 +50,15 @@
   font-size: var(--t-meta);
 }
 
+.nm__notice {
+  color: var(--text-hi);
+  background: color-mix(in oklab, var(--accent) 14%, var(--canvas-2));
+  border: 1px solid color-mix(in oklab, var(--accent) 35%, transparent);
+  border-radius: var(--r-1);
+  padding: 8px 10px;
+  font-size: var(--t-meta);
+}
+
 .nm__empty {
   color: var(--text-lo);
   font-style: italic;

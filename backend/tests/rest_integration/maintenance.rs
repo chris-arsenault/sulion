@@ -254,3 +254,199 @@ async fn notifications_and_maintenance_eligibility_lifecycle() {
     assert_eq!(paused["rollouts"][0]["status"], "paused");
     assert_eq!(paused["rollouts"][0]["pause_reason"], "hold");
 }
+
+#[tokio::test]
+async fn maintenance_notification_resolve_cleans_worktree_respects_live_pty_and_retries() {
+    let h = Harness::new().await;
+    let pool = &h.state.pool;
+
+    // Seed a real git repo with an initial commit so worktrees can be created.
+    let resp = h
+        .client
+        .post(format!("{}/api/repos", h.base))
+        .json(&json!({"name": "ci-repo"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::CREATED);
+    let dir = h.repos_root().join("ci-repo");
+    for args in [
+        vec!["config", "user.email", "test@sulion.local"],
+        vec!["config", "user.name", "Sulion Test"],
+        vec![
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:chris-arsenault/ci-repo.git",
+        ],
+        vec!["commit", "--allow-empty", "-m", "seed"],
+    ] {
+        let status = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args(&args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    // Create two preserved maintenance worktrees via WorkspaceManager.
+    let node_id = h.runtime.node_id();
+    let wt1 = h
+        .runtime
+        .workspace_state()
+        .create_worktree_from_ref_owned(
+            "ci-repo",
+            Uuid::new_v4(),
+            "HEAD",
+            "main",
+            "sulion/maint",
+            Some(node_id),
+        )
+        .await
+        .unwrap();
+    let wt2 = h
+        .runtime
+        .workspace_state()
+        .create_worktree_from_ref_owned(
+            "ci-repo",
+            Uuid::new_v4(),
+            "HEAD",
+            "main",
+            "sulion/maint",
+            Some(node_id),
+        )
+        .await
+        .unwrap();
+
+    // Seed blocked maintenance runs for both worktrees (2 blocked runs in 24h -> trips breaker).
+    let run1 = Uuid::new_v4();
+    let run2 = Uuid::new_v4();
+    let run_url = "https://github.com/chris-arsenault/ci-repo/actions/runs/999001";
+    for (run_id, wid, key) in [
+        (run1, wt1.id, format!("ci:ci-repo:{run_url}")),
+        (
+            run2,
+            wt2.id,
+            "ci:ci-repo:https://github.com/chris-arsenault/ci-repo/actions/runs/999002".to_owned(),
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO maintenance_runs (
+                 id, bot_kind, repo_name, trigger_reason, trigger_key,
+                 workspace_id, status, actions_run_url, finished_at
+             )
+             VALUES ($1, 'ci_heal', 'ci-repo', 'red CI', $2, $3, 'blocked', $4, NOW())",
+        )
+        .bind(run_id)
+        .bind(&key)
+        .bind(wid)
+        .bind(run_url)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    // Attach a live PTY to wt2 so resolving wt2's notification MUST preserve wt2.
+    let pty_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO pty_sessions (id, repo, workspace_id, working_dir, state, created_at)
+         VALUES ($1, 'ci-repo', $2, $3, 'live', NOW())",
+    )
+    .bind(pty_id)
+    .bind(wt2.id)
+    .bind(wt2.path.to_string_lossy().as_ref())
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let n1 = notifications::create_or_update(
+        pool,
+        CreateNotification {
+            kind: "ci_heal_blocked".to_owned(),
+            severity: NotificationSeverity::ActionRequired,
+            repo_name: Some("ci-repo".to_owned()),
+            workspace_id: Some(wt1.id),
+            session_uuid: None,
+            run_url: Some(run_url.to_owned()),
+            brain_memory_id: None,
+            title: "CI blocked on ci-repo".to_owned(),
+            summary: "Secret expired".to_owned(),
+            details_json: json!({ "run_id": run1, "bot_kind": "ci_heal" }),
+            dedupe_key: Some("maint:ci:ci-repo:1".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    let n2 = notifications::create_or_update(
+        pool,
+        CreateNotification {
+            kind: "ci_heal_blocked".to_owned(),
+            severity: NotificationSeverity::ActionRequired,
+            repo_name: Some("ci-repo".to_owned()),
+            workspace_id: Some(wt2.id),
+            session_uuid: None,
+            run_url: Some(run_url.to_owned()),
+            brain_memory_id: None,
+            title: "CI blocked with live PTY".to_owned(),
+            summary: "Human investigating".to_owned(),
+            details_json: json!({ "run_id": run2, "bot_kind": "ci_heal" }),
+            dedupe_key: Some("maint:ci:ci-repo:2".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+
+    // 1. Resolve n2 while a live PTY is attached -> wt2 MUST stay active.
+    let resolved_n2: serde_json::Value = h
+        .client
+        .post(format!("{}/api/notifications/{}/state", h.base, n2.id))
+        .json(&json!({ "state": "resolved" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(resolved_n2["state"], "resolved");
+    assert_eq!(resolved_n2["workspace_id"], wt2.id.to_string());
+    assert!(wt2.path.exists());
+
+    // Once the PTY exits, list_reapable_maintenance_workspaces picks up wt2.
+    sqlx::query("UPDATE pty_sessions SET state = 'dead' WHERE id = $1")
+        .bind(pty_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    let reapable = sulion::maintenance::retry::list_reapable_maintenance_workspaces(pool)
+        .await
+        .unwrap();
+    assert!(reapable.contains(&wt2.id));
+    assert!(!reapable.contains(&wt1.id));
+
+    // 2. Retry n1 via POST /api/notifications/:id/retry -> cleans wt1, clears breaker/dedupe, queues retry.
+    let retry_resp: serde_json::Value = h
+        .client
+        .post(format!("{}/api/notifications/{}/retry", h.base, n1.id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(retry_resp["notification"]["state"], "resolved");
+    assert!(retry_resp["notification"]["workspace_id"].is_null());
+    assert_eq!(retry_resp["workspace_cleaned"], true);
+    assert_eq!(retry_resp["retry_request"]["bot_kind"], "ci_heal");
+    assert_eq!(retry_resp["retry_request"]["repo_name"], "ci-repo");
+    assert_eq!(retry_resp["retry_request"]["run_url"], run_url);
+    assert!(!wt1.path.exists());
+
+    // Breaker is cleared because prior blocked runs were transitioned to 'retried'.
+    let breaker = sulion::maintenance::is_breaker_tripped_for(pool, "ci-repo", "ci_heal")
+        .await
+        .unwrap();
+    assert!(
+        breaker.is_none(),
+        "expected breaker cleared, got {breaker:?}"
+    );
+}

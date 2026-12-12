@@ -216,6 +216,20 @@ pub async fn list_active_for_app_state(pool: &Pool) -> anyhow::Result<Vec<Notifi
     .await
 }
 
+pub async fn get(pool: &Pool, id: Uuid) -> anyhow::Result<Option<NotificationView>> {
+    let row: Option<NotificationView> = sqlx::query_as(
+        "SELECT id, kind, severity, repo_name, workspace_id, session_uuid,
+                run_url, brain_memory_id, title, summary, details_json,
+                dedupe_key, state, created_at, updated_at, resolved_at
+           FROM notifications
+          WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
 pub async fn update_state(
     pool: &Pool,
     id: Uuid,

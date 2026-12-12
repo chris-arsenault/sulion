@@ -224,6 +224,7 @@ pub async fn run_next_step(runner: &MaintenanceRunner) -> anyhow::Result<Option<
                 trigger_key: format!("rollout:{}:{target_repo}", rollout.id),
                 brief,
                 dedupe_key: format!("maint:rollout:{}:{target_repo}", rollout.id),
+                run_url: None,
                 brain_memory_id: rollout.brain_memory_id,
             })
             .await?;
@@ -246,6 +247,51 @@ pub async fn run_next_step(runner: &MaintenanceRunner) -> anyhow::Result<Option<
     }
 
     Ok(None)
+}
+
+/// Resets a blocked/failed ecosystem rollout target for `repo_name` back to
+/// `pending` (unpausing the rollout if paused) and executes the next step.
+pub async fn retry_for_repo(
+    runner: &MaintenanceRunner,
+    repo_name: &str,
+    prior_run_id: Option<Uuid>,
+) -> anyhow::Result<Option<RunOutcome>> {
+    let rollout_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT rollout_id
+           FROM maintenance_rollout_targets
+          WHERE repo_name = $1
+            AND (run_id = $2 OR status IN ('blocked', 'failed'))
+          ORDER BY updated_at DESC
+          LIMIT 1",
+    )
+    .bind(repo_name)
+    .bind(prior_run_id)
+    .fetch_optional(runner.pool())
+    .await?;
+
+    if let Some(rollout_id) = rollout_id {
+        sqlx::query(
+            "UPDATE maintenance_rollout_targets
+                SET status = 'pending', note = NULL, updated_at = NOW()
+              WHERE rollout_id = $1 AND repo_name = $2",
+        )
+        .bind(rollout_id)
+        .bind(repo_name)
+        .execute(runner.pool())
+        .await?;
+        sqlx::query(
+            "UPDATE maintenance_rollouts
+                SET status = CASE WHEN canary_verified_at IS NULL THEN 'canary' ELSE 'active' END,
+                    pause_reason = NULL,
+                    updated_at = NOW()
+              WHERE id = $1 AND status = 'paused'",
+        )
+        .bind(rollout_id)
+        .execute(runner.pool())
+        .await?;
+    }
+
+    run_next_step(runner).await
 }
 
 async fn sync_rollout_targets(

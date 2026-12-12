@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   getMaintenanceStatus,
   listNotifications,
+  retryNotificationBot,
   setMaintenanceRepoMute,
   updateMaintenanceRolloutStatus,
   updateNotificationState,
@@ -20,6 +21,25 @@ import "./NotificationsModal.css";
 
 type ModalTab = "attention" | "maintenance";
 
+function isRetryableNotification(item: NotificationView): boolean {
+  if (!item.repo_name) return false;
+  if (item.state !== "open" && item.state !== "acknowledged") return false;
+  const botKind = item.details_json?.bot_kind;
+  if (
+    botKind === "ci_heal" ||
+    botKind === "package_updates" ||
+    botKind === "ecosystem_port"
+  ) {
+    return true;
+  }
+  return (
+    item.kind.startsWith("ci_heal") ||
+    item.kind.startsWith("package_update") ||
+    item.kind.startsWith("ecosystem_port") ||
+    item.kind === "maintenance_ci_regression"
+  );
+}
+
 export function NotificationsModal({
   open,
   onClose,
@@ -33,6 +53,7 @@ export function NotificationsModal({
   const [maintenance, setMaintenance] = useState<MaintenanceStatusView | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const createSession = useSessions((store) => store.createSession);
   const refreshAppState = useSessions((store) => store.refresh);
 
@@ -55,6 +76,7 @@ export function NotificationsModal({
     if (!open) {
       setBusyId(null);
       setError(null);
+      setNotice(null);
       return;
     }
     void load();
@@ -63,11 +85,33 @@ export function NotificationsModal({
   const setNotificationState = useCallback(
     async (id: string, state: NotificationState) => {
       setBusyId(id);
+      setNotice(null);
       try {
         await updateNotificationState(id, state);
         await Promise.all([load(), refreshAppState()]);
       } catch (err) {
         setError(err instanceof Error ? err.message : "update failed");
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [load, refreshAppState],
+  );
+
+  const retryBot = useCallback(
+    async (item: NotificationView) => {
+      setBusyId(item.id);
+      setNotice(null);
+      try {
+        const res = await retryNotificationBot(item.id);
+        setNotice(
+          `Queued ${res.retry_request.bot_kind} retry for ${res.retry_request.repo_name}${
+            res.workspace_cleaned ? " (cleaned old worktree)" : ""
+          }.`,
+        );
+        await Promise.all([load(), refreshAppState()]);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "retry failed");
       } finally {
         setBusyId(null);
       }
@@ -200,6 +244,7 @@ export function NotificationsModal({
         </div>
 
         {error && <div className="nm__error">{error}</div>}
+        {notice && <div className="nm__notice">{notice}</div>}
 
         {tab === "attention" ? (
           notifications.length === 0 ? (
@@ -258,6 +303,17 @@ export function NotificationsModal({
                         <Icon name="link" size={12} />
                         <span>Actions Run</span>
                       </a>
+                    )}
+                    {isRetryableNotification(item) && (
+                      <button
+                        type="button"
+                        className="nm__btn"
+                        disabled={busyId === item.id}
+                        onClick={() => void retryBot(item)}
+                      >
+                        <Icon name="refresh-cw" size={12} />
+                        <span>Retry Bot</span>
+                      </button>
                     )}
                     {item.state === "open" && (
                       <button

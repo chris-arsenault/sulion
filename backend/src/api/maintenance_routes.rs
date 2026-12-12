@@ -8,12 +8,16 @@ use axum::{
     routing::{get, post, put},
     Json, Router,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::node_proxy;
 use super::routes::{ApiError, ApiResult};
 use crate::maintenance::{self, MaintenanceStatusView};
+use crate::node_protocol::NodeRequestKind;
+use crate::node_runtime::ResourceRequest;
 use crate::notifications::{self, ListNotificationsQuery, NotificationState, NotificationView};
+use crate::worktree::DeleteWorkspaceOptions;
 use crate::AppState;
 
 pub(super) fn router() -> Router<Arc<AppState>> {
@@ -23,6 +27,7 @@ pub(super) fn router() -> Router<Arc<AppState>> {
             "/api/notifications/:id/state",
             post(update_notification_state),
         )
+        .route("/api/notifications/:id/retry", post(retry_notification_bot))
         .route("/api/maintenance/status", get(maintenance_status))
         .route("/api/maintenance/repos/:repo/mute", put(set_repo_mute))
         .route(
@@ -51,11 +56,105 @@ async fn update_notification_state(
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateNotificationStateReq>,
 ) -> ApiResult<Json<NotificationView>> {
-    let updated = notifications::update_state(&state.pool, id, body.state)
+    let mut updated = notifications::update_state(&state.pool, id, body.state)
         .await
         .map_err(ApiError::Internal)?
         .ok_or(ApiError::NotFound)?;
+
+    if matches!(
+        body.state,
+        NotificationState::Resolved | NotificationState::Dismissed
+    ) {
+        if let Some(workspace_id) = updated.workspace_id {
+            if try_cleanup_maintenance_workspace(&state, workspace_id).await {
+                updated.workspace_id = None;
+            }
+        }
+    }
     Ok(Json(updated))
+}
+
+#[derive(Serialize)]
+struct RetryNotificationResponse {
+    notification: NotificationView,
+    retry_request: maintenance::retry::RetryRequestView,
+    workspace_cleaned: bool,
+}
+
+async fn retry_notification_bot(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<RetryNotificationResponse>> {
+    let existing = notifications::get(&state.pool, id)
+        .await
+        .map_err(ApiError::Internal)?
+        .ok_or(ApiError::NotFound)?;
+    let prior_workspace_id = existing.workspace_id;
+
+    let (mut notification, retry_request) =
+        maintenance::retry::queue_retry_for_notification(&state.pool, &existing)
+            .await
+            .map_err(|err| ApiError::BadRequest(err.to_string()))?;
+
+    let mut workspace_cleaned = false;
+    if let Some(workspace_id) = prior_workspace_id {
+        if try_cleanup_maintenance_workspace(&state, workspace_id).await {
+            notification.workspace_id = None;
+            workspace_cleaned = true;
+        }
+    }
+
+    Ok(Json(RetryNotificationResponse {
+        notification,
+        retry_request,
+        workspace_cleaned,
+    }))
+}
+
+/// Best-effort deletion of a preserved `sulion/maint*` worktree once its
+/// notification is closed and no live PTY is attached. Never deletes human
+/// workspaces and never fails the caller if the dev node is offline.
+async fn try_cleanup_maintenance_workspace(state: &Arc<AppState>, workspace_id: Uuid) -> bool {
+    let safe = match maintenance::retry::can_safely_cleanup_maintenance_workspace(
+        &state.pool,
+        workspace_id,
+    )
+    .await
+    {
+        Ok(safe) => safe,
+        Err(err) => {
+            tracing::warn!(%workspace_id, %err, "check maintenance workspace cleanup safety failed");
+            return false;
+        }
+    };
+    if !safe {
+        return false;
+    }
+
+    let node_id = match node_proxy::workspace_node(state, workspace_id).await {
+        Ok(id) => id,
+        Err(err) => {
+            tracing::debug!(%workspace_id, ?err, "skip immediate maintenance workspace cleanup; dev-node reaper will collect");
+            return false;
+        }
+    };
+    let payload = match serde_json::to_value((
+        ResourceRequest { id: workspace_id },
+        DeleteWorkspaceOptions {
+            force: true,
+            delete_branch: true,
+        },
+    )) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    match node_proxy::request(state, node_id, NodeRequestKind::WorkspaceDelete, payload).await {
+        Ok(_) => true,
+        Err(err) => {
+            tracing::warn!(%workspace_id, ?err, "immediate maintenance workspace cleanup failed; dev-node reaper will retry");
+            false
+        }
+    }
 }
 
 async fn maintenance_status(

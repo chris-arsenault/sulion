@@ -336,6 +336,18 @@ export interface NotificationView {
   resolved_at: string | null;
 }
 
+export interface RetryNotificationResponse {
+  notification: NotificationView;
+  retry_request: {
+    id: string;
+    bot_kind: string;
+    repo_name: string;
+    run_url: string | null;
+    requested_at: string;
+  };
+  workspace_cleaned: boolean;
+}
+
 export interface RepoEligibilityView {
   repo_name: string;
   path: string;

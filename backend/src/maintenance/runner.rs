@@ -86,6 +86,7 @@ pub struct RunSpec {
     pub trigger_key: String,
     pub brief: String,
     pub dedupe_key: String,
+    pub run_url: Option<String>,
     pub brain_memory_id: Option<Uuid>,
 }
 
@@ -216,9 +217,10 @@ impl MaintenanceRunner {
         sqlx::query(
             "INSERT INTO maintenance_runs (
                  id, bot_kind, repo_name, trigger_reason, trigger_key,
-                 workspace_id, cognition_session_uuid, job_id, status, base_sha
+                 workspace_id, cognition_session_uuid, job_id, status, base_sha,
+                 actions_run_url
              )
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'running', $9)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'running', $9, $10)",
         )
         .bind(run_id)
         .bind(spec.bot_kind.as_str())
@@ -229,6 +231,7 @@ impl MaintenanceRunner {
         .bind(session_uuid)
         .bind(job.id())
         .bind(&base_sha)
+        .bind(&spec.run_url)
         .execute(&self.pool)
         .await?;
 
@@ -291,7 +294,7 @@ impl MaintenanceRunner {
                 repo_name: Some(spec.repo_name.clone()),
                 workspace_id: Some(workspace_id),
                 session_uuid: Some(session_uuid),
-                run_url: None,
+                run_url: spec.run_url.clone(),
                 brain_memory_id: spec.brain_memory_id,
                 title: format!(
                     "Maintenance bot failed on {} ({})",
@@ -299,7 +302,10 @@ impl MaintenanceRunner {
                     spec.bot_kind.as_str()
                 ),
                 summary: err_msg,
-                details_json: json!({ "run_id": run_id }),
+                details_json: json!({
+                    "run_id": run_id,
+                    "bot_kind": spec.bot_kind.as_str(),
+                }),
                 dedupe_key: Some(spec.dedupe_key.clone()),
             },
         )
@@ -434,7 +440,7 @@ impl MaintenanceRunner {
                 repo_name: Some(spec.repo_name.clone()),
                 workspace_id: Some(workspace_id),
                 session_uuid: Some(session_uuid),
-                run_url: None,
+                run_url: spec.run_url.clone(),
                 brain_memory_id: spec.brain_memory_id,
                 title: attention.title,
                 summary: attention.summary.clone(),
@@ -562,29 +568,15 @@ impl MaintenanceRunner {
                 }))
                 .execute(&self.pool)
                 .await?;
-                notifications::create_or_update(
+                super::retry::notify_push_gate_blocked(
                     &self.pool,
-                    CreateNotification {
-                        kind: format!("{}_gate_blocked", spec.bot_kind.as_str()),
-                        severity: NotificationSeverity::ActionRequired,
-                        repo_name: Some(spec.repo_name.clone()),
-                        workspace_id: Some(workspace_id),
-                        session_uuid: Some(session_uuid),
-                        run_url: None,
-                        brain_memory_id: spec.brain_memory_id,
-                        title: format!(
-                            "Push gate blocked {} on {}",
-                            spec.bot_kind.as_str(),
-                            spec.repo_name
-                        ),
-                        summary: reason.clone(),
-                        details_json: json!({
-                            "run_id": run_id,
-                            "head_sha": head_sha,
-                            "inspection": inspection,
-                        }),
-                        dedupe_key: Some(spec.dedupe_key.clone()),
-                    },
+                    run_id,
+                    session_uuid,
+                    workspace_id,
+                    spec,
+                    &reason,
+                    &head_sha,
+                    &inspection,
                 )
                 .await?;
                 Ok(RunOutcome {
@@ -599,6 +591,17 @@ impl MaintenanceRunner {
                 })
             }
         }
+    }
+
+    /// Removes preserved `sulion/maint*` worktrees whose notification has been
+    /// closed (or whose run finished/crashed) and that have no live PTY attached.
+    pub async fn reap_stale_maintenance_worktrees(&self) -> anyhow::Result<usize> {
+        let ids = super::retry::list_reapable_maintenance_workspaces(&self.pool).await?;
+        let count = ids.len();
+        for workspace_id in ids {
+            self.cleanup_worktree(workspace_id).await;
+        }
+        Ok(count)
     }
 
     async fn cleanup_worktree(&self, workspace_id: Uuid) {

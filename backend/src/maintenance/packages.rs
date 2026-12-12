@@ -198,6 +198,35 @@ pub async fn run_next_due(runner: &MaintenanceRunner) -> anyhow::Result<Option<R
             trigger_key: format!("pkg:{repo_name}:{today}"),
             brief,
             dedupe_key: format!("maint:pkg:{repo_name}"),
+            run_url: None,
+            brain_memory_id: None,
+        })
+        .await
+}
+
+/// Executes an explicit operator-triggered package-update retry on `repo_name`.
+pub async fn run_for_repo(
+    runner: &MaintenanceRunner,
+    repo_name: &str,
+) -> anyhow::Result<Option<RunOutcome>> {
+    let eco = detect_ecosystems(&runner.repos_root().join(repo_name));
+    if !eco.has_any_packages() {
+        return Ok(None);
+    }
+    let brief = build_package_update_brief(repo_name, &eco);
+    let now = Utc::now().format("%Y-%m-%dT%H:%M");
+    runner
+        .execute(RunSpec {
+            bot_kind: BotKind::PackageUpdates,
+            repo_name: repo_name.to_owned(),
+            trigger_reason: format!(
+                "operator-requested package update retry ({})",
+                eco.tags().join(", ")
+            ),
+            trigger_key: format!("pkg:{repo_name}:retry:{now}"),
+            brief,
+            dedupe_key: format!("maint:pkg:{repo_name}"),
+            run_url: None,
             brain_memory_id: None,
         })
         .await

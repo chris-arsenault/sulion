@@ -14,6 +14,7 @@ pub mod eligibility;
 pub mod gate;
 pub mod mcp;
 pub mod packages;
+pub mod retry;
 pub mod runner;
 pub mod scheduler;
 

@@ -355,6 +355,40 @@ pub async fn run_next_red_ci_heal(
             trigger_key: format!("ci:{repo_name}:{run_url}"),
             brief,
             dedupe_key: format!("maint:ci:{repo_name}"),
+            run_url: Some(run_url),
+            brain_memory_id: None,
+        })
+        .await
+}
+
+/// Executes an explicit operator-triggered CI-heal retry on `repo_name`,
+/// bypassing the 2-hour grace delay while keeping human-PTY and push-gate
+/// safety checks intact.
+pub async fn run_ci_heal_for_repo(
+    runner: &MaintenanceRunner,
+    repo_name: &str,
+    requested_run_url: Option<&str>,
+) -> anyhow::Result<Option<RunOutcome>> {
+    let db_run_url: Option<String> =
+        sqlx::query_scalar("SELECT ci_run_url FROM repo_runtime_state WHERE repo_name = $1")
+            .bind(repo_name)
+            .fetch_optional(runner.pool())
+            .await?
+            .flatten();
+    let run_url = db_run_url
+        .or_else(|| requested_run_url.map(str::to_owned))
+        .unwrap_or_else(|| format!("https://github.com/chris-arsenault/{repo_name}/actions"));
+    let run_id_hint = extract_actions_run_id(&run_url);
+    let brief = build_ci_heal_brief(repo_name, &run_url, run_id_hint.as_deref());
+    runner
+        .execute(RunSpec {
+            bot_kind: BotKind::CiHeal,
+            repo_name: repo_name.to_owned(),
+            trigger_reason: format!("operator-requested CI heal retry ({run_url})"),
+            trigger_key: format!("ci:{repo_name}:{run_url}"),
+            brief,
+            dedupe_key: format!("maint:ci:{repo_name}"),
+            run_url: Some(run_url),
             brain_memory_id: None,
         })
         .await

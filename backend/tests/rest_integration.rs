@@ -38,7 +38,7 @@ async fn fresh_pool() -> db::Pool {
     let pool = db::connect(&url).await.expect("connect");
     db::run_migrations(&pool).await.expect("migrate");
     sqlx::query(
-        "TRUNCATE meta_repo_members, meta_repos, notifications, maintenance_repo_settings, \
+        "TRUNCATE meta_repo_members, meta_repos, maintenance_retry_requests, notifications, maintenance_repo_settings, \
          maintenance_rollout_targets, maintenance_rollouts, maintenance_runs, \
          brain_observations, brain_reconciliation_reviews, brain_recall_feedback, \
          brain_harness_file_links, brain_memories, brain_episodes, brain_inquiries, \

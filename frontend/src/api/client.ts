@@ -45,6 +45,7 @@ import type {
   MetricsResponse,
   NotificationState,
   NotificationView,
+  RetryNotificationResponse,
   DeploymentOutcome,
   DoraDeployment,
   DoraDeploymentCursor,
@@ -1137,6 +1138,15 @@ export function updateNotificationState(
       method: "POST",
       body: JSON.stringify({ state }),
     },
+  );
+}
+
+export function retryNotificationBot(
+  id: string,
+): Promise<RetryNotificationResponse> {
+  return request<RetryNotificationResponse>(
+    `/api/notifications/${encodeURIComponent(id)}/retry`,
+    { method: "POST" },
   );
 }
 

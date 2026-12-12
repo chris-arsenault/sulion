@@ -1,7 +1,12 @@
 //! Background maintenance scheduler running on the development node.
 //!
 //! Always enabled in production (no feature flags; skipped only under
-//! `cfg!(feature = "integration-tests")`). Every 15 minutes:
+//! `cfg!(feature = "integration-tests")`). Every 60 seconds:
+//! - Reaps orphaned `sulion/maint*` worktrees whose notifications are closed
+//!   and that have no live PTY attached.
+//! - Dispatches any explicit operator-triggered retry requests promptly.
+//!
+//! Every 15 minutes:
 //! 1. Reconciles GitHub Actions outcomes for pending bot pushes (trips circuit
 //!    breakers on regressions, promotes green Brain canaries).
 //! 2. Runs at most one maintenance task per tick in priority order:
@@ -10,7 +15,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
@@ -18,9 +23,10 @@ use crate::db::Pool;
 use crate::pty::PtyManager;
 use crate::worktree::WorkspaceManager;
 
-use super::{ci_heal, ecosystem, packages, MaintenanceRunner};
+use super::{ci_heal, ecosystem, packages, retry, MaintenanceRunner};
 
-const TICK_INTERVAL: Duration = Duration::from_secs(15 * 60);
+const FAST_POLL_INTERVAL: Duration = Duration::from_secs(60);
+const FULL_TICK_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 pub fn start(
     pool: Pool,
@@ -40,13 +46,35 @@ pub fn start(
         }
     };
     tokio::spawn(async move {
-        let mut tick = tokio::time::interval(TICK_INTERVAL);
+        let mut tick = tokio::time::interval(FAST_POLL_INTERVAL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        // Wait one tick after node boot so repo_state & devenv finish initial sync.
+        let mut last_full_tick = Instant::now();
+        // Wait one fast-poll interval after node boot so repo_state & devenv finish initial sync.
         tick.tick().await;
         loop {
             tick.tick().await;
-            run_tick(&runner).await;
+            match runner.reap_stale_maintenance_worktrees().await {
+                Ok(count) if count > 0 => {
+                    tracing::info!(count, "reaped stale maintenance worktrees");
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "reap stale maintenance worktrees failed");
+                }
+            }
+
+            match retry::dispatch_next_retry(&runner).await {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "dispatch maintenance retry request failed");
+                }
+            }
+
+            if last_full_tick.elapsed() >= FULL_TICK_INTERVAL {
+                last_full_tick = Instant::now();
+                run_tick(&runner).await;
+            }
         }
     });
 }
