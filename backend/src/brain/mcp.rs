@@ -54,6 +54,7 @@ pub const SHARED_TOOL_NAMES: &[&str] = &[
     "search_activity",
     "open_turn",
     "record_observation",
+    "get_repo_ci_status",
 ];
 
 pub const REFLECTION_TOOL_NAMES: &[&str] = &[
@@ -366,6 +367,10 @@ impl ServerHandler for BrainMcp {
             "record_observation",
             "Record a structured repository_observation or execution_observation (commit SHA, path, command, exit code, output excerpt) for evidence citations.",
         ));
+        tools.push(tool::<super::observations::RepoCiStatusQuery>(
+            "get_repo_ci_status",
+            "Read polled GitHub Actions CI status and recent DORA deployment outcomes from Postgres without needing GitHub credentials.",
+        ));
         Ok(ListToolsResult::with_all_items(tools))
     }
 
@@ -461,18 +466,38 @@ impl BrainMcp {
     }
 
     fn enforce_authority_bounds(&self, input: &RevisionInput) -> Result<(), Error> {
-        if self.reflection_job_id.is_some()
-            && (input.mandatory
-                || matches!(
-                    input.authority,
-                    super::Authority::User | super::Authority::Project
-                ))
-        {
+        if self.reflection_job_id.is_none() {
+            return Ok(());
+        }
+        if input.mandatory {
             return Err(Error::Invalid(
-                "background reflection cannot mint user/project authority or mandatory guidance; use observation or inference",
+                "background cognition cannot mint mandatory guidance; promote mandatory policies explicitly via CLI or UI",
             ));
         }
-        Ok(())
+        match input.authority {
+            super::Authority::Observation | super::Authority::Inference => Ok(()),
+            super::Authority::User if self.actor == "brain:reflection" => {
+                let has_primary_source = input.evidence.as_deref().is_some_and(|evs| {
+                    evs.iter().any(|ev| {
+                        matches!(
+                            ev.source,
+                            super::EvidenceSource::Block { .. }
+                                | super::EvidenceSource::Turn { .. }
+                                | super::EvidenceSource::PlanEvent { .. }
+                        )
+                    })
+                });
+                if !has_primary_source {
+                    return Err(Error::Invalid(
+                        "reflection requires direct block, turn, or plan_event evidence to record authority='user'",
+                    ));
+                }
+                Ok(())
+            }
+            super::Authority::User | super::Authority::Project => Err(Error::Invalid(
+                "background cognition cannot mint project authority or ungrounded user authority; use observation or inference",
+            )),
+        }
     }
 
     async fn recall_knowledge(&self, query: EffectiveQuery) -> Result<Value, Error> {
@@ -588,6 +613,11 @@ impl BrainMcp {
                     super::observations::record(&self.pool, input, self.cognition_session_uuid)
                         .await?;
                 Ok(json!(obs))
+            }
+            "get_repo_ci_status" => {
+                let query: super::observations::RepoCiStatusQuery = decode(&arguments)?;
+                let status = super::observations::query_repo_ci_status(&self.pool, &query).await?;
+                Ok(json!(status))
             }
             _ => Err(Error::Invalid("unknown Brain tool")),
         }

@@ -1403,3 +1403,162 @@ async fn brain_completion_observations_schedules_effectiveness_and_harness_files
         .contains("Clippy threshold is 25"));
     assert!(agents_md["links"].as_array().unwrap().len() >= 2);
 }
+
+#[tokio::test]
+async fn brain_quality_dedup_derived_synthesis_and_ci_status_query() {
+    use sulion::brain::observations::{query_repo_ci_status, RepoCiStatusQuery};
+    use sulion::brain::{
+        self, effective_knowledge, Authority, EffectiveQuery, KnowledgeKind, KnowledgeState,
+        Relation, RelationKind, RevisionInput,
+    };
+
+    let harness = Harness::new().await;
+    let pool = &harness.state.pool;
+
+    for repo in ["repo-alpha", "repo-beta"] {
+        response_json(
+            harness
+                .client
+                .post(format!("{}/api/repos", harness.base))
+                .json(&json!({"name": repo}))
+                .send()
+                .await
+                .unwrap(),
+            StatusCode::CREATED,
+        )
+        .await;
+    }
+
+    // Seed CI status and a DORA deployment for repo-alpha and confirm query_repo_ci_status reads them.
+    sqlx::query(
+        "UPDATE repo_runtime_state
+            SET ci_state = 'succeeded',
+                ci_branch = 'main',
+                ci_run_url = 'https://github.com/chris-arsenault/repo-alpha/actions/runs/555',
+                ci_run_updated_at = NOW(),
+                ci_checked_at = NOW()
+          WHERE repo_name = 'repo-alpha'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO dora_deployments (id, repo_name, source_key, revision, deployed_at, source_url, outcome)
+         VALUES ($1, 'repo-alpha', 'run-555', 'abc1234', NOW(), 'https://github.com/chris-arsenault/repo-alpha/actions/runs/555', 'healthy')",
+    )
+    .bind(Uuid::new_v4())
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let ci_status = query_repo_ci_status(
+        pool,
+        &RepoCiStatusQuery {
+            repository: Some("repo-alpha".into()),
+            limit: Some(5),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(ci_status.repositories.len(), 1);
+    assert_eq!(
+        ci_status.repositories[0].ci_state.as_deref(),
+        Some("succeeded")
+    );
+    assert_eq!(ci_status.deployments.len(), 1);
+    assert_eq!(ci_status.deployments[0].outcome, "healthy");
+
+    // Seed a repo-alpha memory and a global synthesized memory derived_from it.
+    let repo_mem = brain::save(
+        pool,
+        Uuid::new_v4(),
+        None,
+        RevisionInput {
+            kind: KnowledgeKind::Guidance,
+            title: "Alpha deploys only via CI".into(),
+            body: "Always deploy repo-alpha through GitHub Actions CI.".into(),
+            authority: Authority::User,
+            mandatory: true,
+            confidence: Some(0.95),
+            repository: Some("repo-alpha".into()),
+            collection_id: None,
+            applicability: vec![],
+            state: KnowledgeState::Active,
+            valid_from: None,
+            valid_until: None,
+            change_reason: None,
+            evidence: None,
+            relations: None,
+        },
+        "user",
+    )
+    .await
+    .unwrap();
+
+    let synth_mem = brain::save(
+        pool,
+        Uuid::new_v4(),
+        None,
+        RevisionInput {
+            kind: KnowledgeKind::Pattern,
+            title: "Cross-repo: deploy through CI".into(),
+            body: "Deploy all repos through CI rather than local apply.".into(),
+            authority: Authority::Inference,
+            mandatory: false,
+            confidence: Some(0.85),
+            repository: None,
+            collection_id: None,
+            applicability: vec!["ci".into()],
+            state: KnowledgeState::Active,
+            valid_from: None,
+            valid_until: None,
+            change_reason: None,
+            evidence: None,
+            relations: Some(vec![Relation {
+                kind: RelationKind::DerivedFrom,
+                target_id: repo_mem.revision.memory_id,
+                target_revision: repo_mem.revision.revision,
+            }]),
+        },
+        "brain:synthesis",
+    )
+    .await
+    .unwrap();
+
+    // In repo-alpha, repo_mem is in mandatory and synth_mem is deduplicated from relevant.
+    let alpha_recall = effective_knowledge(
+        pool,
+        EffectiveQuery {
+            repository: Some("repo-alpha".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(alpha_recall
+        .mandatory
+        .iter()
+        .any(|m| m.knowledge.memory_id == repo_mem.revision.memory_id));
+    assert!(
+        !alpha_recall
+            .relevant
+            .iter()
+            .any(|m| m.knowledge.memory_id == synth_mem.revision.memory_id),
+        "global synthesis derived_from an already-recalled repo memory should be deduplicated"
+    );
+
+    // In repo-beta, repo_mem is out of scope, so synth_mem surfaces normally!
+    let beta_recall = effective_knowledge(
+        pool,
+        EffectiveQuery {
+            repository: Some("repo-beta".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(beta_recall
+        .relevant
+        .iter()
+        .any(|m| m.knowledge.memory_id == synth_mem.revision.memory_id));
+}

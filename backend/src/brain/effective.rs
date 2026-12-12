@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
@@ -87,8 +89,9 @@ pub async fn effective_knowledge_with_options(
         .bind(min_score)
         .fetch_all(pool)
         .await?;
-    let (mandatory, relevant): (Vec<_>, Vec<_>) =
+    let (mandatory, mut relevant): (Vec<_>, Vec<_>) =
         rows.into_iter().partition(|row| row.knowledge.mandatory);
+    dedupe_derived_synthesis(pool, &mandatory, &mut relevant).await?;
 
     let should_log = query.log_recall.unwrap_or(recall_context.is_some());
     let recall_event_id = if should_log {
@@ -114,6 +117,57 @@ pub async fn effective_knowledge_with_options(
         relevant,
         recall_event_id,
     })
+}
+
+/// Drops redundant global synthesized memories from `relevant` when a more
+/// specific repo- or collection-scoped memory they `derived_from` is already
+/// present in `mandatory` or `relevant` (unless the synthesis carries an
+/// unresolved conflict). In sibling repos where the source memory is out of
+/// scope, the global synthesis still surfaces normally.
+async fn dedupe_derived_synthesis(
+    pool: &Pool,
+    mandatory: &[EffectiveMemory],
+    relevant: &mut Vec<EffectiveMemory>,
+) -> Result<(), sqlx::Error> {
+    let scoped_ids: Vec<Uuid> = mandatory
+        .iter()
+        .chain(relevant.iter())
+        .filter(|m| m.knowledge.repository_id.is_some() || m.knowledge.collection_id.is_some())
+        .map(|m| m.knowledge.memory_id)
+        .collect();
+    if scoped_ids.is_empty() {
+        return Ok(());
+    }
+    let global_candidates: Vec<Uuid> = relevant
+        .iter()
+        .filter(|m| {
+            m.knowledge.repository_id.is_none()
+                && m.knowledge.collection_id.is_none()
+                && m.conflicts.0.is_empty()
+        })
+        .map(|m| m.knowledge.memory_id)
+        .collect();
+    if global_candidates.is_empty() {
+        return Ok(());
+    }
+    let redundant: HashSet<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT rel.memory_id
+           FROM brain_relations rel
+           JOIN brain_memories m ON m.id = rel.memory_id AND m.head_revision = rel.revision
+          WHERE rel.kind = 'derived_from'
+            AND rel.memory_id = ANY($1)
+            AND rel.target_id = ANY($2)",
+    )
+    .bind(&global_candidates)
+    .bind(&scoped_ids)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .collect();
+    if !redundant.is_empty() {
+        relevant.retain(|m| !redundant.contains(&m.knowledge.memory_id));
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

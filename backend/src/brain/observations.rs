@@ -96,3 +96,92 @@ pub async fn record(
     .await?;
     Ok(obs)
 }
+
+#[derive(Debug, Default, Clone, Deserialize, Serialize, JsonSchema)]
+pub struct RepoCiStatusQuery {
+    /// Optional repository name filter. Omit to inspect all active repositories.
+    pub repository: Option<String>,
+    /// Maximum recent DORA deployments returned (default 15, max 50).
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct RepoCiStateView {
+    pub repo_name: String,
+    pub branch: Option<String>,
+    pub head_sha: Option<String>,
+    pub head_subject: Option<String>,
+    pub head_committed_at: Option<DateTime<Utc>>,
+    pub ci_state: Option<String>,
+    pub ci_branch: Option<String>,
+    pub ci_run_url: Option<String>,
+    pub ci_run_updated_at: Option<DateTime<Utc>>,
+    pub ci_checked_at: Option<DateTime<Utc>>,
+    pub ci_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct DeploymentOutcomeView {
+    pub id: Uuid,
+    pub repo_name: String,
+    pub source_key: String,
+    pub revision: String,
+    pub deployed_at: DateTime<Utc>,
+    pub source_url: String,
+    pub outcome: String,
+    pub failed_at: Option<DateTime<Utc>>,
+    pub recovered_at: Option<DateTime<Utc>>,
+    pub rework: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoCiStatusResponse {
+    pub repositories: Vec<RepoCiStateView>,
+    pub deployments: Vec<DeploymentOutcomeView>,
+}
+
+/// Read-only view of Sulion's polled GitHub Actions CI status and DORA
+/// deployment outcomes from Postgres, enabling read-only Brain investigations
+/// to verify deployment results without needing GitHub credentials.
+pub async fn query_repo_ci_status(
+    pool: &Pool,
+    query: &RepoCiStatusQuery,
+) -> Result<RepoCiStatusResponse, Error> {
+    let repo = query
+        .repository
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let limit = query.limit.unwrap_or(15).clamp(1, 50);
+
+    let repositories: Vec<RepoCiStateView> = sqlx::query_as(
+        "SELECT repo_name, branch, head_sha, head_subject, head_committed_at,
+                ci_state, ci_branch, ci_run_url, ci_run_updated_at, ci_checked_at, ci_error
+           FROM repo_runtime_state
+          WHERE exists = TRUE
+            AND ($1::text IS NULL OR repo_name = $1)
+          ORDER BY repo_name
+          LIMIT 50",
+    )
+    .bind(repo)
+    .fetch_all(pool)
+    .await?;
+
+    let deployments: Vec<DeploymentOutcomeView> = sqlx::query_as(
+        "SELECT id, repo_name, source_key, revision, deployed_at, source_url,
+                outcome, failed_at, recovered_at, rework
+           FROM dora_deployments
+          WHERE ($1::text IS NULL OR repo_name = $1)
+          ORDER BY deployed_at DESC
+          LIMIT $2",
+    )
+    .bind(repo)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
+
+    Ok(RepoCiStatusResponse {
+        repositories,
+        deployments,
+    })
+}

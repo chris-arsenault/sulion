@@ -248,8 +248,15 @@ pub(crate) fn format_startup_context(value: &Value, budget_chars: usize) -> Stri
                 .get("repository")
                 .and_then(Value::as_str)
                 .unwrap_or("global");
-            let excerpt: String = body.trim().chars().take(280).collect();
-            let line = format!("- [{id}@{rev} · {auth} · {scope}] **{title}**: {excerpt}\n");
+            let compact: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
+            let excerpt: String = compact.chars().take(360).collect();
+            let suffix = if compact.chars().count() > 360 {
+                "…"
+            } else {
+                ""
+            };
+            let line =
+                format!("- [{id}@{rev} · {auth} · {scope}] **{title}**: {excerpt}{suffix}\n");
             if out.len() + line.len() > budget_chars {
                 break;
             }
