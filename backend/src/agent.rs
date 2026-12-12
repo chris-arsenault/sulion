@@ -227,6 +227,32 @@ async fn report_runtime(
 
 async fn run_real(cfg: LauncherConfig, env: LauncherEnv) -> anyhow::Result<i32> {
     let mut args = real_agent_args(cfg.agent_type, &cfg.args, &env.repo_paths);
+    // Automatic startup Brain recall for Codex, Fugu, and Antigravity (Claude
+    // receives it natively via backend/hooks/session-start.sh).
+    if matches!(
+        cfg.agent_type,
+        AgentType::Codex | AgentType::Fugu | AgentType::Antigravity
+    ) {
+        if let Some(pty_id) = env.pty_id {
+            if let Some((ctx_text, ctx_path)) = fetch_and_stage_startup_brain_context(pty_id).await
+            {
+                std::env::set_var("SULION_BRAIN_CONTEXT_FILE", &ctx_path);
+                if matches!(cfg.agent_type, AgentType::Codex | AgentType::Fugu)
+                    && !codex_has_subcommand(&cfg.args)
+                {
+                    if let Ok(encoded) = serde_json::to_string(&ctx_text) {
+                        args.splice(
+                            0..0,
+                            [
+                                OsString::from("-c"),
+                                OsString::from(format!("developer_instructions={encoded}")),
+                            ],
+                        );
+                    }
+                }
+            }
+        }
+    }
     match (cfg.agent_type, env.pty_id) {
         (AgentType::Codex | AgentType::Fugu, Some(pty_id)) => {
             let sessions_dir = env.codex_sessions_dir.ok_or_else(|| {
@@ -289,6 +315,57 @@ async fn run_raw_agent(agent_type: AgentType, args: &[OsString]) -> anyhow::Resu
         .await
         .with_context(|| format!("wait for {}", agent_type.binary_name()))?;
     Ok(exit_code(status))
+}
+
+fn codex_has_subcommand(args: &[OsString]) -> bool {
+    args.iter().any(|arg| {
+        matches!(
+            arg.to_str(),
+            Some(
+                "resume"
+                    | "fork"
+                    | "login"
+                    | "logout"
+                    | "mcp"
+                    | "exec"
+                    | "review"
+                    | "doctor"
+                    | "completion"
+                    | "help"
+            )
+        )
+    })
+}
+
+async fn fetch_and_stage_startup_brain_context(pty_id: Uuid) -> Option<(String, PathBuf)> {
+    let query = crate::brain::EffectiveQuery {
+        repository: None,
+        collection_id: None,
+        applicability: vec![],
+        q: None,
+        limit: Some(12),
+        log_recall: Some(true),
+    };
+    let fetched = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        crate::brain_cli::fetch_effective_value(&query, true),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let rendered = crate::brain_cli::format_startup_context(&fetched, 4000);
+    if rendered.is_empty() {
+        return None;
+    }
+    let dir = if std::path::Path::new("/run/sulion").is_dir() {
+        PathBuf::from("/run/sulion/brain-context")
+    } else {
+        std::env::temp_dir().join("sulion-brain-context")
+    };
+    let _ = tokio::fs::create_dir_all(&dir).await;
+    let path = dir.join(format!("{pty_id}.md"));
+    let _ = tokio::fs::write(&path, &rendered).await;
+    Some((rendered, path))
 }
 
 fn raw_agent_binary(agent_type: AgentType) -> PathBuf {

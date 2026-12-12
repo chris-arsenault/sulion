@@ -14,7 +14,8 @@ export type TabKind =
   | "ref"
   | "secrets"
   | "monitor"
-  | "metrics";
+  | "metrics"
+  | "brain";
 
 /** The currently-valid tab kinds. Persisted state is rehydrated across
  * deploys, so a tab whose kind was removed (e.g. the old "plan" tab)
@@ -31,6 +32,7 @@ const KNOWN_TAB_KINDS: ReadonlySet<TabKind> = new Set<TabKind>([
   "secrets",
   "monitor",
   "metrics",
+  "brain",
 ]);
 
 function isKnownTabKind(kind: unknown): kind is TabKind {
@@ -506,6 +508,8 @@ export function tabKey(
       return "monitor";
     case "metrics":
       return "metrics";
+    case "brain":
+      return "brain";
   }
 }
 

@@ -23,30 +23,43 @@ async fn notifications_and_maintenance_eligibility_lifecycle() {
             180_i64,
         ),
     ] {
+        let resp = h
+            .client
+            .post(format!("{}/api/repos", h.base))
+            .json(&json!({"name": name}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::CREATED);
         let dir = h.repos_root().join(name);
-        std::fs::create_dir_all(&dir).unwrap();
+        let commit_ts = (chrono::Utc::now() - chrono::Duration::days(days_ago)).to_rfc3339();
+        for args in [
+            vec!["config", "user.email", "test@sulion.local"],
+            vec!["config", "user.name", "Sulion Test"],
+            vec!["remote", "add", "origin", origin],
+            vec!["commit", "--allow-empty", "-m", "seed"],
+        ] {
+            let status = std::process::Command::new("git")
+                .current_dir(&dir)
+                .env("GIT_AUTHOR_DATE", &commit_ts)
+                .env("GIT_COMMITTER_DATE", &commit_ts)
+                .args(&args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed for {name}");
+        }
         sqlx::query(
-            "INSERT INTO repo_runtime_state (
-                 repo_name, path, exists, origin_url, head_committed_at,
-                 next_status_at, next_ci_at, next_dora_at, next_git_activity_at
-             )
-             VALUES (
-                 $1, $2, TRUE, $3, NOW() - make_interval(days => $4),
-                 NOW() + INTERVAL '1 hour', NOW() + INTERVAL '1 hour',
-                 NOW() + INTERVAL '1 hour', NOW() + INTERVAL '1 hour'
-             )
-             ON CONFLICT (repo_name) DO UPDATE
-                SET path = EXCLUDED.path,
-                    exists = TRUE,
-                    origin_url = EXCLUDED.origin_url,
-                    head_committed_at = EXCLUDED.head_committed_at,
-                    next_status_at = EXCLUDED.next_status_at,
-                    next_ci_at = EXCLUDED.next_ci_at,
-                    next_dora_at = EXCLUDED.next_dora_at,
-                    next_git_activity_at = EXCLUDED.next_git_activity_at",
+            "UPDATE repo_runtime_state
+                SET exists = TRUE,
+                    origin_url = $2,
+                    head_committed_at = NOW() - make_interval(days => $3),
+                    next_status_at = NOW() + INTERVAL '1 hour',
+                    next_ci_at = NOW() + INTERVAL '1 hour',
+                    next_dora_at = NOW() + INTERVAL '1 hour',
+                    next_git_activity_at = NOW() + INTERVAL '1 hour'
+              WHERE repo_name = $1",
         )
         .bind(name)
-        .bind(dir.to_string_lossy().as_ref())
         .bind(origin)
         .bind(days_ago as i32)
         .execute(&h.state.pool)

@@ -50,6 +50,9 @@ pub async fn run(args: &[OsString]) -> anyhow::Result<i32> {
     if command == "recall" {
         return run_recall(args, json).await;
     }
+    if command == "context" {
+        return run_context(args).await;
+    }
     if command == "reflect" {
         return run_reflect(args, json).await;
     }
@@ -74,10 +77,14 @@ Usage: sulion brain [--json] <command> ...
 
 Recall & read:
   recall [query] [--repo <name>|--global] [--collection <uuid>] [--tag <t>...] [--limit <n>] [--no-log]
+  context [--repo <name>|--global] [--tag <t>...] [--budget <chars>] [--no-log]
   search [query] [--kind <k>] [--authority <a>] [--repo <name>] [--state <s>] [--valid-at <rfc3339>] [--limit <n>]
   get <memory-uuid> [--revision <n>]
   history <memory-uuid> [--before <n>] [--limit <n>]
   related <memory-uuid> [--revision <n>]
+  candidates [--repo <name>] [--min-sim <0..1>] [--limit <n>]
+  effectiveness
+  feedback <memory-uuid> --verdict helpful|exception|misapplied|ignored|retrieval_miss [--event <uuid>] [--revision <n>] [--note <text>]
 
 Write & link:
   create --kind <k> --title <t> --body <b> [--authority <a>] [--repo <name>|--collection <uuid>] [--tag <t>...] [--mandatory] [--confidence <0..1>] [--evidence-json <json>]
@@ -140,6 +147,125 @@ async fn run_recall(mut args: Vec<String>, json: bool) -> anyhow::Result<i32> {
         json,
     )
     .await
+}
+
+async fn run_context(mut args: Vec<String>) -> anyhow::Result<i32> {
+    let global = take_flag(&mut args, "--global");
+    let no_log = take_flag(&mut args, "--no-log");
+    let repository = take_option(&mut args, "--repo")?;
+    let applicability = take_repeated(&mut args, "--tag")?;
+    let budget = take_i64_option(&mut args, "--budget")?
+        .unwrap_or(4000)
+        .clamp(400, 16000) as usize;
+    let query = EffectiveQuery {
+        repository,
+        collection_id: None,
+        applicability,
+        q: positional_joined(&args),
+        limit: Some(12),
+        log_recall: if no_log { Some(false) } else { Some(true) },
+    };
+
+    let value = fetch_effective_value(&query, !global).await?;
+    let rendered = format_startup_context(&value, budget);
+    if !rendered.is_empty() {
+        print!("{rendered}");
+    }
+    Ok(0)
+}
+
+pub(crate) async fn fetch_effective_value(
+    query: &EffectiveQuery,
+    use_repo_default: bool,
+) -> anyhow::Result<Value> {
+    if let (Some(base_url), Some(token)) = (
+        env_optional("SULION_RETRIEVAL_URL"),
+        env_optional("SULION_RETRIEVAL_TOKEN"),
+    ) {
+        if let Ok(value) =
+            call_retrieval_effective(&base_url, &token, query, use_repo_default).await
+        {
+            return Ok(value);
+        }
+    }
+    let resp = call(ControlRequest::Brain(Box::new(
+        BrainControlRequest::Recall {
+            query: query.clone(),
+            use_pty_repo_default: use_repo_default,
+        },
+    )))
+    .await?;
+    if !resp.ok {
+        bail!(
+            "{}",
+            resp.error.as_deref().unwrap_or("brain recall refused")
+        );
+    }
+    Ok(resp.data.unwrap_or(Value::Null))
+}
+
+/// Formats effective Brain knowledge into a compact, budgeted startup context
+/// block carrying memory IDs, revisions, authority, and conflicts for agent
+/// harnesses. Returns an empty string when no memories or conflicts apply.
+pub(crate) fn format_startup_context(value: &Value, budget_chars: usize) -> String {
+    let mandatory = value
+        .get("mandatory")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let relevant = value
+        .get("relevant")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let conflicts = value
+        .get("conflicts")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if mandatory.is_empty() && relevant.is_empty() && conflicts.is_empty() {
+        return String::new();
+    }
+
+    let mut out = String::from(
+        "# Sulion Brain Context (auto-recalled; inspect details with `sulion brain get <id>`)\n",
+    );
+    let mut append_section = |heading: &str, items: &[Value]| {
+        if items.is_empty() || out.len() >= budget_chars {
+            return;
+        }
+        out.push_str(heading);
+        for item in items {
+            let id = item
+                .get("memory_id")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let rev = item.get("revision").and_then(Value::as_i64).unwrap_or(1);
+            let title = item.get("title").and_then(Value::as_str).unwrap_or("");
+            let body = item.get("body").and_then(Value::as_str).unwrap_or("");
+            let auth = item.get("authority").and_then(Value::as_str).unwrap_or("");
+            let scope = item
+                .get("repository")
+                .and_then(Value::as_str)
+                .unwrap_or("global");
+            let excerpt: String = body.trim().chars().take(280).collect();
+            let line = format!("- [{id}@{rev} · {auth} · {scope}] **{title}**: {excerpt}\n");
+            if out.len() + line.len() > budget_chars {
+                break;
+            }
+            out.push_str(&line);
+        }
+    };
+
+    append_section("\n## Mandatory guidance\n", mandatory);
+    append_section("\n## Relevant memories\n", relevant);
+    if !conflicts.is_empty() && out.len() + 120 < budget_chars {
+        out.push_str(&format!(
+            "\n## Unresolved conflicts ({})\nCheck `sulion brain recall` before assuming precedence.\n",
+            conflicts.len()
+        ));
+    }
+    out
 }
 
 async fn run_reflect(mut args: Vec<String>, json: bool) -> anyhow::Result<i32> {
@@ -208,6 +334,9 @@ fn parse_command(command: &str, args: Vec<String>) -> anyhow::Result<BrainContro
         "inquiry" => parse_inquiry(args),
         "leads" => parse_leads(args),
         "activity" => parse_activity(args),
+        "candidates" => parse_candidates(args),
+        "feedback" => parse_feedback(args),
+        "effectiveness" => Ok(BrainControlRequest::Effectiveness),
         other => bail!("unknown command: {other}"),
     }
 }
@@ -649,4 +778,43 @@ fn positional_joined(args: &[String]) -> Option<String> {
     let joined = args.join(" ");
     let trimmed = joined.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn parse_candidates(mut args: Vec<String>) -> anyhow::Result<BrainControlRequest> {
+    let repository = take_option(&mut args, "--repo")?;
+    let min_similarity = take_option(&mut args, "--min-sim")?
+        .map(|s| {
+            s.parse::<f32>()
+                .map_err(|_| anyhow!("invalid float for --min-sim"))
+        })
+        .transpose()?;
+    let limit = take_i64_option(&mut args, "--limit")?;
+    let include_reviewed = take_flag(&mut args, "--include-reviewed");
+    Ok(BrainControlRequest::Candidates {
+        query: crate::brain::reconcile::CandidateQuery {
+            min_similarity,
+            repository,
+            limit,
+            include_reviewed,
+        },
+    })
+}
+
+fn parse_feedback(mut args: Vec<String>) -> anyhow::Result<BrainControlRequest> {
+    let verdict =
+        take_enum_option::<crate::brain::effectiveness::RecallVerdict>(&mut args, "--verdict")?
+            .ok_or_else(|| anyhow!("--verdict is required"))?;
+    let recall_event_id = take_uuid_option(&mut args, "--event")?;
+    let revision = take_i64_option(&mut args, "--revision")?;
+    let note = take_option(&mut args, "--note")?.unwrap_or_default();
+    let memory_id = parse_positional_uuid(&args, 0, "memory UUID")?;
+    Ok(BrainControlRequest::Feedback {
+        input: crate::brain::effectiveness::RecordFeedbackInput {
+            recall_event_id,
+            memory_id,
+            revision,
+            verdict,
+            note,
+        },
+    })
 }

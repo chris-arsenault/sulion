@@ -12,6 +12,7 @@ interface RailProps {
   pinned: boolean;
   onTogglePinned: () => void;
   onOpenMonitor: () => void;
+  onOpenBrain: () => void;
   onOpenNotifications: () => void;
   onOpenSecrets: () => void;
   onOpenPalette: () => void;
@@ -24,6 +25,7 @@ export function Rail({
   pinned,
   onTogglePinned,
   onOpenMonitor,
+  onOpenBrain,
   onOpenNotifications,
   onOpenSecrets,
   onOpenPalette,
@@ -137,6 +139,17 @@ export function Rail({
       </div>
 
       <div className="rail__spacer" />
+
+      <Tooltip label="Sulion Brain" placement="right">
+        <button
+          type="button"
+          className="rail__icon"
+          onClick={onOpenBrain}
+          aria-label="Open Sulion Brain"
+        >
+          <Icon name="brain" size={14} />
+        </button>
+      </Tooltip>
 
       <Tooltip label="Overview of open terminals" placement="right">
         <button

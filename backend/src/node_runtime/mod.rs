@@ -294,7 +294,11 @@ impl NodeRuntime {
         }
         tokio::spawn(self.repo_state.clone().run());
         tokio::spawn(self.workspace_state.clone().run());
-        crate::brain::reflection::start(self.pool.clone());
+        crate::brain::cognition::start(
+            self.pool.clone(),
+            self.repos_root.clone(),
+            self.pty.clone(),
+        );
         crate::maintenance::scheduler::start(
             self.pool.clone(),
             self.repos_root.clone(),

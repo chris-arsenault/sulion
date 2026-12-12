@@ -760,6 +760,8 @@ function liveLabel(
       return "overview";
     case "metrics":
       return "metrics";
+    case "brain":
+      return "brain";
   }
 }
 
@@ -806,6 +808,8 @@ function tabIcon(tab: TabData): IconName {
       return "activity";
     case "metrics":
       return "target";
+    case "brain":
+      return "brain";
   }
 }
 

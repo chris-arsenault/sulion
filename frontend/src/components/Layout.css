@@ -119,6 +119,46 @@
   color: var(--text-hi);
 }
 
+.mobile-topbar__spacer {
+  flex: 1 1 auto;
+}
+
+.mobile-topbar__action {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid var(--hairline);
+  color: var(--text);
+  width: 36px;
+  height: 36px;
+  border-radius: var(--r-1);
+  cursor: pointer;
+}
+
+.mobile-topbar__action:hover {
+  background: var(--canvas-3);
+  color: var(--text-hi);
+}
+
+.mobile-topbar__badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--crit-mark);
+  color: var(--canvas-0);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: var(--w-600);
+  line-height: 14px;
+  text-align: center;
+}
+
 .mobile-topbar__title {
   font-family: var(--font-sans);
   font-weight: var(--w-600);

@@ -14,6 +14,7 @@ use crate::{db, AppState};
 mod admin_routes;
 mod app_state_routes;
 mod brain_routes;
+mod brain_ui_routes;
 mod file_content;
 mod future_prompt_routes;
 mod library_routes;
@@ -54,6 +55,7 @@ pub fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/api/ws-tickets", post(ws::issue_ticket))
         .merge(routes::router())
         .merge(brain_routes::router())
+        .merge(brain_ui_routes::router())
         .merge(maintenance_routes::router())
         .merge(turn_stream_routes::router())
         .merge(upload_routes::router())

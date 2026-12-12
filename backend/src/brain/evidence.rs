@@ -51,6 +51,12 @@ pub enum EvidenceSource {
         memory_id: Uuid,
         revision: i64,
     },
+    RepositoryObservation {
+        observation_id: Uuid,
+    },
+    ExecutionObservation {
+        observation_id: Uuid,
+    },
     Unavailable {
         reason: String,
     },
@@ -129,6 +135,20 @@ impl EvidenceSource {
                 kind: "memory",
                 source_id: Some(*memory_id),
                 position: Some(*revision),
+                block_ordinal: None,
+                reason: None,
+            },
+            Self::RepositoryObservation { observation_id } => LocatorColumns {
+                kind: "repository_observation",
+                source_id: Some(*observation_id),
+                position: None,
+                block_ordinal: None,
+                reason: None,
+            },
+            Self::ExecutionObservation { observation_id } => LocatorColumns {
+                kind: "execution_observation",
+                source_id: Some(*observation_id),
+                position: None,
                 block_ordinal: None,
                 reason: None,
             },
@@ -238,6 +258,21 @@ pub(super) async fn validate_source(
             }
             Ok(None)
         }
+        "repository_observation" | "execution_observation" => {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM brain_observations WHERE id = $1 AND kind = $2)",
+            )
+            .bind(cols.source_id)
+            .bind(cols.kind)
+            .fetch_one(&mut **tx)
+            .await?;
+            if !exists {
+                return Err(Error::Invalid(
+                    "evidence source is missing or has no explanation",
+                ));
+            }
+            Ok(None)
+        }
         "unavailable" => {
             if cols
                 .reason
@@ -327,7 +362,7 @@ pub(super) const RESOLVE_EVIDENCE_COLUMNS: &str = "
     s.agent, x.unavailable_reason,
     CASE
       WHEN t.turn_id IS NOT NULL OR p.id IS NOT NULL OR ep.id IS NOT NULL
-           OR dep.id IS NOT NULL OR mem.memory_id IS NOT NULL THEN 'available'
+           OR dep.id IS NOT NULL OR mem.memory_id IS NOT NULL OR obs.id IS NOT NULL THEN 'available'
       WHEN b.fingerprint = x.source_fingerprint THEN 'available'
       WHEN b.fingerprint IS NOT NULL THEN 'changed'
       WHEN x.source_kind = 'unavailable' THEN 'unavailable'
@@ -347,6 +382,12 @@ pub(super) const RESOLVE_EVIDENCE_COLUMNS: &str = "
       WHEN x.source_kind = 'memory' AND mem.memory_id IS NOT NULL
         THEN jsonb_build_object('memory_id', mem.memory_id, 'revision', mem.revision, 'kind', mem.kind,
                                 'title', mem.title, 'authority', mem.authority, 'state', mem.state)
+      WHEN x.source_kind IN ('repository_observation', 'execution_observation') AND obs.id IS NOT NULL
+        THEN jsonb_build_object('id', obs.id, 'kind', obs.kind, 'repository', obs.repository,
+                                'commit_sha', obs.commit_sha, 'dirty', obs.dirty,
+                                'file_path', obs.file_path, 'command', obs.command,
+                                'exit_code', obs.exit_code, 'summary', obs.summary,
+                                'output_excerpt', obs.output_excerpt, 'created_at', obs.created_at)
       WHEN b.fingerprint = x.source_fingerprint THEN b.content
     END AS content";
 
@@ -361,7 +402,9 @@ pub(super) const RESOLVE_EVIDENCE_JOINS: &str = "
     LEFT JOIN brain_episodes ep ON x.source_kind = 'episode' AND ep.id = x.source_id
     LEFT JOIN dora_deployments dep ON x.source_kind = 'deployment' AND dep.id = x.source_id
     LEFT JOIN brain_revisions mem ON x.source_kind = 'memory'
-      AND (mem.memory_id, mem.revision) = (x.source_id, x.source_position)";
+      AND (mem.memory_id, mem.revision) = (x.source_id, x.source_position)
+    LEFT JOIN brain_observations obs ON x.source_kind IN ('repository_observation', 'execution_observation')
+      AND obs.id = x.source_id";
 
 pub(super) async fn load(
     tx: &mut Tx<'_>,

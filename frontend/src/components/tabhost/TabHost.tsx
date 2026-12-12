@@ -28,6 +28,7 @@ import { TerminalPane } from "../TerminalPane";
 import { TimelinePane } from "../TimelinePane";
 import { MetricsPane } from "../MetricsPane";
 import { MonitorPane } from "../MonitorPane";
+import { BrainPane } from "../BrainPane";
 import { SessionEndedPane } from "../SessionEndedPane";
 import { FileTab } from "../FileTab";
 import { DiffTab } from "../DiffTab";
@@ -140,6 +141,8 @@ function TabContent({ tab, active }: { tab: TabData; active: boolean }) {
         return <MonitorPane active={active} />;
       case "metrics":
         return <MetricsPane active={active} />;
+      case "brain":
+        return <BrainPane active={active} />;
     }
   }, [active, tab]);
 }

@@ -99,6 +99,11 @@ export function Layout() {
   const peekOpen = useDisplay((store) => store.peekOpen);
   const closePeek = useDisplay((store) => store.closePeek);
   const selectedSessionId = useSessions((store) => store.selectedSessionId);
+  const notifications = useSessions((store) => store.notifications);
+  const openNotificationCount = useMemo(
+    () => notifications.filter((item) => item.state === "open").length,
+    [notifications],
+  );
   const peekSessionId = useTabs((store) =>
     peekSessionIdFrom(store, selectedSessionId),
   );
@@ -217,6 +222,10 @@ export function Layout() {
     openTabRef.current({ kind: "monitor" }, "top");
     setDrawerOpen(false);
   }, []);
+  const openBrain = useCallback(() => {
+    openTabRef.current({ kind: "brain" }, "top");
+    setDrawerOpen(false);
+  }, []);
   const openNotifications = useCallback(() => {
     setNotificationsOpen(true);
     setDrawerOpen(false);
@@ -231,6 +240,7 @@ export function Layout() {
 
   const commands = usePaletteCommands({
     onOpenPalette: openPalette,
+    onOpenNotifications: openNotifications,
   });
 
   const layoutStyle = useMemo(
@@ -245,7 +255,12 @@ export function Layout() {
     return (
       <div className="layout layout--mobile">
         <TabHost />
-        <MobileTopBar onOpenDrawer={openDrawer} />
+        <MobileTopBar
+          onOpenDrawer={openDrawer}
+          onOpenBrain={openBrain}
+          onOpenNotifications={openNotifications}
+          openNotificationCount={openNotificationCount}
+        />
         {drawerOpen && (
           <>
             <div
@@ -306,6 +321,7 @@ export function Layout() {
         pinned={pinned}
         onTogglePinned={toggleSidebar}
         onOpenMonitor={openMonitor}
+        onOpenBrain={openBrain}
         onOpenNotifications={openNotifications}
         onOpenSecrets={openSecrets}
         onOpenPalette={openPalette}
@@ -520,7 +536,17 @@ function SidebarResizer({
   );
 }
 
-function MobileTopBar({ onOpenDrawer }: { onOpenDrawer: () => void }) {
+function MobileTopBar({
+  onOpenDrawer,
+  onOpenBrain,
+  onOpenNotifications,
+  openNotificationCount,
+}: {
+  onOpenDrawer: () => void;
+  onOpenBrain: () => void;
+  onOpenNotifications: () => void;
+  openNotificationCount: number;
+}) {
   return (
     <div className="mobile-topbar">
       <button
@@ -532,6 +558,32 @@ function MobileTopBar({ onOpenDrawer }: { onOpenDrawer: () => void }) {
         <Icon name="menu" size={16} />
       </button>
       <span className="mobile-topbar__title">sulion</span>
+      <div className="mobile-topbar__spacer" />
+      <button
+        type="button"
+        className="mobile-topbar__action"
+        onClick={onOpenBrain}
+        aria-label="Open Sulion Brain"
+      >
+        <Icon name="brain" size={16} />
+      </button>
+      <button
+        type="button"
+        className="mobile-topbar__action mobile-topbar__action--badged"
+        onClick={onOpenNotifications}
+        aria-label={
+          openNotificationCount > 0
+            ? `Open notifications (${openNotificationCount} open)`
+            : "Open notifications"
+        }
+      >
+        <Icon name="bell" size={16} />
+        {openNotificationCount > 0 && (
+          <span className="mobile-topbar__badge" aria-hidden="true">
+            {openNotificationCount > 9 ? "9+" : openNotificationCount}
+          </span>
+        )}
+      </button>
     </div>
   );
 }
@@ -557,8 +609,10 @@ function planCommand(
 
 function usePaletteCommands({
   onOpenPalette,
+  onOpenNotifications,
 }: {
   onOpenPalette: () => void;
+  onOpenNotifications: () => void;
 }): PaletteCommand[] {
   const repos = useSessions((s) => s.repos);
   const metaRepos = useSessions((s) => s.metaRepos);
@@ -576,6 +630,20 @@ function usePaletteCommands({
   // repos > plans > unlabeled sessions, with sessions ordered by recency.
   return useMemo<PaletteCommand[]>(() => {
     const out: PaletteCommand[] = [];
+    out.push({
+      id: "view.brain",
+      label: "Open Sulion Brain",
+      icon: "brain",
+      group: "view",
+      run: () => openTab({ kind: "brain" }, "top"),
+    });
+    out.push({
+      id: "view.notifications",
+      label: "Open Attention & Maintenance",
+      icon: "bell",
+      group: "view",
+      run: onOpenNotifications,
+    });
     out.push({
       id: "view.monitor",
       label: "Open overview",

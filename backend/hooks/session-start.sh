@@ -62,4 +62,13 @@ except Exception:
 PY
 fi
 
+# Auto-recall applicable Sulion Brain context for this repository and deliver it
+# via Claude Code's official SessionStart hookSpecificOutput.additionalContext.
+if command -v sulion >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+  BRAIN_CTX="$(timeout 3s sulion brain context 2>/dev/null || true)"
+  if [[ -n "${BRAIN_CTX}" ]]; then
+    jq -n --arg ctx "$BRAIN_CTX" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$ctx}}' 2>/dev/null || true
+  fi
+fi
+
 exit 0

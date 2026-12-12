@@ -76,6 +76,25 @@ impl NodeRuntime {
                 let _lifecycle_guard = self.repo_lifecycle_gate.read().await;
                 self.execute_workspace_request(kind, request).await
             }
+            NodeRequestKind::BrainHarnessFiles => {
+                let req: crate::brain::harness_files::ListHarnessFilesRequest = decode(request)?;
+                let home = std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("/home/sulion"));
+                let entries =
+                    crate::brain::harness_files::discover_on_node(&home, &self.repos_root, &req)
+                        .map_err(RuntimeError::Internal)?;
+                Ok(serde_json::to_value(entries).map_err(|e| RuntimeError::Internal(e.into()))?)
+            }
+            NodeRequestKind::BrainHarnessFileWrite => {
+                let req: crate::brain::harness_files::WriteHarnessFileRequest = decode(request)?;
+                let home = std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("/home/sulion"));
+                let res = crate::brain::harness_files::write_on_node(&home, &self.repos_root, &req)
+                    .map_err(|err| RuntimeError::BadRequest(err.to_string()))?;
+                Ok(serde_json::to_value(res).map_err(|e| RuntimeError::Internal(e.into()))?)
+            }
         }
     }
 
@@ -381,7 +400,10 @@ impl NodeRuntime {
             ))),
         }
     }
+}
 
+/// Path, record, and repository creation helpers shared by the request handlers above.
+impl NodeRuntime {
     async fn create_repo(&self, request: RepoCreateRequest) -> Result<Value, RuntimeError> {
         validate_repo_name(&request.name)?;
         tokio::fs::create_dir_all(&self.repos_root).await?;
@@ -414,10 +436,7 @@ impl NodeRuntime {
             .await?;
         Ok(json!({"name": request.name, "path": destination}))
     }
-}
 
-/// Path and record resolution shared by the request handlers above.
-impl NodeRuntime {
     pub(super) fn repo_root(&self, name: &str) -> Result<PathBuf, RuntimeError> {
         validate_repo_name(name)?;
         let root = self.repos_root.join(name);

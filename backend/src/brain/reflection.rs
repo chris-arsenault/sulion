@@ -4,7 +4,6 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
-use std::time::Duration;
 
 use anyhow::{bail, Context};
 use serde::{Deserialize, Serialize};
@@ -297,25 +296,4 @@ async fn summarize_job(
         deployments_reviewed,
         backfill_complete: backfill.complete,
     })
-}
-
-pub(crate) fn start(pool: Pool) {
-    if cfg!(feature = "integration-tests") {
-        return;
-    }
-    match Reflection::from_env() {
-        Ok(reflection) => {
-            tokio::spawn(async move {
-                let mut tick = tokio::time::interval(Duration::from_secs(15 * 60));
-                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                loop {
-                    tick.tick().await;
-                    if let Err(error) = reflection.run_if_due(&pool).await {
-                        tracing::warn!(%error, "Brain daily reflection failed");
-                    }
-                }
-            });
-        }
-        Err(error) => tracing::warn!(%error, "Brain daily reflection could not start"),
-    }
 }

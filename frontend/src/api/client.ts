@@ -3,6 +3,23 @@ import { getAccessToken, isAuthConfigured } from "../auth/cognito";
 import { AuthenticationRequiredError, getAuthGeneration, requireAuthentication } from "../auth/session";
 import type { Maybe } from "../lib/types";
 import type { GrantedUpload, UploadGrant, UploadIntent, UploadTarget } from "./uploadTypes";
+import type {
+  BrainAuthority,
+  BrainEpisode,
+  BrainEpisodeSummary,
+  BrainInquiry,
+  BrainInquirySummary,
+  BrainJobSchedule,
+  BrainKind,
+  BrainMemory,
+  BrainOverview,
+  BrainReconciliationCandidate,
+  BrainRelatedMemories,
+  BrainRevision,
+  BrainState,
+  HarnessFileEntry,
+  RecallVerdict,
+} from "./brainTypes";
 
 import type {
   AppStateResponse,
@@ -1143,4 +1160,245 @@ export function updateMaintenanceRolloutStatus(
       body: JSON.stringify({ status, reason }),
     },
   );
+}
+
+// ─── brain ───────────────────────────────────────────────────────────
+
+export function getBrainOverview(): Promise<BrainOverview> {
+  return request<BrainOverview>("/brain/v1/overview");
+}
+
+export function searchBrainMemories(params?: {
+  q?: string;
+  repository?: string;
+  kind?: BrainKind;
+  authority?: BrainAuthority;
+  state?: BrainState;
+  limit?: number;
+}): Promise<BrainRevision[]> {
+  const qs = new URLSearchParams();
+  if (params?.q) qs.set("q", params.q);
+  if (params?.repository) qs.set("repository", params.repository);
+  if (params?.kind) qs.set("kind", params.kind);
+  if (params?.authority) qs.set("authority", params.authority);
+  if (params?.state) qs.set("state", params.state);
+  if (params?.limit != null) qs.set("limit", String(params.limit));
+  const suffix = qs.toString();
+  const path = suffix ? `/brain/v1/memories?${suffix}` : "/brain/v1/memories";
+  return request<BrainRevision[]>(path);
+}
+
+export function getBrainMemory(id: string): Promise<BrainMemory> {
+  return request<BrainMemory>(`/brain/v1/memories/${encodeURIComponent(id)}`);
+}
+
+export function getBrainMemoryHistory(id: string): Promise<BrainRevision[]> {
+  return request<BrainRevision[]>(
+    `/brain/v1/memories/${encodeURIComponent(id)}/revisions`,
+  );
+}
+
+export function getBrainMemoryRelated(id: string): Promise<BrainRelatedMemories> {
+  return request<BrainRelatedMemories>(
+    `/brain/v1/memories/${encodeURIComponent(id)}/related`,
+  );
+}
+
+export function createBrainMemory(input: {
+  kind: BrainKind;
+  title: string;
+  body: string;
+  authority: BrainAuthority;
+  mandatory?: boolean;
+  repository?: string | null;
+  applicability?: string[];
+  change_reason?: string;
+}): Promise<BrainMemory> {
+  return request<BrainMemory>("/brain/v1/memories", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function reviseBrainMemory(
+  id: string,
+  input: {
+    expected_revision: number;
+    kind: BrainKind;
+    title: string;
+    body: string;
+    authority: BrainAuthority;
+    mandatory?: boolean;
+    repository?: string | null;
+    applicability?: string[];
+    state?: BrainState;
+    change_reason?: string;
+  },
+): Promise<BrainMemory> {
+  return request<BrainMemory>(`/brain/v1/memories/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    body: JSON.stringify(input),
+  });
+}
+
+export function linkBrainMemory(
+  id: string,
+  input: {
+    expected_revision: number;
+    relation: { kind: string; target_id: string; target_revision: number };
+    change_reason?: string;
+  },
+): Promise<BrainMemory> {
+  return request<BrainMemory>(
+    `/brain/v1/memories/${encodeURIComponent(id)}/link`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function listBrainEpisodes(params?: {
+  repository?: string;
+  state?: string;
+  limit?: number;
+}): Promise<BrainEpisodeSummary[]> {
+  const qs = new URLSearchParams();
+  if (params?.repository) qs.set("repository", params.repository);
+  if (params?.state) qs.set("state", params.state);
+  if (params?.limit != null) qs.set("limit", String(params.limit));
+  const suffix = qs.toString();
+  const path = suffix ? `/brain/v1/episodes?${suffix}` : "/brain/v1/episodes";
+  return request<BrainEpisodeSummary[]>(path);
+}
+
+export function getBrainEpisode(id: string): Promise<BrainEpisode> {
+  return request<BrainEpisode>(`/brain/v1/episodes/${encodeURIComponent(id)}`);
+}
+
+export function listBrainInquiries(params?: {
+  repository?: string;
+  status?: string;
+  limit?: number;
+}): Promise<BrainInquirySummary[]> {
+  const qs = new URLSearchParams();
+  if (params?.repository) qs.set("repository", params.repository);
+  if (params?.status) qs.set("status", params.status);
+  if (params?.limit != null) qs.set("limit", String(params.limit));
+  const suffix = qs.toString();
+  const path = suffix ? `/brain/v1/inquiries?${suffix}` : "/brain/v1/inquiries";
+  return request<BrainInquirySummary[]>(path);
+}
+
+export function getBrainInquiry(id: string): Promise<BrainInquiry> {
+  return request<BrainInquiry>(`/brain/v1/inquiries/${encodeURIComponent(id)}`);
+}
+
+export function updateBrainInquiry(
+  id: string,
+  input: { status?: string; resolution?: string; resolved_memory_id?: string | null },
+): Promise<BrainInquiry> {
+  return request<BrainInquiry>(`/brain/v1/inquiries/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(input),
+  });
+}
+
+export function listBrainReconciliationCandidates(): Promise<
+  BrainReconciliationCandidate[]
+> {
+  return request<BrainReconciliationCandidate[]>(
+    "/brain/v1/reconciliation/candidates?limit=30",
+  );
+}
+
+export function markBrainCandidateReviewed(input: {
+  left_memory_id: string;
+  left_revision: number;
+  right_memory_id: string;
+  right_revision: number;
+  outcome: string;
+}): Promise<void> {
+  return request<void>("/brain/v1/reconciliation/reviewed", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateBrainSchedule(
+  kind: string,
+  input: { paused?: boolean; cadence_hours?: number },
+): Promise<BrainJobSchedule> {
+  return request<BrainJobSchedule>(
+    `/brain/v1/schedules/${encodeURIComponent(kind)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function triggerBrainJob(kind: string): Promise<BrainJobSchedule> {
+  return request<BrainJobSchedule>(
+    `/brain/v1/jobs/${encodeURIComponent(kind)}/run`,
+    { method: "POST" },
+  );
+}
+
+export function recordBrainFeedback(input: {
+  memory_id: string;
+  revision?: number;
+  verdict: RecallVerdict;
+  note?: string;
+}): Promise<void> {
+  return request<void>("/brain/v1/feedback", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function listBrainHarnessFiles(repo?: string): Promise<HarnessFileEntry[]> {
+  const path = repo
+    ? `/brain/v1/harness-files?repo=${encodeURIComponent(repo)}&include_content=true`
+    : "/brain/v1/harness-files?include_content=true";
+  return request<HarnessFileEntry[]>(path);
+}
+
+export function saveBrainHarnessFile(input: {
+  scope: "global" | "repository";
+  repo_name?: string | null;
+  relative_path: string;
+  content: string;
+}): Promise<void> {
+  return request<void>("/brain/v1/harness-files", {
+    method: "PUT",
+    body: JSON.stringify(input),
+  });
+}
+
+export function importBrainHarnessFile(input: {
+  scope: "global" | "repository";
+  repo_name?: string | null;
+  relative_path: string;
+  harness: string;
+  title: string;
+  body: string;
+  mandatory?: boolean;
+}): Promise<BrainMemory> {
+  return request<BrainMemory>("/brain/v1/harness-files/import", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function publishBrainMemoryToHarnessFile(input: {
+  memory_id: string;
+  scope: "global" | "repository";
+  repo_name?: string | null;
+  relative_path: string;
+}): Promise<void> {
+  return request<void>("/brain/v1/harness-files/publish", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
 }

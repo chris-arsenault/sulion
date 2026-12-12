@@ -367,6 +367,8 @@ pub enum NodeRequestKind {
     WorkspaceFileRaw,
     WorkspaceDiff,
     WorkspaceDirtyPaths,
+    BrainHarnessFiles,
+    BrainHarnessFileWrite,
 }
 
 impl NodeRequestKind {
@@ -407,6 +409,8 @@ impl NodeRequestKind {
             Self::WorkspaceFileRaw => "workspace_file_raw",
             Self::WorkspaceDiff => "workspace_diff",
             Self::WorkspaceDirtyPaths => "workspace_dirty_paths",
+            Self::BrainHarnessFiles => "brain_harness_files",
+            Self::BrainHarnessFileWrite => "brain_harness_file_write",
         }
     }
 
@@ -442,6 +446,8 @@ impl NodeRequestKind {
             "workspace_file_raw" => Self::WorkspaceFileRaw,
             "workspace_diff" => Self::WorkspaceDiff,
             "workspace_dirty_paths" => Self::WorkspaceDirtyPaths,
+            "brain_harness_files" => Self::BrainHarnessFiles,
+            "brain_harness_file_write" => Self::BrainHarnessFileWrite,
             _ => return None,
         })
     }

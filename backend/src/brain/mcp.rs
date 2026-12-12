@@ -53,6 +53,7 @@ pub const SHARED_TOOL_NAMES: &[&str] = &[
     "list_activity_leads",
     "search_activity",
     "open_turn",
+    "record_observation",
 ];
 
 pub const REFLECTION_TOOL_NAMES: &[&str] = &[
@@ -82,6 +83,7 @@ pub struct BrainMcp {
     pool: Pool,
     actor: String,
     reflection_job_id: Option<i64>,
+    cognition_session_uuid: Option<Uuid>,
     job_handle: Option<Arc<JobHandle>>,
     recall_context: Option<RecallContext>,
     retrieval: Option<RetrievalEndpoint>,
@@ -94,11 +96,17 @@ impl BrainMcp {
             pool,
             actor: actor.into(),
             reflection_job_id: None,
+            cognition_session_uuid: None,
             job_handle: None,
             recall_context: None,
             retrieval: None,
             enable_review_checkpoints: false,
         }
+    }
+
+    pub fn with_cognition_session(mut self, session_uuid: Uuid) -> Self {
+        self.cognition_session_uuid = Some(session_uuid);
+        self
     }
 
     pub fn with_reflection_job(mut self, job_id: i64) -> Self {
@@ -345,7 +353,19 @@ impl ServerHandler for BrainMcp {
                 "propose_ecosystem_rollout",
                 "Queue a canary-gated cross-repo maintenance rollout for a durable, user-approved ecosystem improvement (e.g. Cargo dev profile, Clippy thresholds, test/CI conventions) backed by a Brain memory.",
             ));
+            tools.push(tool::<super::reconcile::CandidateQuery>(
+                "list_reconciliation_candidates",
+                "List semantically similar active memory revision pairs that have not yet been compared or linked.",
+            ));
+            tools.push(tool::<super::reconcile::MarkCandidateReviewedInput>(
+                "mark_reconciliation_reviewed",
+                "Record that a candidate memory revision pair has been evaluated during reconciliation.",
+            ));
         }
+        tools.push(tool::<super::observations::RecordObservationInput>(
+            "record_observation",
+            "Record a structured repository_observation or execution_observation (commit SHA, path, command, exit code, output excerpt) for evidence citations.",
+        ));
         Ok(ListToolsResult::with_all_items(tools))
     }
 
@@ -550,6 +570,24 @@ impl BrainMcp {
                 .await
                 .map_err(|err| Error::Storage(sqlx::Error::Protocol(err.to_string())))?;
                 Ok(json!({ "rollout_id": rollout_id, "status": "canary" }))
+            }
+            "list_reconciliation_candidates" if self.enable_review_checkpoints => {
+                let q: super::reconcile::CandidateQuery = decode(&arguments)?;
+                Ok(json!(
+                    super::reconcile::list_candidates(&self.pool, &q).await?
+                ))
+            }
+            "mark_reconciliation_reviewed" if self.enable_review_checkpoints => {
+                let input: super::reconcile::MarkCandidateReviewedInput = decode(&arguments)?;
+                super::reconcile::mark_reviewed(&self.pool, input, &self.actor).await?;
+                Ok(json!({ "reviewed": true }))
+            }
+            "record_observation" => {
+                let input: super::observations::RecordObservationInput = decode(&arguments)?;
+                let obs =
+                    super::observations::record(&self.pool, input, self.cognition_session_uuid)
+                        .await?;
+                Ok(json!(obs))
             }
             _ => Err(Error::Invalid("unknown Brain tool")),
         }

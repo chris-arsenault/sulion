@@ -1186,3 +1186,220 @@ async fn daily_reflection_runner_registers_cognition_session_and_persists_shared
     let second_brief = std::fs::read_to_string(agent_home.path().join("last-brief")).unwrap();
     assert!(!second_brief.contains("Part 2 — Historical backfill slice"));
 }
+
+#[tokio::test]
+async fn brain_completion_observations_schedules_effectiveness_and_harness_files() {
+    use sulion::brain::observations::{self, ObservationKind, RecordObservationInput};
+
+    let harness = Harness::new().await;
+    let pool = &harness.state.pool;
+
+    // Create a repo on the loopback node so harness-files API can discover & write it.
+    response_json(
+        harness
+            .client
+            .post(format!("{}/api/repos", harness.base))
+            .json(&json!({"name": "brain-ui-repo"}))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::CREATED,
+    )
+    .await;
+
+    // 1. Record a repository_observation and cite it as verified evidence on a memory.
+    let obs = observations::record(
+        pool,
+        RecordObservationInput {
+            kind: ObservationKind::RepositoryObservation,
+            repository: Some("brain-ui-repo".to_owned()),
+            commit_sha: Some("1176ac8a9af1598dec30b08022ec02563c0e4fc4".to_owned()),
+            dirty: false,
+            file_path: Some("clippy.toml".to_owned()),
+            command: None,
+            exit_code: None,
+            summary: "Verified cognitive-complexity-threshold = 25".to_owned(),
+            output_excerpt: "cognitive-complexity-threshold = 25".to_owned(),
+            inquiry_id: None,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+
+    let created = response_json(
+        harness
+            .client
+            .post(format!("{}/brain/v1/memories", harness.base))
+            .json(&json!({
+                "kind": "fact",
+                "title": "Clippy threshold is 25",
+                "body": "Confirmed in clippy.toml.",
+                "authority": "observation",
+                "repository": "brain-ui-repo",
+                "applicability": ["rust", "clippy"],
+                "evidence": [{
+                    "role": "verification",
+                    "source": {"kind": "repository_observation", "observation_id": obs.id}
+                }]
+            }))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(
+        created["evidence"][0]["source_kind"],
+        "repository_observation"
+    );
+    assert_eq!(created["evidence"][0]["availability"], "available");
+    assert_eq!(
+        created["evidence"][0]["content"]["file_path"],
+        "clippy.toml"
+    );
+    let mem_id = created["memory_id"].as_str().unwrap();
+
+    // 2. Record recall feedback and verify /brain/v1/effectiveness + /brain/v1/overview.
+    response_json(
+        harness
+            .client
+            .post(format!("{}/brain/v1/feedback", harness.base))
+            .json(&json!({
+                "memory_id": mem_id,
+                "verdict": "helpful",
+                "note": "Prevented unnecessary refactoring"
+            }))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::CREATED,
+    )
+    .await;
+
+    let overview = response_json(
+        harness
+            .client
+            .get(format!("{}/brain/v1/overview", harness.base))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(overview["counts"]["active_memories"], 1);
+    assert_eq!(overview["counts"]["observations_count"], 1);
+    assert_eq!(overview["effectiveness"]["helpful_verdicts"], 1);
+    assert_eq!(overview["schedules"].as_array().unwrap().len(), 4);
+
+    // 3. Pause + trigger a cognition schedule via REST API.
+    let paused = response_json(
+        harness
+            .client
+            .put(format!("{}/brain/v1/schedules/synthesis", harness.base))
+            .json(&json!({"paused": true, "cadence_hours": 72}))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(paused["paused"], true);
+    assert_eq!(paused["cadence_hours"], 72);
+
+    let triggered = response_json(
+        harness
+            .client
+            .post(format!("{}/brain/v1/jobs/reflection/run", harness.base))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(!triggered["trigger_requested_at"].is_null());
+
+    // 4. Write, import, and publish native harness instruction files via dev-node proxy.
+    let written = response_json(
+        harness
+            .client
+            .put(format!("{}/brain/v1/harness-files", harness.base))
+            .json(&json!({
+                "scope": "repository",
+                "repo_name": "brain-ui-repo",
+                "relative_path": "AGENTS.md",
+                "content": "# Repo guidance\nAlways run make ci.\n"
+            }))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(written["display_path"], "brain-ui-repo/AGENTS.md");
+
+    let imported = response_json(
+        harness
+            .client
+            .post(format!("{}/brain/v1/harness-files/import", harness.base))
+            .json(&json!({
+                "scope": "repository",
+                "repo_name": "brain-ui-repo",
+                "relative_path": "AGENTS.md",
+                "harness": "shared",
+                "title": "Run make ci",
+                "body": "Always run make ci.",
+                "mandatory": true
+            }))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::CREATED,
+    )
+    .await;
+    assert_eq!(imported["mandatory"], true);
+    assert_eq!(imported["authority"], "project");
+
+    let published = response_json(
+        harness
+            .client
+            .post(format!("{}/brain/v1/harness-files/publish", harness.base))
+            .json(&json!({
+                "memory_id": mem_id,
+                "scope": "repository",
+                "repo_name": "brain-ui-repo",
+                "relative_path": "AGENTS.md"
+            }))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(published["bytes"].as_u64().unwrap() > 40);
+
+    let files = response_json(
+        harness
+            .client
+            .get(format!(
+                "{}/brain/v1/harness-files?repo=brain-ui-repo&include_content=true",
+                harness.base
+            ))
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::OK,
+    )
+    .await;
+    let agents_md = files
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["display_path"] == "brain-ui-repo/AGENTS.md")
+        .unwrap();
+    assert!(agents_md["content"]
+        .as_str()
+        .unwrap()
+        .contains("Clippy threshold is 25"));
+    assert!(agents_md["links"].as_array().unwrap().len() >= 2);
+}

@@ -93,6 +93,13 @@ pub enum BrainControlRequest {
     Reflect {
         options: ReflectionOptions,
     },
+    Candidates {
+        query: super::reconcile::CandidateQuery,
+    },
+    Feedback {
+        input: super::effectiveness::RecordFeedbackInput,
+    },
+    Effectiveness,
 }
 
 pub async fn dispatch(
@@ -215,5 +222,14 @@ pub async fn dispatch(
             let started = runner.trigger_background(pool.clone(), options).await?;
             Ok(serde_json::to_value(started)?)
         }
+        BrainControlRequest::Candidates { query } => Ok(serde_json::to_value(
+            super::reconcile::list_candidates(pool, &query).await?,
+        )?),
+        BrainControlRequest::Feedback { input } => Ok(serde_json::to_value(
+            super::effectiveness::record_feedback(pool, input, &actor).await?,
+        )?),
+        BrainControlRequest::Effectiveness => Ok(serde_json::to_value(
+            super::effectiveness::summarize(pool).await?,
+        )?),
     }
 }

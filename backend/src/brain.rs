@@ -7,13 +7,19 @@ use uuid::Uuid;
 use crate::db::Pool;
 
 pub mod activity;
+pub mod cognition;
 pub mod control;
 mod effective;
+pub mod effectiveness;
 pub mod episodes;
 mod evidence;
+pub mod harness_files;
 pub mod inquiries;
 pub mod mcp;
+pub mod observations;
+pub mod reconcile;
 pub mod reflection;
+pub mod schedules;
 
 pub use effective::{
     effective_knowledge, effective_knowledge_with_options, EffectiveKnowledge, EffectiveMemory,
