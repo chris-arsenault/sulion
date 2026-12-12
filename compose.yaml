@@ -69,8 +69,6 @@ services:
       SULION_CORRELATE_SOCK: "/run/sulion/correlate.sock"
       SULION_AUTH_ISSUER_URL: "${SULION_AUTH_ISSUER_URL:-}"
       SULION_AUTH_CLIENT_ID: "${SULION_AUTH_CLIENT_ID:-}"
-      SULION_PLAN_MCP_CLIENT_ID: "${SULION_PLAN_MCP_CLIENT_ID:-}"
-      SULION_COGNITO_DOMAIN: "${SULION_COGNITO_DOMAIN:-}"
       SULION_PLAN_MCP_URL: "https://sulion.services.ahara.io/mcp"
       SULION_PLAN_MCP_OWNER: "chris"
       SULION_SECRET_BROKER_URL: "${SULION_SECRET_BROKER_URL:-http://sulion-broker:8081}"

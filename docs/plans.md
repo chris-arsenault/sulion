@@ -532,25 +532,22 @@ The public WAF size-label exception covers JSON POST requests to the exact
 Sulion host and `/mcp` path. The frontend proxy and MCP transport enforce a
 256 KiB request ceiling on the actual body. File bytes travel outside MCP.
 
-The MCP route and exact OAuth discovery paths follow the existing ALB, reverse
-proxy, and WireGuard route to the TrueNAS frontend. Like Tastebase, Sulion
-serves `/.well-known/oauth-protected-resource` and
-`/.well-known/oauth-authorization-server` on its own host. The latter points to
-the shared Cognito login endpoints and advertises authorization-code flow with
-S256 PKCE. Before sign-in, `/mcp` returns a `401` that points to resource discovery.
+The MCP route and its protected resource metadata follow the existing ALB,
+reverse proxy, and WireGuard route to the TrueNAS frontend. Before sign-in,
+`/mcp` returns a `401` that points to
+`/.well-known/oauth-protected-resource`, which names the shared Ahara Cognito
+pool as the authorization server. Chat agents sign in there by client ID
+metadata document through the pool's shared agent client; nothing is
+registered per agent. The `sulion` entry in ahara-auth's app registry registers
+`https://sulion.services.ahara.io/mcp` as a resource server, so the pool binds
+the token's audience to it.
 
-Terraform provisions the confidential `sulion-plan-mcp` app client in the
-same Cognito pool as the Sulion browser app. The Komodo deployment supplies
-the MCP client ID and Cognito domain through `secret-paths.yml`. Terraform
-registers Claude's fixed callback and the exact ChatGPT callback in
-`infrastructure/terraform/plan-mcp.tf`. Update that URL if ChatGPT assigns a
-new one when the connection is recreated.
-
-The backend checks the dedicated client ID, the configured Cognito owner,
-and broker revocation. Resource-bound access tokens must name the MCP URL.
-Audit events use the authenticated Cognito subject. MCP can work with plans
-across Sulion repositories. In the web client, add `https://sulion.services.ahara.io/mcp`
-with the dedicated OAuth client credentials, then sign in as the owner.
+The backend checks the token's signature, issuer and audience, the configured
+Cognito owner, and broker revocation. Tokens without the MCP URL as audience,
+including the browser app's, are refused. Audit events use the authenticated
+Cognito subject. MCP can work with plans across Sulion repositories. In
+claude.ai or ChatGPT, add `https://sulion.services.ahara.io/mcp` and sign in as
+the owner.
 
 ### Arconis diagrams
 

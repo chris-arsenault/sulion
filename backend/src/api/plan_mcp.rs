@@ -23,11 +23,12 @@ mod tools;
 const RESOURCE_METADATA: &str = "/.well-known/oauth-protected-resource";
 const OAUTH_SCOPES: [&str; 3] = ["openid", "profile", "email"];
 
+/// Chat agents connect with only the plan MCP address. Its protected resource metadata names the
+/// shared Ahara pool, which signs agents in by client ID metadata document and binds the token's
+/// audience to this resource; nothing is registered per agent.
 struct Connector {
     auth: Arc<AuthState>,
     resource: reqwest::Url,
-    cognito_domain: reqwest::Url,
-    client_id: String,
     owner: String,
 }
 
@@ -49,8 +50,6 @@ pub fn test_plan_mcp_router(state: Arc<AppState>, auth: Arc<AuthState>) -> Route
         Arc::new(Connector {
             auth,
             resource: "https://sulion.test/mcp".parse().unwrap(),
-            cognito_domain: "https://login.sulion.test".parse().unwrap(),
-            client_id: "fixture-mcp".to_owned(),
             owner: "fixture-owner".to_owned(),
         }),
     )
@@ -61,11 +60,10 @@ impl Connector {
     fn from_env(state: &AppState) -> anyhow::Result<Option<Self>> {
         use crate::config::env_optional;
 
-        let Some(client_id) = env_optional("SULION_PLAN_MCP_CLIENT_ID") else {
+        if env_optional("SULION_PLAN_MCP_URL").is_none() {
             return Ok(None);
-        };
+        }
         let resource = https_url("SULION_PLAN_MCP_URL", "/mcp")?;
-        let cognito_domain = https_url("SULION_COGNITO_DOMAIN", "/")?;
         let owner = env_optional("SULION_PLAN_MCP_OWNER")
             .ok_or_else(|| anyhow::anyhow!("SULION_PLAN_MCP_OWNER must name the Cognito owner"))?;
         let auth = state
@@ -75,8 +73,6 @@ impl Connector {
         Ok(Some(Self {
             auth,
             resource,
-            cognito_domain,
-            client_id,
             owner,
         }))
     }
@@ -85,11 +81,7 @@ impl Connector {
 fn https_url(key: &str, path: &str) -> anyhow::Result<reqwest::Url> {
     let value =
         crate::config::env_optional(key).ok_or_else(|| anyhow::anyhow!("{key} must be set"))?;
-    let url = if key == "SULION_COGNITO_DOMAIN" && !value.contains("://") {
-        reqwest::Url::parse(&format!("https://{value}"))?
-    } else {
-        reqwest::Url::parse(&value)?
-    };
+    let url = reqwest::Url::parse(&value)?;
     anyhow::ensure!(
         url.scheme() == "https"
             && url.path() == path
@@ -122,14 +114,12 @@ fn connected_router(state: Arc<AppState>, connector: Arc<Connector>) -> Router<A
             .with_allowed_hosts([host])
             .enforce_origin_validation(),
     );
-    let origin = connector.resource.origin().ascii_serialization();
     let metadata = json!({
         "resource": connector.resource.as_str(),
-        "authorization_servers": [origin],
+        "authorization_servers": [connector.auth.issuer_url()],
         "bearer_methods_supported": ["header"],
         "scopes_supported": OAUTH_SCOPES,
     });
-    let oauth = authorization_metadata(&connector);
     Router::new()
         .route_service("/mcp", service)
         .route_layer(middleware::from_fn_with_state(connector, authenticate))
@@ -137,27 +127,6 @@ fn connected_router(state: Arc<AppState>, connector: Arc<Connector>) -> Router<A
             RESOURCE_METADATA,
             get(move || async move { Json(metadata) }),
         )
-        .route(
-            "/.well-known/oauth-authorization-server",
-            get(move || async move { Json(oauth) }),
-        )
-}
-
-fn authorization_metadata(connector: &Connector) -> serde_json::Value {
-    let domain = connector.cognito_domain.as_str().trim_end_matches('/');
-    let issuer = connector.auth.issuer_url();
-    json!({
-        "issuer": issuer,
-        "authorization_endpoint": format!("{domain}/oauth2/authorize"),
-        "token_endpoint": format!("{domain}/oauth2/token"),
-        "revocation_endpoint": format!("{domain}/oauth2/revoke"),
-        "jwks_uri": format!("{issuer}/.well-known/jwks.json"),
-        "response_types_supported": ["code"],
-        "grant_types_supported": ["authorization_code", "refresh_token"],
-        "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
-        "code_challenge_methods_supported": ["S256"],
-        "scopes_supported": OAUTH_SCOPES,
-    })
 }
 
 async fn authenticate(
@@ -175,7 +144,7 @@ async fn authenticate(
     };
     let user = match connector
         .auth
-        .validate_plan_connector(token, &connector.client_id, connector.resource.as_str())
+        .validate_plan_connector(token, connector.resource.as_str())
         .await
     {
         Ok(user) => user,

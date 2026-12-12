@@ -44,31 +44,17 @@ async fn plan_connector_authenticates_and_shares_plans_across_repositories() {
         .await
         .unwrap();
     assert_eq!(metadata["resource"], "https://sulion.test/mcp");
+    // Agents discover the shared pool from here and sign in by client ID metadata document.
+    assert_eq!(metadata["authorization_servers"], json!([issuer]));
     assert_eq!(
-        metadata["authorization_servers"],
-        json!(["https://sulion.test"])
+        h.client
+            .get(format!("{base}/.well-known/oauth-authorization-server"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::NOT_FOUND
     );
-    let oauth: Value = h
-        .client
-        .get(format!("{base}/.well-known/oauth-authorization-server"))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(oauth["issuer"], issuer);
-    assert_eq!(
-        oauth["authorization_endpoint"],
-        "https://login.sulion.test/oauth2/authorize"
-    );
-    assert_eq!(
-        oauth["token_endpoint"],
-        "https://login.sulion.test/oauth2/token"
-    );
-    assert_eq!(oauth["code_challenge_methods_supported"], json!(["S256"]));
     let mut header = Header::new(Algorithm::RS256);
     header.kid = Some("fixture".into());
     let key =
@@ -81,13 +67,15 @@ async fn plan_connector_authenticates_and_shares_plans_across_repositories() {
         }
         encode(&header, &claims, &key).unwrap()
     };
+    // A chat agent's client ID is its metadata document URL.
+    let agent = "https://claude.ai/oauth/mcp-oauth-client-metadata";
     let token = sign(
         "fixture-user",
         "fixture-owner",
-        "fixture-mcp",
+        agent,
         Some("https://sulion.test/mcp"),
     );
-    let unbound = sign("fixture-user", "fixture-owner", "fixture-mcp", None);
+    let unbound = sign("fixture-user", "fixture-owner", agent, None);
     let request = || {
         h.client
             .post(&url)
@@ -100,25 +88,23 @@ async fn plan_connector_authenticates_and_shares_plans_across_repositories() {
         challenge.headers()["www-authenticate"],
         "Bearer resource_metadata=\"https://sulion.test/.well-known/oauth-protected-resource\""
     );
-    let wrong_token = sign(
-        "fixture-user",
-        "fixture-owner",
-        "fixture-browser",
-        Some("https://sulion.test/mcp"),
-    );
-    assert_eq!(
-        request()
-            .bearer_auth(wrong_token)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        reqwest::StatusCode::UNAUTHORIZED
-    );
+    // The browser's token, which carries no audience, does not open the connector.
+    let browser = sign("fixture-user", "fixture-owner", "fixture-browser", None);
+    for refused in [browser, unbound] {
+        assert_eq!(
+            request()
+                .bearer_auth(refused)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::UNAUTHORIZED
+        );
+    }
     let wrong_audience = sign(
         "fixture-user",
         "fixture-owner",
-        "fixture-mcp",
+        agent,
         Some("https://other.test/mcp"),
     );
     assert_eq!(
@@ -133,7 +119,7 @@ async fn plan_connector_authenticates_and_shares_plans_across_repositories() {
     let other_user = sign(
         "other-user",
         "other-account",
-        "fixture-mcp",
+        agent,
         Some("https://sulion.test/mcp"),
     );
     assert_eq!(
@@ -145,7 +131,7 @@ async fn plan_connector_authenticates_and_shares_plans_across_repositories() {
             .status(),
         reqwest::StatusCode::FORBIDDEN
     );
-    let initialize: Value = request().bearer_auth(unbound).json(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "fixture", "version": "1"}}})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let initialize: Value = request().bearer_auth(&token).json(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "fixture", "version": "1"}}})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert!(
         initialize["result"]["capabilities"]["tools"].is_object(),
         "{initialize}"

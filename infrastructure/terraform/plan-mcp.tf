@@ -1,29 +1,4 @@
-module "cognito_plan_mcp" {
-  source = "git::https://github.com/chris-arsenault/ahara-tf-patterns.git//modules/cognito-app"
-  name   = "sulion-plan-mcp"
-  callback_urls = [
-    "https://claude.ai/api/mcp/auth_callback",
-    "https://chatgpt.com/connector/oauth/Lm5TBtxM2lQP",
-  ]
-  cognito = module.ctx.cognito
-}
-
-moved {
-  from = aws_cognito_user_pool_client.plan_mcp[0]
-  to   = module.cognito_plan_mcp.aws_cognito_user_pool_client.this
-}
-
-resource "aws_ssm_parameter" "plan_mcp_client_id" {
-  name  = "${local.ssm_prefix}/cognito/clients/sulion-plan-mcp"
-  type  = "String"
-  value = module.cognito_plan_mcp.client_id
-}
-
-output "plan_mcp_client_id" {
-  value = module.cognito_plan_mcp.client_id
-}
-
-output "plan_mcp_client_secret" {
-  value     = module.cognito_plan_mcp.client_secret
-  sensitive = true
-}
+# The plan MCP has no client of its own: chat agents sign in through the shared Ahara pool's
+# CIMD client with only https://sulion.services.ahara.io/mcp. The ahara-auth app registry entry
+# `sulion` registers that address as a resource server, so agent tokens carry it as aud, and the
+# backend accepts the owner's tokens with that audience (backend/src/api/plan_mcp.rs).
