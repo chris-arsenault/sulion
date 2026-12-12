@@ -117,7 +117,7 @@ Use `sulion plan help entry add` to see entry kinds and fields.");
         ),
         ("entry", "set", 2) => (
             "entry set <number> [--text <text>] [--source <text>] [--rationale <text>]",
-            r#"entry set 1 --text "Use shared public Auth0""#,
+            r#"entry set 1 --text "Use the shared Cognito pool""#,
             "Kind-specific fields:\n  boundary: --attribution user_requirement|user_correction|agent_proposal\n  decision: --provisional true|false\n  question: --answer <number> or --reopen\n  hypothesis: --goal <number>, --test <text>, --result supported|contradicted|inconclusive|set_aside, --evidence <text>\n  example: --illustrates <number>, --generalization <text>\nAccepts --plan and --reason. Get entry numbers with `plan current`.",
         ),
         ("entry", "move", 2) => ("entry move <number> [--after <number>]", r#"entry move 2 --after 3"#, "Omit --after to move to the beginning. Accepts --plan and --reason."),
