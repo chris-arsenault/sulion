@@ -46,6 +46,16 @@ async fn plan_connector_authenticates_and_shares_plans_across_repositories() {
     assert_eq!(metadata["resource"], "https://sulion.test/mcp");
     // Agents discover the shared pool from here and sign in by client ID metadata document.
     assert_eq!(metadata["authorization_servers"], json!([issuer]));
+    let metadata_mcp: Value = h
+        .client
+        .get(format!("{base}/.well-known/oauth-protected-resource/mcp"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(metadata_mcp, metadata);
     assert_eq!(
         h.client
             .get(format!("{base}/.well-known/oauth-authorization-server"))

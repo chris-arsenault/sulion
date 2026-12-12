@@ -21,13 +21,15 @@ use crate::{
 mod tools;
 
 const RESOURCE_METADATA: &str = "/.well-known/oauth-protected-resource";
+const RESOURCE_METADATA_MCP: &str = "/.well-known/oauth-protected-resource/mcp";
 const OAUTH_SCOPES: [&str; 3] = ["openid", "profile", "email"];
 
-/// Chat agents connect with only the plan MCP address. Its protected resource metadata names the
-/// shared Ahara pool, which signs agents in by client ID metadata document and binds the token's
-/// audience to this resource; nothing is registered per agent.
+/// Chat agents connect with only the plan MCP address. Its protected resource metadata names
+/// `authorization_server` (ahara-auth's shared OAuth discovery issuer when configured, otherwise
+/// the Cognito pool issuer) while JWT validation checks Cognito directly.
 struct Connector {
     auth: Arc<AuthState>,
+    authorization_server: String,
     resource: reqwest::Url,
     owner: String,
 }
@@ -45,10 +47,12 @@ pub(super) fn router(state: &Arc<AppState>) -> Router<Arc<AppState>> {
 
 #[cfg(feature = "integration-tests")]
 pub fn test_plan_mcp_router(state: Arc<AppState>, auth: Arc<AuthState>) -> Router {
+    let authorization_server = auth.issuer_url().to_owned();
     connected_router(
         state.clone(),
         Arc::new(Connector {
             auth,
+            authorization_server,
             resource: "https://sulion.test/mcp".parse().unwrap(),
             owner: "fixture-owner".to_owned(),
         }),
@@ -70,8 +74,20 @@ impl Connector {
             .auth
             .clone()
             .ok_or_else(|| anyhow::anyhow!("plan MCP requires configured OAuth validation"))?;
+        let authorization_server = match env_optional("SULION_PLAN_MCP_AUTH_SERVER") {
+            Some(value) => {
+                let url = reqwest::Url::parse(&value)?;
+                anyhow::ensure!(
+                    url.scheme() == "https" && url.query().is_none() && url.fragment().is_none(),
+                    "invalid HTTPS address for SULION_PLAN_MCP_AUTH_SERVER"
+                );
+                value.trim_end_matches('/').to_owned()
+            }
+            None => auth.issuer_url().to_owned(),
+        };
         Ok(Some(Self {
             auth,
+            authorization_server,
             resource,
             owner,
         }))
@@ -116,16 +132,21 @@ fn connected_router(state: Arc<AppState>, connector: Arc<Connector>) -> Router<A
     );
     let metadata = json!({
         "resource": connector.resource.as_str(),
-        "authorization_servers": [connector.auth.issuer_url()],
+        "authorization_servers": [connector.authorization_server.as_str()],
         "bearer_methods_supported": ["header"],
         "scopes_supported": OAUTH_SCOPES,
     });
+    let metadata_mcp = metadata.clone();
     Router::new()
         .route_service("/mcp", service)
         .route_layer(middleware::from_fn_with_state(connector, authenticate))
         .route(
             RESOURCE_METADATA,
             get(move || async move { Json(metadata) }),
+        )
+        .route(
+            RESOURCE_METADATA_MCP,
+            get(move || async move { Json(metadata_mcp) }),
         )
 }
 

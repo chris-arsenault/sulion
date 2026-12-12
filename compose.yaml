@@ -70,6 +70,7 @@ services:
       SULION_AUTH_ISSUER_URL: "${SULION_AUTH_ISSUER_URL:-}"
       SULION_AUTH_CLIENT_ID: "${SULION_AUTH_CLIENT_ID:-}"
       SULION_PLAN_MCP_URL: "https://sulion.services.ahara.io/mcp"
+      SULION_PLAN_MCP_AUTH_SERVER: "https://api.account.ahara.io"
       SULION_PLAN_MCP_OWNER: "chris"
       SULION_SECRET_BROKER_URL: "${SULION_SECRET_BROKER_URL:-http://sulion-broker:8081}"
       SULION_RETRIEVAL_URL: "${SULION_RETRIEVAL_URL:-http://sulion-retrieval:8083}"
