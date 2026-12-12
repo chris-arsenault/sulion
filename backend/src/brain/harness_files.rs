@@ -76,6 +76,7 @@ pub struct WriteHarnessFileResult {
 const GLOBAL_ALLOWLIST: &[(&str, &str)] = &[
     (".claude/CLAUDE.md", "claude"),
     (".codex/AGENTS.md", "codex"),
+    (".gemini/AGENTS.md", "antigravity"),
     (".gemini/GEMINI.md", "antigravity"),
 ];
 

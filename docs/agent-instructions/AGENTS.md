@@ -277,6 +277,24 @@ different credential is technically reachable.
   "<my words>" --include user --mode lexical` instead.
 - Run `sulion-retrieve help` before deciding the tool cannot answer something,
   and `facets` or `index-status` before concluding a thing is not indexed.
+- Use `sulion brain` for accumulated engineering knowledge (decisions,
+  gotchas, conventions, procedures, and scoped guidance) across sessions and
+  repositories. Run `sulion brain help` before your first Brain command.
+  - When `$SULION_BRAIN_CONTEXT_FILE` is set and startup context was not
+    already injected, read it before starting work.
+  - Before non-trivial design, debugging, or repo-specific changes, run
+    `sulion brain recall "<topic>"` (scoped to the current repo by default;
+    add `--global` for cross-repo guidance) or `sulion brain search`. Inspect
+    provenance with `sulion brain get <id>`, `related`, and `history` before
+    relying on a memory.
+  - When a durable decision, verified gotcha, or user correction emerges,
+    record or update it with `sulion brain create` / `revise` (attach real
+    evidence locators when available; never mark agent proposals
+    `--mandatory`). Open an unresolved question for background verification
+    with `sulion brain inquiry open`.
+  - When a recalled memory clearly helped, was wrong, or had a concrete
+    exception, log it with `sulion brain feedback <memory-uuid> --verdict
+    helpful|exception|misapplied|ignored|retrieval_miss`.
 - Before structural code navigation, run `sulion-code help`, then use
   `sulion-code` for definitions, references, symbols, and structural searches.
 - Run `sulion plan help` before your first plan command in a session. Use focused
