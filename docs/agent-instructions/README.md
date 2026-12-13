@@ -51,6 +51,8 @@ done
 ## Section guide
 
 - **Name the Sulion terminal** — names the current task in each managed terminal.
+- **Commit directly to the current branch** — includes `main`. Create branches
+  and push only when asked.
 - **No hosted presentation publishing** — keeps user data local unless the
   current request explicitly authorizes external publication.
 - **Read the thing, not the label** — read a body before asserting what it

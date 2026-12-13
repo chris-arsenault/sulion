@@ -14,6 +14,12 @@ When `SULION_PTY_ID` is set, run `sulion name "<short task description>"` as soo
 as the task is clear, before substantial work. Name small tasks too and update
 the name when the task changes. The agent name is separate from the user label.
 
+## Commit directly to the current branch
+
+Commit directly to the current branch, including `main`. Never create a branch
+unless I explicitly ask. Push only when I ask, and never force-push without
+explicit approval.
+
 ## Sulion tools
 
 - Use the `sulion-plan` skill to resume a plan or before work that spans phases, touches more than a couple of files, or will outlive the turn.
