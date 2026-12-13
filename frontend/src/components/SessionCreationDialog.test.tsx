@@ -1,9 +1,34 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import type { SessionView } from "../api/types";
+import type { MetaRepoView, RepoView, SessionView } from "../api/types";
 import { SessionCreationDialog } from "./SessionCreationDialog";
+
+const TREE_REPOS: RepoView[] = [
+  { name: "alpha", path: "/tmp/alpha" },
+  { name: "beta", path: "/tmp/beta" },
+  { name: "gamma", path: "/tmp/gamma" },
+];
+const TREE_META_REPOS: MetaRepoView[] = [
+  {
+    id: "meta-1",
+    name: "Platform",
+    primary_repo_name: "alpha",
+    members: [
+      { repo_name: "beta", exists: true },
+      { repo_name: "alpha", exists: true },
+    ],
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+  },
+];
 
 describe("SessionCreationDialog", () => {
   it("retains launch choices after failure and prevents duplicate launches while pending", async () => {
@@ -67,6 +92,51 @@ describe("SessionCreationDialog", () => {
     expect(onClose).not.toHaveBeenCalled();
     await user.keyboard("{Control>}{Shift>}X{/Shift}{/Control}");
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("lists repositories as a collection tree with an ungrouped bucket", async () => {
+    render(
+      <SessionCreationDialog
+        repos={TREE_REPOS}
+        metaRepos={TREE_META_REPOS}
+        createSession={vi.fn()}
+        onCreated={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    const user = userEvent.setup();
+    const collection = screen
+      .getByRole("button", { name: "Platform Collection" })
+      .closest("li") as HTMLElement;
+    expect(
+      within(collection)
+        .getAllByRole("button", { name: /Repository$/ })
+        .map((button) => button.textContent),
+    ).toEqual(["alphaRepository", "betaRepository"]);
+    const ungrouped = screen
+      .getByText("Ungrouped")
+      .closest("li") as HTMLElement;
+    expect(
+      within(ungrouped)
+        .getAllByRole("button", { name: /Repository$/ })
+        .map((button) => button.textContent),
+    ).toEqual(["gammaRepository"]);
+
+    await user.click(screen.getByRole("button", { name: "Collapse Platform" }));
+    expect(screen.queryByRole("button", { name: "alpha Repository" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Expand Platform" }).getAttribute(
+        "aria-expanded",
+      ),
+    ).toBe("false");
+
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search repositories" }),
+      "bet",
+    );
+    expect(screen.getByRole("button", { name: "beta Repository" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "alpha Repository" })).toBeNull();
+    expect(screen.queryByText("Ungrouped")).toBeNull();
   });
 
   it("disables unavailable repositories", () => {

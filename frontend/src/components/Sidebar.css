@@ -98,13 +98,6 @@
   font-weight: var(--w-600);
 }
 
-.sidebar__targets {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-top: 8px;
-}
-
 .sidebar__target span:first-of-type {
   overflow-wrap: anywhere;
 }
@@ -123,6 +116,32 @@
 
 .session-creation-dialog .ui-overlay__surface {
   width: min(92vw, 480px);
+}
+
+.session-creation-dialog__tree {
+  margin-top: 8px;
+}
+
+.session-creation-dialog__tree .sidebar__target {
+  width: 100%;
+  border-color: transparent;
+  border-radius: var(--r-1);
+}
+
+.session-creation-dialog__tree .sidebar__meta-header {
+  padding: 2px;
+}
+
+.session-creation-dialog__tree .sidebar__meta-header .sidebar__target {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+  color: var(--text-hi);
+  font-weight: var(--w-600);
+}
+
+.session-creation-dialog__tree .sidebar__meta-header .sidebar__target:disabled {
+  color: var(--text-dis);
 }
 
 @media (max-width: 767px) {

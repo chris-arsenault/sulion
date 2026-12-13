@@ -23,6 +23,17 @@ type SessionTarget = {
   available: boolean;
 };
 
+type CollectionSection = {
+  target: SessionTarget;
+  members: SessionTarget[];
+};
+
+const targetKey = (target: SessionTarget) =>
+  target.metaRepoId ? `meta:${target.metaRepoId}` : `repo:${target.repoName}`;
+
+const byName = (a: SessionTarget, b: SessionTarget) =>
+  a.name.localeCompare(b.name);
+
 export function SessionCreationDialog({
   repos,
   metaRepos,
@@ -38,36 +49,64 @@ export function SessionCreationDialog({
   onCreated: (id: string) => void;
   onClose: () => void;
 }) {
-  const targets = useMemo<SessionTarget[]>(
+  // Same shape as the Full view: collections at the top level holding
+  // their member repos, then repos that belong to no collection.
+  const { collections, ungrouped } = useMemo(() => {
+    const repoByName = new Map(repos.map((repo) => [repo.name, repo]));
+    const repoTarget = (name: string, memberExists = true): SessionTarget => {
+      const repo = repoByName.get(name);
+      return {
+        name,
+        repoName: name,
+        available: memberExists && repo !== undefined && repo.exists !== false,
+      };
+    };
+    const memberNames = new Set(
+      metaRepos.flatMap((meta) => meta.members.map((m) => m.repo_name)),
+    );
+    return {
+      collections: metaRepos
+        .map<CollectionSection>((meta) => ({
+          target: {
+            name: meta.name,
+            repoName: meta.primary_repo_name ?? meta.name,
+            metaRepoId: meta.id,
+            available:
+              Boolean(meta.primary_repo_name) &&
+              meta.members.length > 0 &&
+              meta.members.every((member) => member.exists),
+          },
+          members: meta.members
+            .map((member) => repoTarget(member.repo_name, member.exists))
+            .sort(byName),
+        }))
+        .sort((a, b) => byName(a.target, b.target)),
+      ungrouped: repos
+        .filter((repo) => !memberNames.has(repo.name))
+        .map((repo) => repoTarget(repo.name))
+        .sort(byName),
+    };
+  }, [metaRepos, repos]);
+  const targetsByKey = useMemo(
     () =>
-      [
-        ...metaRepos.map((meta) => ({
-          name: meta.name,
-          repoName: meta.primary_repo_name ?? meta.name,
-          metaRepoId: meta.id,
-          available:
-            Boolean(meta.primary_repo_name) &&
-            meta.members.length > 0 &&
-            meta.members.every((member) => member.exists),
-        })),
-        ...repos.map((repo) => ({
-          name: repo.name,
-          repoName: repo.name,
-          available: repo.exists !== false,
-        })),
-      ].sort((a, b) => a.name.localeCompare(b.name)),
-    [metaRepos, repos],
+      new Map(
+        [
+          ...collections.flatMap((section) => [
+            section.target,
+            ...section.members,
+          ]),
+          ...ungrouped,
+        ].map((candidate) => [targetKey(candidate), candidate]),
+      ),
+    [collections, ungrouped],
   );
-  const [target, setTarget] = useState<SessionTarget | null>(
-    () =>
-      targets.find(
-        (candidate) =>
-          candidate.metaRepoId === initialMetaRepoId &&
-          initialMetaRepoId !== undefined &&
-          candidate.available,
-      ) ?? null,
-  );
+  const [target, setTarget] = useState<SessionTarget | null>(() => {
+    if (initialMetaRepoId === undefined) return null;
+    const initial = targetsByKey.get(`meta:${initialMetaRepoId}`);
+    return initial?.available ? initial : null;
+  });
   const [query, setQuery] = useState("");
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const onQueryChange = useCallback(
@@ -77,14 +116,17 @@ export function SessionCreationDialog({
   );
   const chooseTarget = useCallback(
     (event: React.MouseEvent<HTMLButtonElement>) => {
-      const chosen = targets.find(
-        (candidate) =>
-          `${candidate.metaRepoId ? "meta" : "repo"}:${candidate.metaRepoId ?? candidate.repoName}` ===
-          event.currentTarget.dataset.target,
-      );
+      const chosen = targetsByKey.get(event.currentTarget.dataset.target ?? "");
       if (chosen?.available) setTarget(chosen);
     },
-    [targets],
+    [targetsByKey],
+  );
+  const toggleCollection = useCallback(
+    (event: React.MouseEvent<HTMLButtonElement>) => {
+      const id = event.currentTarget.dataset.metaRepoId;
+      if (id) setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
+    },
+    [],
   );
   const back = useCallback(() => {
     setTarget(null);
@@ -119,8 +161,30 @@ export function SessionCreationDialog({
     },
     [target, pending, createSession, onClose, onCreated],
   );
-  const filtered = targets.filter((candidate) =>
-    candidate.name.toLowerCase().includes(query.trim().toLowerCase()),
+  const needle = query.trim().toLowerCase();
+  const matches = (candidate: SessionTarget) =>
+    candidate.name.toLowerCase().includes(needle);
+  const visibleCollections = collections.flatMap((section) => {
+    if (!needle || matches(section.target)) return [section];
+    const members = section.members.filter(matches);
+    return members.length > 0 ? [{ ...section, members }] : [];
+  });
+  const visibleUngrouped = ungrouped.filter(matches);
+  const renderTarget = (candidate: SessionTarget) => (
+    <button
+      type="button"
+      className="sidebar__target"
+      data-target={targetKey(candidate)}
+      onClick={chooseTarget}
+      disabled={!candidate.available}
+    >
+      <Icon name={candidate.metaRepoId ? "layers" : "folder"} size={14} />
+      <span>{candidate.name}</span>
+      <span className="sidebar__target-kind">
+        {candidate.metaRepoId ? "Collection" : "Repository"}
+        {!candidate.available ? " · unavailable" : ""}
+      </span>
+    </button>
   );
 
   return (
@@ -168,31 +232,61 @@ export function SessionCreationDialog({
             onChange={onQueryChange}
             autoFocus
           />
-          <div className="sidebar__targets">
-            {filtered.map((candidate) => (
-              <button
-                key={`${candidate.metaRepoId ? "meta" : "repo"}:${candidate.metaRepoId ?? candidate.repoName}`}
-                type="button"
-                className="sidebar__target"
-                data-target={`${candidate.metaRepoId ? "meta" : "repo"}:${candidate.metaRepoId ?? candidate.repoName}`}
-                onClick={chooseTarget}
-                disabled={!candidate.available}
-              >
-                <Icon
-                  name={candidate.metaRepoId ? "layers" : "folder"}
-                  size={14}
-                />
-                <span>{candidate.name}</span>
-                <span className="sidebar__target-kind">
-                  {candidate.metaRepoId ? "Collection" : "Repository"}
-                  {!candidate.available ? " · unavailable" : ""}
-                </span>
-              </button>
-            ))}
-            {filtered.length === 0 && (
-              <div className="sidebar__muted">No matching repositories.</div>
+          <ul className="sidebar__tree session-creation-dialog__tree">
+            {visibleCollections.map((section) => {
+              const id = section.target.metaRepoId ?? "";
+              const expanded = Boolean(needle) || !collapsed[id];
+              return (
+                <li key={id} className="sidebar__meta-group">
+                  <div className="sidebar__meta-header">
+                    <button
+                      type="button"
+                      className="sidebar__icon-button sidebar__meta-action"
+                      aria-label={`${expanded ? "Collapse" : "Expand"} ${section.target.name}`}
+                      aria-expanded={expanded}
+                      data-meta-repo-id={id}
+                      onClick={toggleCollection}
+                      disabled={Boolean(needle)}
+                    >
+                      <span
+                        className={
+                          expanded
+                            ? "sidebar__chevron sidebar__chevron--open"
+                            : "sidebar__chevron"
+                        }
+                      >
+                        <Icon name="chevron-right" size={12} />
+                      </span>
+                    </button>
+                    {renderTarget(section.target)}
+                  </div>
+                  {expanded && (
+                    <ul className="sidebar__tree sidebar__meta-body">
+                      {section.members.map((member) => (
+                        <li key={member.repoName}>{renderTarget(member)}</li>
+                      ))}
+                    </ul>
+                  )}
+                </li>
+              );
+            })}
+            {visibleUngrouped.length > 0 && (
+              <li className="sidebar__ungrouped">
+                {collections.length > 0 && (
+                  <div className="sidebar__ungrouped-label">Ungrouped</div>
+                )}
+                <ul className="sidebar__tree sidebar__tree--nested">
+                  {visibleUngrouped.map((candidate) => (
+                    <li key={candidate.repoName}>{renderTarget(candidate)}</li>
+                  ))}
+                </ul>
+              </li>
             )}
-          </div>
+            {visibleCollections.length === 0 &&
+              visibleUngrouped.length === 0 && (
+                <li className="sidebar__muted">No matching repositories.</li>
+              )}
+          </ul>
         </>
       )}
     </Overlay>
