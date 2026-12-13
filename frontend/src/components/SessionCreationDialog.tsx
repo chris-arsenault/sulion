@@ -106,7 +106,7 @@ export function SessionCreationDialog({
     return initial?.available ? initial : null;
   });
   const [query, setQuery] = useState("");
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [expandedById, setExpandedById] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const onQueryChange = useCallback(
@@ -124,7 +124,7 @@ export function SessionCreationDialog({
   const toggleCollection = useCallback(
     (event: React.MouseEvent<HTMLButtonElement>) => {
       const id = event.currentTarget.dataset.metaRepoId;
-      if (id) setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
+      if (id) setExpandedById((prev) => ({ ...prev, [id]: !prev[id] }));
     },
     [],
   );
@@ -235,7 +235,7 @@ export function SessionCreationDialog({
           <ul className="sidebar__tree session-creation-dialog__tree">
             {visibleCollections.map((section) => {
               const id = section.target.metaRepoId ?? "";
-              const expanded = Boolean(needle) || !collapsed[id];
+              const expanded = Boolean(needle) || expandedById[id] === true;
               return (
                 <li key={id} className="sidebar__meta-group">
                   <div className="sidebar__meta-header">

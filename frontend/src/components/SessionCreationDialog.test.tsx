@@ -94,7 +94,7 @@ describe("SessionCreationDialog", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
-  it("lists repositories as a collection tree with an ungrouped bucket", async () => {
+  it("starts collections collapsed and temporarily reveals search matches", async () => {
     render(
       <SessionCreationDialog
         repos={TREE_REPOS}
@@ -109,10 +109,8 @@ describe("SessionCreationDialog", () => {
       .getByRole("button", { name: "Platform Collection" })
       .closest("li") as HTMLElement;
     expect(
-      within(collection)
-        .getAllByRole("button", { name: /Repository$/ })
-        .map((button) => button.textContent),
-    ).toEqual(["alphaRepository", "betaRepository"]);
+      within(collection).queryAllByRole("button", { name: /Repository$/ }),
+    ).toHaveLength(0);
     const ungrouped = screen
       .getByText("Ungrouped")
       .closest("li") as HTMLElement;
@@ -122,6 +120,12 @@ describe("SessionCreationDialog", () => {
         .map((button) => button.textContent),
     ).toEqual(["gammaRepository"]);
 
+    await user.click(screen.getByRole("button", { name: "Expand Platform" }));
+    expect(
+      within(collection)
+        .getAllByRole("button", { name: /Repository$/ })
+        .map((button) => button.textContent),
+    ).toEqual(["alphaRepository", "betaRepository"]);
     await user.click(screen.getByRole("button", { name: "Collapse Platform" }));
     expect(screen.queryByRole("button", { name: "alpha Repository" })).toBeNull();
     expect(
@@ -130,13 +134,13 @@ describe("SessionCreationDialog", () => {
       ),
     ).toBe("false");
 
-    await user.type(
-      screen.getByRole("searchbox", { name: "Search repositories" }),
-      "bet",
-    );
+    const search = screen.getByRole("searchbox", { name: "Search repositories" });
+    await user.type(search, "bet");
     expect(screen.getByRole("button", { name: "beta Repository" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "alpha Repository" })).toBeNull();
     expect(screen.queryByText("Ungrouped")).toBeNull();
+    await user.clear(search);
+    expect(screen.queryByRole("button", { name: "beta Repository" })).toBeNull();
   });
 
   it("disables unavailable repositories", () => {
