@@ -34,6 +34,7 @@ use tokio::net::TcpListener;
 use tokio::process::Command;
 use uuid::Uuid;
 
+use crate::agent::subscription::BOT_MODEL_ARGS;
 use crate::db::Pool;
 use crate::devenv::launcher::container_name_for;
 use crate::devenv::link::DEFAULT_IDENT;
@@ -831,6 +832,7 @@ async fn run_claude_in_worktree(
     };
 
     let child = command
+        .args(BOT_MODEL_ARGS)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

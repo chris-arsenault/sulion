@@ -8,6 +8,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use uuid::Uuid;
 
+pub(crate) const BOT_MODEL_ARGS: [&str; 2] = ["--model", "sonnet"];
+
 /// Brain jobs keep their named transcript and use a private tool server.
 /// Text-only jobs consume untrusted text on stdin without persisting a copy.
 pub(crate) enum PrintInput<'a> {
@@ -75,7 +77,7 @@ impl ClaudeCode {
     ) -> anyhow::Result<Vec<u8>> {
         let scratch = tempfile::tempdir()?;
         let mut command = self.command(scratch.path());
-        command.arg("-p");
+        command.args(BOT_MODEL_ARGS).arg("-p");
         let text = match input {
             PrintInput::Mcp {
                 brief,

@@ -16,6 +16,7 @@ if "auth" in args:
     print(json.dumps(dict(loggedIn=True,authMethod="claude.ai",apiProvider="firstParty",subscriptionType="max")))
 else:
     assert "-p" in args and "--restricted" in args
+    assert args.count("--model")==1 and args[args.index("--model")+1]=="sonnet"
     assert "--no-session-persistence" in args and "--strict-mcp-config" in args
     assert args[args.index("--tools")+1]==""
     assert "outcomes" in args[args.index("--system-prompt")+1]

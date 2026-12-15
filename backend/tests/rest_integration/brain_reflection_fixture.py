@@ -44,6 +44,7 @@ def main():
         )
         return 0
 
+    assert args.count("--model") == 1 and args[args.index("--model") + 1] == "sonnet"
     assert "--no-session-persistence" not in args, "reflection must persist observable session"
     assert "--session-id" in args, "reflection must pass pre-registered --session-id"
     session_id = args[args.index("--session-id") + 1]
