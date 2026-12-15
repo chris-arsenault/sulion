@@ -48,7 +48,7 @@ def main():
     assert "--session-id" in args, "reflection must pass pre-registered --session-id"
     session_id = args[args.index("--session-id") + 1]
     assert "--mcp-config" in args, "reflection must pass --mcp-config"
-    brief = args[args.index("--print") + 1]
+    brief = args[args.index("-p") + 1]
     mcp_cfg = json.loads(pathlib.Path(args[args.index("--mcp-config") + 1]).read_text())
     url = mcp_cfg["mcpServers"]["brain"]["url"]
 

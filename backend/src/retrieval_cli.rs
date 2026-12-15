@@ -41,6 +41,11 @@ pub async fn run(args: &[OsString]) -> anyhow::Result<i32> {
         "context" => get_json(&client, &env, "/v1/context", &[], wants_json(&command_args)).await,
         "sessions" => {
             let options = parse_options(&command_args)?;
+            if !options.positionals.is_empty() {
+                let mut args = command_args;
+                args.extend(["--include".to_owned(), "topics".to_owned()]);
+                return search(&client, &env, &args).await;
+            }
             get_json(
                 &client,
                 &env,
@@ -469,6 +474,7 @@ fn parse_options(args: &[String]) -> anyhow::Result<CliOptions> {
             }
             "--include" => push_value(args, &mut idx, &mut out, "include")?,
             "--mode" | "--search-mode" => push_value(args, &mut idx, &mut out, "search_mode")?,
+            "--offset" => push_value(args, &mut idx, &mut out, "offset")?,
             "--limit" => push_value(args, &mut idx, &mut out, "limit")?,
             "--file" | "--path" => push_value(args, &mut idx, &mut out, "file_path")?,
             "--tool-category" => push_value(args, &mut idx, &mut out, "tool_category")?,
@@ -525,6 +531,7 @@ fn option_takes_value(value: &str) -> bool {
             | "--include"
             | "--mode"
             | "--search-mode"
+            | "--offset"
             | "--limit"
             | "--file"
             | "--path"
@@ -613,6 +620,27 @@ fn print_search(body: &Value) {
             continue;
         }
         let session = result["agent_session_uuid"].as_str().unwrap_or("-");
+        if source == "session_topics" {
+            println!(
+                "{}. {repo}  {session}  {}",
+                idx + 1,
+                result["timestamp"].as_str().unwrap_or("-")
+            );
+            for topic in result["topics"].as_array().into_iter().flatten() {
+                let first = &topic["first_turn"];
+                let last = &topic["last_turn"];
+                let subject = topic["subject"].as_str().unwrap_or_default();
+                let ids = &topic["turn_ids"];
+                if first == last {
+                    println!("   Turn {first}  {subject}");
+                } else {
+                    println!("   Turns {first}–{last}  {subject}");
+                    println!("   Turn IDs in order {ids}");
+                }
+                println!("   sulion-retrieve turn {session} {}", ids[0]);
+            }
+            continue;
+        }
         let turn = result["turn_id"]
             .as_i64()
             .map(|value| value.to_string())
@@ -643,6 +671,9 @@ fn print_search(body: &Value) {
             }
         }
     }
+    if let Some(offset) = body["next_offset"].as_i64() {
+        println!("More matching sessions available with --offset {offset}");
+    }
 }
 
 fn print_file_history(body: &Value) {
@@ -670,12 +701,12 @@ fn print_json(value: &Value) {
 fn print_usage() {
     eprintln!(
         "usage:
-  sulion retrieve search <query> [--mode hybrid|lexical|semantic] [--include assistant|user|user-only|tools] [--include-low-value] [--repo repo] [--limit n]
+  sulion retrieve search <query> [--mode hybrid|lexical|semantic] [--include assistant|user|user-only|tools|topics] [--include-low-value] [--repo repo] [--limit n]
   sulion retrieve file-history <repo/path> [--repo repo]
   sulion retrieve turn <agent_session_uuid> <turn_id>
   sulion retrieve operation <agent_session_uuid> <turn_id> <operation_ord>
   sulion retrieve plan <plan_uuid> [--phase uuid] [--history]
-  sulion retrieve sessions [--repo repo]
+  sulion retrieve sessions [topic query] [--repo repo | --scope all] [--mode hybrid|lexical|semantic] [--limit n] [--offset n]
   sulion retrieve facets [--repo repo]
   sulion retrieve index-status
   sulion retrieve reindex [--repo repo]

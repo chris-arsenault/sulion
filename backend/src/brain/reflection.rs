@@ -18,7 +18,7 @@ use super::activity::{self, BackfillStatus, BACKFILL_SLICE_DAYS, DAILY_WINDOW_DA
 use super::mcp::{BrainMcp, RetrievalEndpoint};
 
 mod claude;
-use claude::ClaudeCode;
+use crate::agent::subscription::ClaudeCode;
 
 const JOB_NAME: &str = "brain-reflection";
 static REFLECTION_LOCK: LazyLock<PgAdvisoryLock> =

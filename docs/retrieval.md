@@ -39,11 +39,37 @@ sulion-retrieve search "exact thing" --scope session --session <agent-session-uu
 
 Use `--json` when another tool needs stable machine-readable output.
 
-Default search returns matching plans followed by assistant transcript hits.
+Default search returns matching plans, up to three matching sessions by topic,
+then assistant transcript hits within the remaining limit.
 Add `--include user` when looking for standalone user prompts, and use
 `--mode lexical` when their wording is known. `facets` reports indexed scope;
 `index-status` reports semantic backlog. A pending-index warning means
 semantic results may lag even though lexical history is available.
+
+## Session topics
+
+```sh
+sulion-retrieve sessions "security breaches" --scope all
+sulion-retrieve sessions "credential exposure" --repo sulion --json
+sulion-retrieve search "credential exposure" --include topics --mode lexical
+```
+
+A topic query searches closed conversations, grouped by agent session UUID.
+The service returns each matching range in chronological order. For instance,
+one result can cover turns 1–3 and 8–9 with another subject in between.
+`first_turn` and `last_turn` count main conversation turns from one.
+`turn_ids` gives their original IDs in order for `sulion-retrieve turn SESSION_UUID TURN_ID`.
+A description identifies the subject under discussion. Read those turns before
+claiming an incident occurred or describing its outcome.
+
+Both query commands use `GET /v1/search?q=...&include=topics`. The limit counts
+sessions. Continue with `--offset N` using `next_offset` until it is absent.
+The default hybrid mode combines word matches and semantic similarity.
+Warnings flag missing summaries or pending topic embeddings in the requested
+scope. Use ordinary transcript search for active and unindexed sessions.
+`sessions` without a query still lists sessions and includes the full topic list
+when available. Explicit transcript filters such as `--include user-only` keep
+generated descriptions out of the results.
 
 ## Plan lookup and source turns
 
@@ -141,7 +167,8 @@ Common query parameters:
 - `since`, `until`
 - `limit`
 
-Default `include` is `assistant`. Tool usage is excluded unless explicitly
+Omitting `include` enables assistant text and session topic matches. Use
+`include=topics` alone for session discovery or `include=assistant` to omit topics. Tool usage is excluded unless explicitly
 requested with `include=...` or implicitly requested by passing
 `tool_category` / `tool_name`. Low-value tool mechanics stay excluded even when
 tools are included; pass `include_low_value=true` to search them as a single

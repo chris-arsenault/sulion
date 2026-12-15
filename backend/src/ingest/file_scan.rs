@@ -48,14 +48,26 @@ pub(super) async fn dirty_transcript_files(
         .collect::<Vec<_>>();
     let committed_offsets = load_committed_offsets(pool, &session_ids).await?;
 
-    Ok(files
+    let mut confirm = Vec::new();
+    let mut invalidate = Vec::new();
+    let dirty = files
         .into_iter()
         .filter_map(|file| {
-            let committed_offset = committed_offsets
+            let (committed_offset, confirmed, needs_check) = committed_offsets
                 .get(&file.session_uuid)
                 .copied()
-                .unwrap_or(0);
-            (file.file_len != committed_offset).then_some(DirtyTranscriptFile {
+                .unwrap_or_default();
+            if file.file_len == committed_offset {
+                if needs_check {
+                    confirm.push(file.session_uuid);
+                }
+                return None;
+            }
+            // Even a partial line invalidates readiness before its offset advances.
+            if confirmed {
+                invalidate.push(file.session_uuid);
+            }
+            Some(DirtyTranscriptFile {
                 path: file.path,
                 session_uuid: file.session_uuid,
                 project_hash: file.project_hash,
@@ -64,7 +76,20 @@ pub(super) async fn dirty_transcript_files(
                 subagent_parent: file.subagent_parent,
             })
         })
-        .collect())
+        .collect();
+    if !confirm.is_empty() || !invalidate.is_empty() {
+        sqlx::query(
+            "UPDATE ingester_state
+             SET closed_eof_at = CASE WHEN session_uuid = ANY($1) THEN now() END,
+                 topic_retry_after = NULL
+             WHERE session_uuid = ANY($1) OR session_uuid = ANY($2)",
+        )
+        .bind(&confirm)
+        .bind(&invalidate)
+        .execute(pool)
+        .await?;
+    }
+    Ok(dirty)
 }
 
 fn discover_transcript_files(root: &Path, source: TranscriptSource) -> Vec<TranscriptFile> {
@@ -157,11 +182,16 @@ fn parse_claude_subagent_file(
 async fn load_committed_offsets(
     pool: &Pool,
     session_ids: &[Uuid],
-) -> anyhow::Result<HashMap<Uuid, i64>> {
-    let rows: Vec<(Uuid, String, i64)> = sqlx::query_as(
-        "SELECT session_uuid, file_path, last_committed_byte_offset \
-           FROM ingester_state \
-          WHERE session_uuid = ANY($1)",
+) -> anyhow::Result<HashMap<Uuid, (i64, bool, bool)>> {
+    let rows: Vec<(Uuid, i64, bool, bool)> = sqlx::query_as(
+        "SELECT i.session_uuid, i.last_committed_byte_offset, i.closed_eof_at IS NOT NULL,
+                COALESCE(p.state IN ('dead','deleted')
+                  AND (i.closed_eof_at IS NULL OR i.closed_eof_at < p.ended_at)
+                  AND greatest(p.ended_at, i.updated_at) <= now() - interval '60 seconds', false)
+           FROM ingester_state i
+           LEFT JOIN claude_sessions cs USING (session_uuid)
+           LEFT JOIN pty_sessions p ON p.id = cs.pty_session_id
+          WHERE i.session_uuid = ANY($1)",
     )
     .bind(session_ids)
     .fetch_all(pool)
@@ -170,6 +200,6 @@ async fn load_committed_offsets(
 
     Ok(rows
         .into_iter()
-        .map(|(session_uuid, _file_path, offset)| (session_uuid, offset))
+        .map(|(id, offset, confirmed, check)| (id, (offset, confirmed, check)))
         .collect())
 }

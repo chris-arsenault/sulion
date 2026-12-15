@@ -22,6 +22,7 @@ use tokio::net::TcpListener;
 use tokio::process::Command;
 use uuid::Uuid;
 
+use crate::agent::subscription::{ClaudeCode, PrintInput};
 use crate::db::Pool;
 use crate::devenv::launcher::container_name_for;
 use crate::devenv::link::DEFAULT_IDENT;
@@ -499,7 +500,6 @@ async fn run_mcp_only_job(
     let shutdown = config.cancellation_token.clone().drop_guard();
     let mcp_url = format!("http://{address}{path}");
 
-    let scratch = tempfile::tempdir()?;
     let mcp_cfg = tempfile::NamedTempFile::new()?;
     serde_json::to_writer(
         mcp_cfg.as_file(),
@@ -512,57 +512,23 @@ async fn run_mcp_only_job(
         .collect::<Vec<_>>()
         .join(",");
 
-    let session_id = session_uuid.to_string();
+    let agent = ClaudeCode::new(agent_home.to_owned())?;
     let session_name = format!("{job_title} #{}", job.id());
     let run_claude = async {
-        let child = Command::new(agent_home.join(".local/bin/claude"))
-            .args([
-                "--setting-sources",
-                "",
-                "--print",
-                brief,
-                "--restricted",
-                "--settings",
-                r#"{"disableAllHooks":true}"#,
-                "--strict-mcp-config",
-                "--tools",
-                "",
-                "--allowedTools",
-                &allowed,
-                "--permission-prompts",
-                "none",
-                "--disable-slash-commands",
-                "--session-id",
-                &session_id,
-                "--name",
-                &session_name,
-                "--system-prompt",
+        agent
+            .print(
                 system_prompt,
-            ])
-            .arg("--mcp-config")
-            .arg(mcp_cfg.path())
-            .current_dir(scratch.path())
-            .env_clear()
-            .env("HOME", agent_home)
-            .env("PATH", "/usr/bin:/bin")
-            .env("DISABLE_AUTOUPDATER", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .with_context(|| format!("launch Claude Code for {job_name}"))?;
-        let output = tokio::time::timeout(COGNITION_TIMEOUT, child.wait_with_output())
+                PrintInput::Mcp {
+                    brief,
+                    config: mcp_cfg.path(),
+                    allowed: &allowed,
+                    session: session_uuid,
+                    name: &session_name,
+                },
+                COGNITION_TIMEOUT,
+            )
             .await
-            .with_context(|| format!("{job_name} timed out"))??;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            bail!(
-                "{job_name} failed ({}): {}",
-                output.status,
-                stderr.trim().chars().take(300).collect::<String>()
-            );
-        }
+            .with_context(|| format!("run {job_name}"))?;
         Ok::<(), anyhow::Error>(())
     };
 

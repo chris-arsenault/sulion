@@ -19,6 +19,7 @@ pub(super) struct SessionView {
     turn_count: i64,
     total_event_count: i64,
     latest_event_at: Option<DateTime<Utc>>,
+    topics: Value,
 }
 
 pub(super) async fn sessions_route(
@@ -32,7 +33,12 @@ pub(super) async fn sessions_route(
                 asm.model, asm.cwd, cs.started_at, \
                 COALESCE(tss.turn_count, 0)::BIGINT AS turn_count, \
                 COALESCE(tss.total_event_count, 0)::BIGINT AS total_event_count, \
-                tss.latest_event_at \
+                tss.latest_event_at,
+                COALESCE((SELECT jsonb_agg(jsonb_build_object('subject', t.subject,
+                         'first_turn', t.first_turn, 'last_turn', t.last_turn, 'turn_ids', t.turn_ids)
+                         ORDER BY t.first_turn)
+                     FROM session_topics t JOIN closed_topic_sessions s USING (session_uuid, generation, revision)
+                    WHERE t.session_uuid = cs.session_uuid), '[]') AS topics \
            FROM claude_sessions cs \
            LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
            LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
@@ -60,6 +66,7 @@ pub(super) async fn sessions_route(
                 turn_count: row.try_get("turn_count").unwrap_or(0),
                 total_event_count: row.try_get("total_event_count").unwrap_or(0),
                 latest_event_at: row.try_get("latest_event_at").ok().flatten(),
+                topics: row.get("topics"),
             })
             .collect(),
     ))

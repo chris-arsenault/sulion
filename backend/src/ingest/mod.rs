@@ -40,3 +40,5 @@ pub use timeline::{
     load_session_events, resolve_session_target, ProjectionFilters, SessionEventFilter,
     SessionLookup, SpeakerFacet, TimelineSummaryResponse, TimelineTurn, TimelineTurnDetailResponse,
 };
+
+pub(crate) use projection::REDUCER_VERSION;

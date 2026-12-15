@@ -27,6 +27,7 @@ mod embeddings;
 mod plan_records;
 mod routes_extra;
 mod search;
+mod topic_index;
 
 use context::{
     clean_opt, context_route, infer_repo_from_cwd, resolve_context, ContextQuery, ResolvedContext,

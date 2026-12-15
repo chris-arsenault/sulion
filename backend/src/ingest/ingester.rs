@@ -841,7 +841,7 @@ async fn set_offset(
          ON CONFLICT (session_uuid) DO UPDATE SET \
            file_path = EXCLUDED.file_path, \
            last_committed_byte_offset = EXCLUDED.last_committed_byte_offset, \
-           updated_at = NOW()",
+           closed_eof_at = NULL, topic_retry_after = NULL, updated_at = NOW()",
     )
     .bind(session_uuid)
     .bind(path.to_string_lossy().as_ref())

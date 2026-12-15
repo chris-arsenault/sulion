@@ -10,9 +10,17 @@ by default. Use `--repo` for another known repository, or `--scope session
 --session UUID` for one agent conversation.
 
 ```sh
+sulion-retrieve sessions 'security breaches' --scope all
 sulion-retrieve search 'words the user used' --include user --mode lexical --limit 8
 sulion-retrieve search 'how the handoff was decided' --limit 8
 ```
+
+For questions about which conversations covered a topic, use `sessions 'topic'`.
+Use a short subject query. Follow `next_offset` with `--offset N` for more sessions.
+Each match groups the relevant one-based turn ranges and lists their real
+`turn_ids` in order. Open those IDs with `turn` before drawing conclusions.
+Topic descriptions are navigation aids. Check warnings for incomplete coverage
+and search transcript text for live or unindexed conversations.
 
 Select `--include user` explicitly for user instructions. Use `--include
 user-only` to limit results to transcript user text and exclude plan hits.

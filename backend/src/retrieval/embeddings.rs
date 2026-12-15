@@ -241,8 +241,10 @@ pub(super) async fn index_has_work(state: &RetrievalState) -> Result<bool, Retri
              UNION ALL \
              SELECT 1 FROM retrieval_embedding_backfills \
               WHERE status = 'running' \
+             UNION ALL SELECT 1 FROM session_topics WHERE embedding_model IS DISTINCT FROM $1 \
          )",
     )
+    .bind(&state.config.embedding_model)
     .fetch_one(&state.pool)
     .await?;
     Ok(has_work)
@@ -254,7 +256,9 @@ pub(super) async fn run_retrieval_indexer_once(
 ) -> Result<EmbeddingIndexStats, RetrievalError> {
     let _guard = state.index_lock.lock().await;
     advance_backfill_runs(state, DEFAULT_REINDEX_LIMIT).await?;
-    index_pending_embeddings(state, limit).await
+    let stats = index_pending_embeddings(state, limit).await?;
+    topic_index::index_batch(state).await?;
+    Ok(stats)
 }
 
 pub(super) async fn index_pending_embeddings(

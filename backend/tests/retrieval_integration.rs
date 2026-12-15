@@ -15,6 +15,8 @@ use uuid::Uuid;
 mod brain;
 #[path = "retrieval_integration/plan_provenance.rs"]
 mod plan_provenance;
+#[path = "retrieval_integration/topics.rs"]
+mod topics;
 
 fn test_db_url() -> Option<String> {
     std::env::var("SULION_TEST_DB").ok()

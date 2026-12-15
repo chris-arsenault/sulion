@@ -1,6 +1,7 @@
 use super::*;
 
 mod semantic;
+mod topics;
 mod types;
 
 use super::plan_records::{find_plans, PlanSearch};
@@ -58,7 +59,12 @@ async fn search_inner(
         }
     });
     let user_only = include_raw == Some("user-only");
-    let include = parse_includes(if user_only { Some("user") } else { include_raw })?;
+    let topics_only = include_raw == Some("topics");
+    let include = match include_raw {
+        Some("topics") => HashSet::new(),
+        Some("user-only") => parse_includes(Some("user"))?,
+        _ => parse_includes(include_raw)?,
+    };
     let limit = query.limit.unwrap_or(20).clamp(1, MAX_SEARCH_LIMIT);
     let context_query = ContextQuery {
         repo: query.repo.clone(),
@@ -86,48 +92,52 @@ async fn search_inner(
         limit,
     };
 
+    let show_topics = (topics_only || include_raw.is_none())
+        && filters.file_path.is_none()
+        && filters.tool_category.is_none()
+        && filters.tool_name.is_none()
+        && !filters.errors_only;
+    if topics_only && !show_topics {
+        return Err(RetrievalError::bad_request(
+            "topic search cannot filter tool evidence",
+        ));
+    }
+    if !topics_only && query.offset.is_some() {
+        return Err(RetrievalError::bad_request("offset requires topic search"));
+    }
     let mut warnings = Vec::new();
-    let mut merged: HashMap<ResultKey, SearchResult> = HashMap::new();
-
-    if matches!(search_mode, SearchMode::Hybrid | SearchMode::Lexical) {
-        for result in lexical_search(&state.pool, &q, &filters).await? {
-            merged.insert(ResultKey::from_result(&result), result);
-        }
+    if topics_only {
+        topics::warn_if_incomplete(state, &filters, search_mode, &mut warnings).await?;
     }
-
-    if matches!(search_mode, SearchMode::Hybrid | SearchMode::Semantic) {
-        let pending_sources = super::embeddings::pending_source_count(state).await?;
-        if pending_sources > 0 {
-            warnings.push(format!(
-                "{pending_sources} retrieval sources are pending semantic indexing; semantic results may be stale"
-            ));
-        }
-        let embedder = state.embedding_client();
-        match embedder.embed_one(&q).await {
-            Ok(embedding) => {
-                for result in semantic_search(state, &embedding, &filters).await? {
-                    let key = ResultKey::from_result(&result);
-                    match merged.get_mut(&key) {
-                        Some(existing) => {
-                            existing.semantic_score = result.semantic_score;
-                            existing.score =
-                                combined_score(existing.lexical_score, existing.semantic_score);
-                        }
-                        None => {
-                            merged.insert(key, result);
-                        }
-                    }
-                }
-            }
-            Err(err) if search_mode == SearchMode::Hybrid => {
-                warnings.push(format!("semantic search skipped: {err}"));
-            }
-            Err(err) => return Err(err),
-        }
-    }
-
-    let mut transcript = merged.into_values().collect::<Vec<_>>();
+    let query_vector = query_embedding(state, &q, search_mode, topics_only, &mut warnings).await?;
+    let mut transcript = if topics_only {
+        Vec::new()
+    } else {
+        transcript_hits(state, &filters, &q, search_mode, query_vector.as_deref()).await?
+    };
     let mut results = search_plan_hits(&state.pool, &q, search_mode, &filters, &transcript).await?;
+    let mut next_offset = None;
+    if show_topics && results.len() < limit as usize {
+        let budget = if topics_only {
+            limit
+        } else {
+            (limit - results.len() as i64).min(3)
+        };
+        let (hits, next) = topics::find(
+            state,
+            &filters,
+            &q,
+            search_mode,
+            query_vector.as_deref(),
+            query.offset.unwrap_or(0).max(0),
+            budget,
+        )
+        .await?;
+        if topics_only {
+            next_offset = next;
+        }
+        results.extend(hits);
+    }
     let transcript_limit = limit - results.len() as i64;
     finalize_results(
         &state.pool,
@@ -146,7 +156,63 @@ async fn search_inner(
         search_mode: search_mode.as_str().to_string(),
         warnings,
         results,
+        next_offset,
     })
+}
+
+async fn query_embedding(
+    state: &RetrievalState,
+    text: &str,
+    mode: SearchMode,
+    topics_only: bool,
+    warnings: &mut Vec<String>,
+) -> Result<Option<Vec<f32>>, RetrievalError> {
+    if mode == SearchMode::Lexical {
+        return Ok(None);
+    }
+    if !topics_only {
+        let pending_sources = super::embeddings::pending_source_count(state).await?;
+        if pending_sources > 0 {
+            warnings.push(format!(
+                "{pending_sources} retrieval sources are pending semantic indexing; semantic results may be stale"
+            ));
+        }
+    }
+    match state.embedding_client().embed_one(text).await {
+        Ok(embedding) => Ok(Some(embedding)),
+        Err(err) if mode == SearchMode::Hybrid => {
+            warnings.push(format!("semantic search skipped: {err}"));
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn transcript_hits(
+    state: &RetrievalState,
+    filters: &SearchFilters,
+    text: &str,
+    mode: SearchMode,
+    vector: Option<&[f32]>,
+) -> Result<Vec<SearchResult>, RetrievalError> {
+    let mut merged = HashMap::new();
+    if mode != SearchMode::Semantic {
+        for result in lexical_search(&state.pool, text, filters).await? {
+            merged.insert(ResultKey::from_result(&result), result);
+        }
+    }
+    if let Some(embedding) = vector {
+        for result in semantic_search(state, embedding, filters).await? {
+            let key = ResultKey::from_result(&result);
+            if let Some(existing) = merged.get_mut(&key) {
+                existing.semantic_score = result.semantic_score;
+                existing.score = combined_score(existing.lexical_score, existing.semantic_score);
+            } else {
+                merged.insert(key, result);
+            }
+        }
+    }
+    Ok(merged.into_values().collect())
 }
 
 async fn search_plan_hits(

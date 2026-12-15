@@ -20,6 +20,7 @@ pub(in crate::retrieval) struct SearchQuery {
     pub(super) since: Option<DateTime<Utc>>,
     pub(super) until: Option<DateTime<Utc>>,
     pub(super) limit: Option<i64>,
+    pub(super) offset: Option<i64>,
     pub(super) search_mode: Option<String>,
 }
 
@@ -29,6 +30,8 @@ pub(in crate::retrieval) struct SearchResponse {
     pub(super) search_mode: String,
     pub(super) warnings: Vec<String>,
     pub(super) results: Vec<SearchHit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) next_offset: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -38,6 +41,11 @@ pub(super) enum SearchHit {
         source_kind: &'static str,
         #[serde(flatten)]
         matched: Box<super::super::plan_records::PlanMatch>,
+    },
+    Topics {
+        source_kind: &'static str,
+        #[serde(flatten)]
+        matched: super::topics::SessionMatch,
     },
     Transcript(Box<SearchResult>),
 }
