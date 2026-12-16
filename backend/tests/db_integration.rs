@@ -220,7 +220,7 @@ async fn tenant_visibility_survives_normal_ingest_and_replay() -> anyhow::Result
     let dir = base.join("no-claude/example");
     std::fs::create_dir_all(&dir)?;
     for session in [claude, unbound] {
-        let line = json!({"sessionId":session,"type":"user","cwd":"/example/work","timestamp":chrono::Utc::now(),"uuid":Uuid::new_v4(),"message":{"role":"user","content":"tenant-only"}});
+        let line = json!({"sessionId":session,"type":"user","cwd":"/a/different/directory","timestamp":"2000-01-01T00:00:00Z","uuid":Uuid::new_v4(),"message":{"role":"user","content":"tenant-only"}});
         std::fs::write(dir.join(format!("{session}.jsonl")), format!("{line}\n"))?;
     }
     tenant::dispatch(
@@ -288,16 +288,12 @@ async fn tenant_visibility_survives_normal_ingest_and_replay() -> anyhow::Result
         assert!(eligible.iter().all(|r| r.session_uuid == ordinary));
         sulion::ingest::rebuild_ingest_derivatives(&team).await?;
         sulion::ingest::rebuild_ingest_derivatives(&human).await?;
-        let hits = tenant::dispatch(&human, pm, json!({"op":"search","q":"tenant-only"})).await?;
-        assert!(!hits.as_array().unwrap().is_empty());
-        assert_eq!(
-            sqlx::query_scalar::<_, i64>(
+        for (pool, expected) in [(&human, 0), (&team, 1)] {
+            let hits: i64 = sqlx::query_scalar(
                 "SELECT count(*) FROM timeline_turns WHERE concat_ws(' ',user_prompt_text,markdown) LIKE '%tenant-only%'"
-            )
-            .fetch_one(&human)
-            .await?,
-            0
-        );
+            ).fetch_one(pool).await?;
+            assert_eq!(hits, expected);
+        }
     }
     assert!(
         tenant::dispatch(&human, Uuid::new_v4(), json!({"op":"messages"}))

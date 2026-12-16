@@ -11,10 +11,16 @@ view for every new data table and update affected views on column changes.
 These application visibility rules assume trusted SQL.
 
 Register a run on the local control socket before starting the ordinary
-signed-in CLI. Bind its native session UUID in PostgreSQL. Children inherit
-from their parent. Persist ambiguous transcripts immediately with null ownership. They
-remain invisible after a crash. A directory match cannot grant ownership. A delayed bind
-can resolve an ended run. Deploy both services before using the client.
+signed-in CLI. After the first registered run, a newly ingested Claude or
+Codex transcript starts with null ownership unless Sulion already knows
+its owner. The existing terminal correlation, registered run or parent
+session supplies that owner. A delayed bind can resolve an ended run.
+A standalone session without any of those links stays out of personal
+history. Existing history is unchanged.
+
+Normal Brain reflection and Retrieve indexing and search use the personal
+views. The tenant control channel has no separate search or recall API.
+Deploy the database and services together before running autonomous work.
 
 The recipient controller grants cross-tenant mail to specific addresses.
 A reply in the other direction needs its own grant. Mail conveys no session

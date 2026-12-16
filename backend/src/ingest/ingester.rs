@@ -561,88 +561,11 @@ async fn process_file(
     source: TranscriptSource,
 ) -> anyhow::Result<FileResult> {
     let mut result = FileResult::default();
-    // The database reservation precedes launch. Resolve it before exposing
-    // even the first event. A split header cannot establish ownership.
-
-    let mut parent = file.subagent_parent;
-    let mut unresolved = false;
-    if file.committed_offset == 0 && source != TranscriptSource::Antigravity {
-        let active: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM public.tenant_runs)")
-            .fetch_one(pool)
-            .await?;
-        if active {
-            let mut head = Vec::new();
-            std::fs::File::open(&file.path)?
-                .take(MAX_READ_BYTES as u64)
-                .read_to_end(&mut head)?;
-            let mut cwd = None;
-            let mut time = None;
-            let mut complete = false;
-            for line in head.split_inclusive(|c| *c == b'\n').take(32) {
-                if !line.ends_with(b"\n") {
-                    break;
-                }
-                complete = true;
-                let Ok(row) = serde_json::from_slice::<Value>(line) else {
-                    continue;
-                };
-                parent = parent
-                    .or_else(|| codex_lineage::detect_codex_parent_session(&row, file.session_uuid))
-                    .or_else(|| {
-                        canonical_backfill::detect_compaction_parent(&row, file.session_uuid)
-                    });
-                time = time.or_else(|| {
-                    row["timestamp"]
-                        .as_str()?
-                        .parse::<chrono::DateTime<Utc>>()
-                        .ok()
-                });
-                let same = row
-                    .pointer("/payload/id")
-                    .and_then(Value::as_str)
-                    .is_none_or(|raw| raw == file.session_uuid.to_string());
-                if same {
-                    cwd = row
-                        .get("cwd")
-                        .or_else(|| row.pointer("/payload/cwd"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                    if cwd.is_some() {
-                        break;
-                    }
-                }
-            }
-            if !complete {
-                return Ok(result);
-            }
-            // Only a session UUID or a known parent establishes ownership.
-            // A launch interval can withhold visibility, never assign a tenant.
-            // Unidentified crashes stay out of personal history on replay.
-            unresolved = sqlx::query_scalar(
-                "SELECT NOT EXISTS(SELECT FROM public.claude_sessions
-                    WHERE session_uuid=$1 OR session_uuid=$2)
-                 AND ($2 IS NOT NULL OR EXISTS(
-                   SELECT FROM public.tenant_runs
-                   WHERE ($3::text IS NULL OR $3=cwd OR starts_with($3,cwd||'/'))
-                   AND ($4::timestamptz IS NULL OR started_at<=$4 + interval '1 second')
-                   AND (ended_at IS NULL OR ($4 IS NOT NULL AND ended_at>=$4-interval '1 second')
-                        OR ($4 IS NULL AND $3 IS NOT NULL))))",
-            )
-            .bind(file.session_uuid)
-            .bind(parent)
-            .bind(&cwd)
-            .bind(time)
-            .fetch_one(pool)
-            .await?;
-        }
-    }
     upsert_agent_session(
         pool,
         file.session_uuid,
         source.agent_id(),
         file.project_hash.as_deref(),
-        parent,
-        unresolved,
     )
     .await?;
 
@@ -892,17 +815,19 @@ async fn upsert_agent_session(
     session_uuid: Uuid,
     agent: &str,
     project_hash: Option<&str>,
-    parent: Option<Uuid>,
-    unresolved: bool,
 ) -> anyhow::Result<()> {
+    // Once autonomous runs can exist, absence of a binding does not mean
+    // personal. Store the transcript immediately. A normal PTY, run binding
+    // or the existing parent-link projection supplies its owner, in any order.
     sqlx::query(
-        "INSERT INTO claude_sessions (session_uuid, agent, project_hash, parent_session_uuid, tenant_id, pty_session_id) \
-         VALUES ( \
-           $1, \
-           $2, \
-           $3, \
-           $4, CASE WHEN $5 THEN NULL ELSE sulion_tenant() END, (SELECT id FROM pty_sessions WHERE current_session_uuid = $1 LIMIT 1) \
-         ) \
+        "INSERT INTO claude_sessions (session_uuid, agent, project_hash, tenant_id, pty_session_id)
+         SELECT $1, $2, $3,
+                CASE WHEN p.id IS NOT NULL THEN p.tenant_id
+                     WHEN $2 = 'antigravity' OR NOT EXISTS (SELECT FROM tenant_runs)
+                     THEN 'personal' END, p.id
+         FROM (VALUES (1)) AS seed(n)
+         LEFT JOIN pty_sessions p ON p.current_session_uuid = $1
+         LIMIT 1
          ON CONFLICT (session_uuid) DO UPDATE SET \
            agent = EXCLUDED.agent, \
            project_hash = COALESCE(EXCLUDED.project_hash, claude_sessions.project_hash), \
@@ -910,7 +835,7 @@ async fn upsert_agent_session(
     )
     .bind(session_uuid)
     .bind(agent)
-    .bind(project_hash).bind(parent).bind(unresolved)
+    .bind(project_hash)
     .execute(pool)
     .await?;
     Ok(())

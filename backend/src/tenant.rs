@@ -1,6 +1,6 @@
 //! The existing local control channel binds each request to an operator PTY
 //! (enrolment), a member or a live run. A tenant name alone confers no access.
-use crate::{brain, db, plans};
+use crate::{db, plans};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -84,8 +84,6 @@ pub async fn dispatch(source: &db::Pool, caller: Uuid, v: Value) -> Result<Value
    "plan"=>Ok(json!(plans::get(pool,id(&v,"id")?).await?)),
    "createPlan"=>{let mut input:plans::CreatePlanInput=serde_json::from_value(v["plan"].clone())?;input.attach_current_pty=false;Ok(json!(plans::create(pool,input,&actor).await?))},
    "phase"=>Ok(json!(plans::update_phase(pool,id(&v,"id")?,id(&v,"phase")?,serde_json::from_value(v["changes"].clone())?,&actor,false).await?)),
-   "recall"=>Ok(json!(brain::effective_knowledge(pool,serde_json::from_value(v["query"].clone())?).await?)),
-   "search"=>Ok(json!(sqlx::query_scalar::<_,Value>("SELECT jsonb_build_object('session',session_uuid,'turn',turn_id,'text',left(document,4000)) FROM timeline_turns CROSS JOIN LATERAL (SELECT concat_ws(' ',user_prompt_text,markdown) AS document) d WHERE strpos(lower(document),lower($1))>0 ORDER BY start_timestamp DESC LIMIT 50").bind(text(&v,"q")?).fetch_all(pool).await?)),
    "begin" if controller=>{
       let cwd=text(&v,"cwd")?;
       let run=Uuid::new_v4();
