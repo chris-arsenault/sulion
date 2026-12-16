@@ -80,6 +80,7 @@ async fn plans_rank_before_transcripts_and_expose_phase_sources_and_audit() {
             "--history",
             "--json",
         ])
+        .env_clear()
         .env("SULION_RETRIEVAL_URL", &h.base)
         .env("SULION_RETRIEVAL_TOKEN", "test-token")
         .output()

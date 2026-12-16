@@ -2,7 +2,7 @@ WITH scoped AS (
     SELECT r.*, repo.repo_name AS repository,
            CASE r.authority WHEN 'user' THEN 3 WHEN 'project' THEN 2 WHEN 'observation' THEN 1 ELSE 0 END AS authority_rank,
            (r.applicability <@ $3) AS tags_satisfied
-    FROM brain_memories m JOIN brain_revisions r ON (r.memory_id, r.revision) = (m.id, m.head_revision)
+    FROM visible_memories($9) m JOIN brain_revisions r ON (r.memory_id, r.revision) = (m.id, m.head_revision)
     LEFT JOIN repo_runtime_state repo ON repo.repo_id = r.repository_id
     WHERE r.state IN ('active', 'archived')
       AND tstzrange(r.valid_from, r.valid_until) @> NOW()

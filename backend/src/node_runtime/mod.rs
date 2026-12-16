@@ -26,6 +26,7 @@ use crate::repo_lifecycle::RepoLifecycleGate;
 use crate::repo_state::RepoStateManager;
 use crate::worktree::{WorkspaceManager, WorkspaceRecord};
 
+mod background;
 mod data_sets;
 mod host;
 mod maintenance;
@@ -294,19 +295,6 @@ impl NodeRuntime {
         }
         tokio::spawn(self.repo_state.clone().run());
         tokio::spawn(self.workspace_state.clone().run());
-        crate::session_topics::start(self.pool.clone());
-        crate::brain::cognition::start(
-            self.pool.clone(),
-            self.repos_root.clone(),
-            self.pty.clone(),
-        );
-        crate::maintenance::scheduler::start(
-            self.pool.clone(),
-            self.repos_root.clone(),
-            self.workspace_state.clone(),
-            self.pty.clone(),
-            self.node_id,
-        );
         maintenance::start(self.repos_root.clone());
     }
 }
@@ -451,6 +439,9 @@ impl NodeRuntime {
         launch: &SessionLaunch,
     ) -> Result<(PathBuf, Vec<String>, Option<String>), RuntimeError> {
         match launch {
+            SessionLaunch::Background { .. } => {
+                unreachable!("finite launch handled by run_background")
+            }
             SessionLaunch::Shell => Ok((crate::pty::default_shell(), Vec::new(), None)),
             SessionLaunch::MockTerminal => {
                 if !crate::e2e::fixtures_enabled() {
@@ -593,6 +584,14 @@ fn agent_launch_command(
         };
         agent_args.extend([resume_arg.to_string(), session_id.to_string()]);
     }
+    let mut command = launcher_command(agent, &agent_args);
+    if append_exec_bash {
+        command.push_str(" ; exec bash");
+    }
+    command
+}
+
+fn launcher_command(agent: AgentType, agent_args: &[impl AsRef<str>]) -> String {
     let mut parts = vec![
         shell_quote(&crate::agent::binary_path()),
         "agent-launcher".into(),
@@ -602,12 +601,8 @@ fn agent_launch_command(
         "real".into(),
         "--".into(),
     ];
-    parts.extend(agent_args.iter().map(|arg| shell_quote_str(arg)));
-    let mut command = parts.join(" ");
-    if append_exec_bash {
-        command.push_str(" ; exec bash");
-    }
-    command
+    parts.extend(agent_args.iter().map(|arg| shell_quote_str(arg.as_ref())));
+    parts.join(" ")
 }
 
 fn shell_quote(path: &Path) -> String {

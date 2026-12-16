@@ -111,8 +111,8 @@ pub async fn create(
     let mut tx = pool.begin().await?;
     let inserted = sqlx::query_as::<_, EpisodeSummary>(
         "INSERT INTO brain_episodes
-           (id, title, summary, repository_id, collection_id, state, recorded_by, reflection_job_id)
-         SELECT $1, $2, $3, repo.repo_id, $5, $6, $7, $8
+           (id, title, summary, repository_id, collection_id, state, recorded_by, reflection_job_id,owner_id)
+         SELECT $1, $2, $3, repo.repo_id, $5, $6, $7, $8,tenant_root($9)
            FROM (SELECT $4::text AS name) scope
            LEFT JOIN repo_runtime_state repo ON repo.repo_name = scope.name
           WHERE (scope.name IS NULL OR repo.exists)
@@ -129,13 +129,14 @@ pub async fn create(
     .bind(input.state)
     .bind(actor)
     .bind(reflection_job_id)
-    .fetch_optional(&mut *tx)
+    .bind(crate::tenant::current()).fetch_optional(&mut *tx)
     .await?;
     let Some(summary) = inserted else {
         // Distinguish duplicate ID from unknown scope.
         let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM brain_episodes WHERE id = $1)")
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM visible_episodes($2) WHERE id = $1)")
                 .bind(id)
+                .bind(crate::tenant::current())
                 .fetch_one(&mut *tx)
                 .await?;
         return Err(if exists {
@@ -172,7 +173,7 @@ pub async fn update(pool: &Pool, id: Uuid, input: UpdateEpisodeInput) -> Result<
                 summary = COALESCE($3, e.summary),
                 state = COALESCE($4, e.state),
                 updated_at = NOW()
-          WHERE e.id = $1
+          WHERE e.id = $1 AND owner_visible(e.owner_id,$5)
          RETURNING e.id, e.title, e.summary, e.repository_id,
                    (SELECT repo_name FROM repo_runtime_state WHERE repo_id = e.repository_id) AS repository,
                    e.collection_id, e.state, e.created_at, e.updated_at,
@@ -182,7 +183,7 @@ pub async fn update(pool: &Pool, id: Uuid, input: UpdateEpisodeInput) -> Result<
     .bind(input.title.as_deref().map(str::trim))
     .bind(input.summary.as_deref().map(str::trim))
     .bind(input.state)
-    .fetch_optional(&mut *tx)
+    .bind(crate::tenant::current()).fetch_optional(&mut *tx)
     .await?
     .ok_or(Error::NotFound)?;
 
@@ -210,11 +211,12 @@ pub async fn get(pool: &Pool, id: Uuid) -> Result<Episode, Error> {
         "SELECT e.id, e.title, e.summary, e.repository_id, repo.repo_name AS repository,
                 e.collection_id, e.state, e.created_at, e.updated_at,
                 e.recorded_by, e.reflection_job_id
-         FROM brain_episodes e
+         FROM visible_episodes($2) e
          LEFT JOIN repo_runtime_state repo ON repo.repo_id = e.repository_id
          WHERE e.id = $1",
     )
     .bind(id)
+    .bind(crate::tenant::current())
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(Error::NotFound)?;
@@ -233,7 +235,7 @@ pub async fn list(pool: &Pool, query: ListEpisodesQuery) -> Result<Vec<EpisodeSu
          SELECT e.id, e.title, e.summary, e.repository_id, repo.repo_name AS repository,
                 e.collection_id, e.state, e.created_at, e.updated_at,
                 e.recorded_by, e.reflection_job_id
-         FROM brain_episodes e
+         FROM visible_episodes($7) e
          CROSS JOIN term
          LEFT JOIN repo_runtime_state repo ON repo.repo_id = e.repository_id
          WHERE (term.value IS NULL OR e.search_document @@ term.value)
@@ -250,6 +252,7 @@ pub async fn list(pool: &Pool, query: ListEpisodesQuery) -> Result<Vec<EpisodeSu
     .bind(query.state)
     .bind(query.limit.unwrap_or(25).clamp(1, 100))
     .bind(query.offset.unwrap_or(0).max(0))
+    .bind(crate::tenant::current())
     .fetch_all(pool)
     .await?;
     Ok(rows)
@@ -302,23 +305,26 @@ async fn load_episode_links(
     episode_id: Uuid,
 ) -> Result<(Vec<EpisodeEvidence>, Vec<RevisionRef>), sqlx::Error> {
     let sql = format!(
-        "SELECT x.ordinal, x.note, x.added_at, {RESOLVE_EVIDENCE_COLUMNS}
+        "WITH evidence_scope(scope) AS (VALUES ($2::text))
+         SELECT x.ordinal, x.note, x.added_at, {RESOLVE_EVIDENCE_COLUMNS}
          FROM brain_episode_evidence x
          {RESOLVE_EVIDENCE_JOINS}
          WHERE x.episode_id = $1 ORDER BY x.ordinal"
     );
     let evidence = sqlx::query_as::<_, EpisodeEvidence>(&sql)
         .bind(episode_id)
+        .bind(crate::tenant::current())
         .fetch_all(&mut **tx)
         .await?;
     let derived_memories = sqlx::query_as::<_, RevisionRef>(
         "SELECT DISTINCT e.memory_id, e.revision
          FROM brain_evidence e
-         JOIN brain_memories m ON (m.id, m.head_revision) = (e.memory_id, e.revision)
+         JOIN visible_memories($2) m ON (m.id, m.head_revision) = (e.memory_id, e.revision)
          WHERE e.source_kind = 'episode' AND e.source_id = $1
          ORDER BY e.memory_id, e.revision",
     )
     .bind(episode_id)
+    .bind(crate::tenant::current())
     .fetch_all(&mut **tx)
     .await?;
     Ok((evidence, derived_memories))

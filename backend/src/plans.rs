@@ -29,7 +29,7 @@ pub use patch::{
     apply as apply_patch, apply_commands, apply_direct, AuthoringConflict, PlanCommands,
 };
 pub use phases::{add_phase, update_phase, PhaseReference};
-use phases::{initial_phase_status, skip_remaining_phases, validate_phase_size};
+use phases::{skip_remaining_phases, validate_new_phases, validate_phase_size, CheckedPhase};
 
 const MAX_TITLE_CHARS: usize = 160;
 const MAX_SUMMARY_CHARS: usize = 1_000;
@@ -113,11 +113,13 @@ pub(crate) async fn read_plan(
     tx: &mut Transaction<'_, Postgres>,
     plan_id: Uuid,
 ) -> anyhow::Result<Option<PlanView>> {
-    let row: Option<PlanRow> =
-        sqlx::query_as(&format!("SELECT {PLAN_COLUMNS} FROM plans WHERE id = $1"))
-            .bind(plan_id)
-            .fetch_optional(&mut **tx)
-            .await?;
+    let row: Option<PlanRow> = sqlx::query_as(&format!(
+        "SELECT {PLAN_COLUMNS} FROM visible_plans($2) WHERE id = $1"
+    ))
+    .bind(plan_id)
+    .bind(crate::tenant::current())
+    .fetch_optional(&mut **tx)
+    .await?;
     let Some(row) = row else { return Ok(None) };
     let (mut authoring, _) = patch::read_authoring(tx, plan_id, &row.guidance).await?;
     let mut view = hydrate(tx, row).await?;
@@ -170,7 +172,7 @@ pub async fn list_for_repo(
 ) -> anyhow::Result<Vec<PlanView>> {
     let rows: Vec<PlanRow> = sqlx::query_as(&format!(
         "SELECT {PLAN_COLUMNS} \
-           FROM plans \
+           FROM visible_plans($3) \
           WHERE repo_name = $1 \
             AND ($2 OR status IN ('active', 'paused')) \
           ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, \
@@ -178,6 +180,7 @@ pub async fn list_for_repo(
     ))
     .bind(repo_name)
     .bind(include_closed)
+    .bind(crate::tenant::current())
     .fetch_all(pool)
     .await?;
     let mut out = Vec::with_capacity(rows.len());
@@ -201,7 +204,7 @@ pub async fn list_open_summaries(pool: &Pool) -> anyhow::Result<Vec<PlanSummaryV
                 p.parent_plan_id, p.root_plan_id, p.depth, \
                 COALESCE(branches.open_branches, 0)::INT AS open_branches, \
                 p.updated_at \
-           FROM plans p \
+           FROM visible_plans($1) p \
            LEFT JOIN LATERAL ( \
                SELECT COUNT(*) AS total_phases, \
                       COUNT(*) FILTER (WHERE status = 'completed') AS completed_phases, \
@@ -223,13 +226,14 @@ pub async fn list_open_summaries(pool: &Pool) -> anyhow::Result<Vec<PlanSummaryV
            ) attached ON TRUE \
            LEFT JOIN LATERAL ( \
                SELECT COUNT(*) AS open_branches \
-                 FROM plans child \
+                 FROM visible_plans($1) child \
                 WHERE child.parent_plan_id = p.id \
                   AND child.status IN ('active', 'paused') \
            ) branches ON TRUE \
           WHERE p.status IN ('active', 'paused') \
           ORDER BY p.repo_name, p.updated_at DESC",
     )
+    .bind(crate::tenant::current())
     .fetch_all(pool)
     .await?;
     Ok(rows)
@@ -245,10 +249,10 @@ pub async fn update(
     validate_actor(actor)?;
     let mut tx = pool.begin().await?;
     let current: PlanRow = sqlx::query_as(&format!(
-        "SELECT {PLAN_COLUMNS} FROM plans WHERE id = $1 FOR UPDATE"
+        "SELECT {PLAN_COLUMNS} FROM plans WHERE id = $1 AND owner_visible(coalesce(created_by_pty_id,tenant_root('personal')),$2) FOR UPDATE"
     ))
     .bind(plan_id)
-    .fetch_optional(&mut *tx)
+    .bind(crate::tenant::current()).fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| anyhow::anyhow!("plan not found: {plan_id}"))?;
     let parent_plan_id = current.parent_plan_id;
@@ -384,11 +388,12 @@ async fn validate_close(
     // reachable but can never pop back. Close the tree bottom-up instead.
     if matches!(status, "completed" | "canceled") {
         let open_branches: Vec<String> = sqlx::query_scalar(
-            "SELECT title FROM plans \
+            "SELECT title FROM visible_plans($2) \
               WHERE parent_plan_id = $1 AND status IN ('active', 'paused') \
               ORDER BY created_at",
         )
         .bind(plan_id)
+        .bind(crate::tenant::current())
         .fetch_all(&mut **tx)
         .await?;
         if !open_branches.is_empty() {
@@ -477,10 +482,11 @@ pub(crate) async fn read_events<'e>(
         "SELECT id, plan_id, phase_id, event_type, actor_kind, pty_session_id, \
                 agent_session_uuid, from_status, to_status, note, from_title, to_title, \
                 guidance_before, guidance_after, authoring_revision, authoring_change, created_at \
-           FROM plan_events WHERE plan_id = $1 \
+           FROM plan_events WHERE plan_id = $1 AND plan_id IN (SELECT id FROM visible_plans($2)) \
           ORDER BY created_at DESC, id DESC",
     )
     .bind(plan_id)
+    .bind(crate::tenant::current())
     .fetch_all(db)
     .await
 }
@@ -503,12 +509,14 @@ pub async fn resolve_plan_id(
         .await?
         .ok_or_else(|| anyhow::anyhow!("no plan is attached to this PTY"))?
     };
-    let belongs_to_repo: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM plans WHERE id = $1 AND repo_name = $2)")
-            .bind(id)
-            .bind(repo_name)
-            .fetch_one(pool)
-            .await?;
+    let belongs_to_repo: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM visible_plans($3) WHERE id = $1 AND repo_name = $2)",
+    )
+    .bind(id)
+    .bind(repo_name)
+    .bind(crate::tenant::current())
+    .fetch_one(pool)
+    .await?;
     if !belongs_to_repo {
         anyhow::bail!("plan not found in current repo: {id}");
     }
@@ -565,33 +573,6 @@ async fn hydrate(connection: &mut PgConnection, row: PlanRow) -> anyhow::Result<
         authoring: None,
         inherited_authoring: Vec::new(),
     })
-}
-
-/// Title, description, initial status, and optional size — validated and ready
-/// to insert.
-type CheckedPhase = (String, String, String, Option<String>);
-
-fn validate_new_phases(
-    phases: &[NewPhase],
-    all_pending: bool,
-) -> anyhow::Result<Vec<CheckedPhase>> {
-    if phases.is_empty() {
-        anyhow::bail!("a published plan requires at least one phase");
-    }
-    let mut out = Vec::with_capacity(phases.len());
-    for (index, phase) in phases.iter().enumerate() {
-        out.push((
-            required_text(&phase.title, "phase title", MAX_TITLE_CHARS)?,
-            limited_text(
-                &phase.description,
-                "phase description",
-                MAX_DESCRIPTION_CHARS,
-            )?,
-            initial_phase_status(phase.status.as_deref(), index, all_pending)?,
-            validate_phase_size(phase.size.as_deref())?,
-        ));
-    }
-    Ok(out)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -694,10 +675,12 @@ async fn attach_in_tx(
     actor: &PlanActor,
     bump: bool,
 ) -> anyhow::Result<()> {
-    let plan_repo: String = sqlx::query_scalar("SELECT repo_name FROM plans WHERE id = $1")
-        .bind(plan_id)
-        .fetch_one(&mut **tx)
-        .await?;
+    let plan_repo: String =
+        sqlx::query_scalar("SELECT repo_name FROM visible_plans($2) WHERE id = $1")
+            .bind(plan_id)
+            .bind(crate::tenant::current())
+            .fetch_one(&mut **tx)
+            .await?;
     let (pty_repo, current_session): (String, Option<Uuid>) = sqlx::query_as(
         "SELECT repo, current_session_uuid FROM pty_sessions \
           WHERE id = $1 AND state = 'live'",
@@ -769,9 +752,9 @@ async fn attach_in_tx(
 }
 
 async fn ensure_plan_open(tx: &mut Transaction<'_, Postgres>, plan_id: Uuid) -> anyhow::Result<()> {
-    let status: String = sqlx::query_scalar("SELECT status FROM plans WHERE id = $1 FOR UPDATE")
+    let status: String = sqlx::query_scalar("SELECT status FROM plans WHERE id = $1 AND owner_visible(coalesce(created_by_pty_id,tenant_root('personal')),$2) FOR UPDATE")
         .bind(plan_id)
-        .fetch_optional(&mut **tx)
+        .bind(crate::tenant::current()).fetch_optional(&mut **tx)
         .await?
         .ok_or_else(|| anyhow::anyhow!("plan not found: {plan_id}"))?;
     if matches!(status.as_str(), "completed" | "canceled") {

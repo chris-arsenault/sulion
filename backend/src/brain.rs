@@ -15,7 +15,6 @@ pub mod episodes;
 mod evidence;
 pub mod harness_files;
 pub mod inquiries;
-pub mod mcp;
 pub mod observations;
 pub mod reconcile;
 pub mod reflection;
@@ -225,10 +224,10 @@ pub async fn link(
         "SELECT r.*, repo.repo_name AS repository
          FROM brain_memories m JOIN brain_revisions r ON (r.memory_id, r.revision) = (m.id, m.head_revision)
          LEFT JOIN repo_runtime_state repo ON repo.repo_id = r.repository_id
-         WHERE m.id = $1 FOR UPDATE OF m",
+         WHERE m.id = $1 AND owner_visible(owner_id,$2) FOR UPDATE OF m",
     )
     .bind(id)
-    .fetch_optional(&mut *tx)
+    .bind(crate::tenant::current()).fetch_optional(&mut *tx)
     .await?
     .ok_or(Error::NotFound)?;
     if current.revision != expected_revision {
@@ -290,11 +289,12 @@ pub async fn related(
 ) -> Result<RelatedMemories, Error> {
     let rev: i64 = sqlx::query_scalar(
         "SELECT r.revision
-         FROM brain_memories m JOIN brain_revisions r ON r.memory_id = m.id
+         FROM visible_memories($3) m JOIN brain_revisions r ON r.memory_id = m.id
          WHERE m.id = $1 AND r.revision = COALESCE($2, m.head_revision)",
     )
     .bind(id)
     .bind(revision)
+    .bind(crate::tenant::current())
     .fetch_optional(pool)
     .await?
     .ok_or(Error::NotFound)?;
@@ -303,24 +303,24 @@ pub async fn related(
                 r.title, r.authority, r.state
          FROM brain_relations rel
          JOIN brain_revisions r ON (r.memory_id, r.revision) = (rel.target_id, rel.target_revision)
-         WHERE (rel.memory_id, rel.revision) = ($1, $2)
+         WHERE r.memory_id IN(SELECT id FROM visible_memories($3)) AND (rel.memory_id, rel.revision) = ($1, $2)
          ORDER BY rel.kind, r.memory_id, r.revision",
     )
     .bind(id)
     .bind(rev)
-    .fetch_all(pool)
+    .bind(crate::tenant::current()).fetch_all(pool)
     .await?;
     let incoming = sqlx::query_as::<_, RelatedEdge>(
         "SELECT rel.kind, r.memory_id, r.revision, r.kind AS knowledge_kind,
                 r.title, r.authority, r.state
          FROM brain_relations rel
          JOIN brain_revisions r ON (r.memory_id, r.revision) = (rel.memory_id, rel.revision)
-         WHERE (rel.target_id, rel.target_revision) = ($1, $2)
+         WHERE r.memory_id IN(SELECT id FROM visible_memories($3)) AND (rel.target_id, rel.target_revision) = ($1, $2)
          ORDER BY rel.kind, r.memory_id, r.revision",
     )
     .bind(id)
     .bind(rev)
-    .fetch_all(pool)
+    .bind(crate::tenant::current()).fetch_all(pool)
     .await?;
     Ok(RelatedMemories {
         memory_id: id,
@@ -375,10 +375,10 @@ impl RevisionInput {
 async fn advance_head(tx: &mut Tx<'_>, id: Uuid, expected: Option<i64>) -> Result<i64, Error> {
     if let Some(expected) = expected {
         let head = sqlx::query_scalar::<_, i64>(
-            "SELECT head_revision FROM brain_memories WHERE id = $1 FOR UPDATE",
+            "SELECT head_revision FROM brain_memories WHERE id = $1 AND owner_visible(owner_id,$2) FOR UPDATE",
         )
         .bind(id)
-        .fetch_optional(&mut **tx)
+        .bind(crate::tenant::current()).fetch_optional(&mut **tx)
         .await?
         .ok_or(Error::NotFound)?;
         if head != expected {
@@ -392,10 +392,11 @@ async fn advance_head(tx: &mut Tx<'_>, id: Uuid, expected: Option<i64>) -> Resul
         .await?);
     }
     sqlx::query_scalar(
-        "INSERT INTO brain_memories (id, head_revision) VALUES ($1, 1)
+        "INSERT INTO brain_memories (id, head_revision,owner_id) VALUES ($1, 1,tenant_root($2))
          ON CONFLICT (id) DO NOTHING RETURNING head_revision",
     )
     .bind(id)
+    .bind(crate::tenant::current())
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(Error::Conflict)
@@ -469,7 +470,7 @@ async fn write_relations(
         let inserted = sqlx::query(
             "INSERT INTO brain_relations (memory_id, revision, kind, target_id, target_revision)
              SELECT $1, $2, $3, memory_id, revision FROM brain_revisions
-             WHERE (memory_id, revision) = ($4, $5) AND (memory_id, revision) <> ($1, $2)
+             WHERE memory_id IN(SELECT id FROM visible_memories($6)) AND (memory_id, revision) = ($4, $5) AND (memory_id, revision) <> ($1, $2)
              ON CONFLICT DO NOTHING",
         )
         .bind(id)
@@ -477,7 +478,7 @@ async fn write_relations(
         .bind(relation.kind)
         .bind(relation.target_id)
         .bind(relation.target_revision)
-        .execute(&mut **tx)
+        .bind(crate::tenant::current()).execute(&mut **tx)
         .await?;
         if inserted.rows_affected() == 0 {
             return Err(Error::Invalid(
@@ -492,12 +493,13 @@ pub async fn get(pool: &Pool, id: Uuid, revision: Option<i64>) -> Result<Memory,
     let mut tx = pool.begin().await?;
     let revision = sqlx::query_as::<_, Revision>(
         "SELECT r.*, repo.repo_name AS repository
-         FROM brain_memories m JOIN brain_revisions r ON r.memory_id = m.id
+         FROM visible_memories($3) m JOIN brain_revisions r ON r.memory_id = m.id
          LEFT JOIN repo_runtime_state repo ON repo.repo_id = r.repository_id
          WHERE m.id = $1 AND r.revision = COALESCE($2, m.head_revision)",
     )
     .bind(id)
     .bind(revision)
+    .bind(crate::tenant::current())
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(Error::NotFound)?;
@@ -536,13 +538,13 @@ pub async fn history(
     sqlx::query_as::<_, Revision>(
         "SELECT r.*, repo.repo_name AS repository FROM brain_revisions r
          LEFT JOIN repo_runtime_state repo ON repo.repo_id = r.repository_id
-         WHERE memory_id = $1 AND ($2 IS NULL OR revision < $2)
+         WHERE memory_id = $1 AND memory_id IN(SELECT id FROM visible_memories($4)) AND ($2 IS NULL OR revision < $2)
          ORDER BY revision DESC LIMIT $3",
     )
     .bind(id)
     .bind(before)
     .bind(limit.clamp(1, 100))
-    .fetch_all(pool)
+    .bind(crate::tenant::current()).fetch_all(pool)
     .await
 }
 
@@ -572,7 +574,7 @@ pub async fn search(
         "WITH term AS (SELECT websearch_to_tsquery('simple', $1) AS value),
          candidates AS (
             SELECT DISTINCT ON (r.memory_id) r.*
-            FROM brain_memories m JOIN brain_revisions r ON r.memory_id = m.id
+            FROM visible_memories($13) m JOIN brain_revisions r ON r.memory_id = m.id
             WHERE ($7::timestamptz IS NULL AND r.revision = m.head_revision)
                OR ($7::timestamptz IS NOT NULL AND tstzrange(r.valid_from, r.valid_until) @> $7)
             ORDER BY r.memory_id, r.revision DESC
@@ -607,6 +609,6 @@ pub async fn search(
     .bind(vector)
     .bind(model)
     .bind(minimum_score)
-    .fetch_all(pool)
+    .bind(crate::tenant::current()).fetch_all(pool)
     .await
 }

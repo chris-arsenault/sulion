@@ -34,7 +34,7 @@ pub async fn purge_candidates(
     let rows: Vec<PurgeCandidate> = sqlx::query_as(
         "SELECT cs.session_uuid, cs.archived_at \
            FROM claude_sessions cs \
-          WHERE cs.purged_at IS NULL \
+          WHERE cs.purged_at IS NULL AND ($2::text IS NULL OR owner_visible(cs.owner_id,$2)) \
             AND cs.archived_at IS NOT NULL \
             AND cs.archived_at < NOW() - make_interval(days => $1::INT) \
             AND cs.archive_events = ( \
@@ -47,6 +47,7 @@ pub async fn purge_candidates(
           ORDER BY cs.archived_at ASC",
     )
     .bind(purge_after_days as i32)
+    .bind(crate::tenant::selected())
     .fetch_all(pool)
     .await
     .context("select purge candidates")?;

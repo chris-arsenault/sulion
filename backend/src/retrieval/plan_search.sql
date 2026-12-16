@@ -1,11 +1,12 @@
 WITH query AS (
     SELECT plainto_tsquery('simple', $1) AS terms
 ), catalog AS MATERIALIZED (
-    SELECT * FROM plans p WHERE $2::TEXT IS NULL OR p.repo_name = $2
+    SELECT * FROM visible_plans($13) p WHERE $2::TEXT IS NULL OR p.repo_name = $2
 ), links AS MATERIALIZED (
     SELECT p.id AS plan_id, s.phase_id, s.session_uuid, s.turn_id
     FROM catalog p
     CROSS JOIN LATERAL plan_turn_provenance(p.id) s
+    JOIN visible_sessions($13) vs ON vs.session_uuid=s.session_uuid
     WHERE $3::UUID IS NULL OR s.session_uuid = $3
     GROUP BY p.id, s.phase_id, s.session_uuid, s.turn_id
 ), documents AS (

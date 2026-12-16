@@ -450,3 +450,84 @@ async fn maintenance_notification_resolve_cleans_worktree_respects_live_pty_and_
         "expected breaker cleared, got {breaker:?}"
     );
 }
+
+#[tokio::test]
+async fn maintenance_cli_only_records_reports_for_its_running_session() {
+    use serde_json::Value;
+    let harness = Harness::new().await;
+    let pool = &harness.state.pool;
+    let root = tempfile::tempdir().unwrap();
+    let sock = root.path().join("control.sock");
+    let server = tokio::spawn(sulion::correlate::run(pool.clone(), sock.clone()));
+    let user = super::insert_test_pty(pool, "fixture", root.path()).await;
+    let bot = Uuid::new_v4();
+    sqlx::query("INSERT INTO session_owners VALUES ($1,'sulion')")
+        .bind(bot)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO pty_sessions(id,repo,working_dir,state) VALUES($1,'fixture','/tmp','live')",
+    )
+    .bind(bot)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO claude_sessions(session_uuid,agent,owner_id) VALUES($1,'claude-code',$1)",
+    )
+    .bind(bot)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO maintenance_runs(id,bot_kind,repo_name,trigger_reason,trigger_key,cognition_session_uuid,status)
+                 VALUES(gen_random_uuid(),'ci_heal','fixture','fixture','fixture',$1,'running')")
+        .bind(bot).execute(pool).await.unwrap();
+    let report = |id: Uuid, name: &str, args: Value| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_sulion"));
+        cmd.env_clear()
+            .env("SULION_PTY_ID", id.to_string())
+            .env("SULION_CORRELATE_SOCK", &sock)
+            .args(["maintenance", name, &args.to_string()]);
+        async move { cmd.output().await.unwrap() }
+    };
+    assert!(
+        !report(user, "record-summary", json!({"summary":"unrelated"}))
+            .await
+            .status
+            .success()
+    );
+    for (name, input) in [
+        (
+            "report-validation",
+            json!({"passed":true,"commit_sha":"a".repeat(40),"command":"cargo test"}),
+        ),
+        (
+            "request-attention",
+            json!({"title":"Check","summary":"Needs review"}),
+        ),
+        (
+            "record-rollout-decision",
+            json!({"outcome":"blocked","note":"review"}),
+        ),
+        ("record-summary", json!({"summary":"done"})),
+    ] {
+        let output = report(bot, name, input).await;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let details:Value=sqlx::query_scalar("UPDATE maintenance_runs SET status='blocked' WHERE cognition_session_uuid=$1 RETURNING details_json")
+        .bind(bot).fetch_one(pool).await.unwrap();
+    assert_eq!(details["validations"][0]["passed"], true);
+    assert_eq!(details["attention"]["title"], "Check");
+    assert_eq!(details["rollout_decision"]["outcome"], "blocked");
+    assert_eq!(details["summary"], "done");
+    assert!(!report(bot, "record-summary", json!({"summary":"late"}))
+        .await
+        .status
+        .success());
+    server.abort();
+}

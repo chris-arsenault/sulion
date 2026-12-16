@@ -131,6 +131,7 @@ pub(super) async fn session_turns(
     Path(session_uuid): Path<Uuid>,
     Query(q): Query<TimelineQuery>,
 ) -> ApiResult<Json<SessionTurnsResponse>> {
+    require_personal_session(&state.pool, session_uuid).await?;
     let ids: Option<Vec<i64>> = q.ids.as_deref().map(|raw| {
         raw.split(',')
             .filter_map(|id| id.trim().parse().ok())
@@ -307,15 +308,30 @@ async fn load_monitor_session_rows(
     }
     let rows = sqlx::query_as(
         "SELECT ps.id AS pty_session_id, ps.repo, ps.label, ps.state AS pty_state, \
-                ps.current_session_uuid, ps.current_session_agent \
+                s.session_uuid AS current_session_uuid, \
+                CASE WHEN s.session_uuid IS NOT NULL THEN ps.current_session_agent END AS current_session_agent \
            FROM pty_sessions ps \
-          WHERE ps.id = ANY($1) AND ps.state <> 'deleted'",
+           LEFT JOIN visible_sessions('personal') s ON s.session_uuid = ps.current_session_uuid \
+          WHERE ps.id = ANY($1) AND ps.state <> 'deleted' AND owner_visible(ps.id, 'personal')",
     )
     .bind(session_ids)
     .fetch_all(&state.pool)
     .await
     .map_err(ApiError::Db)?;
     Ok(rows)
+}
+
+pub(super) async fn require_personal_session(pool: &crate::db::Pool, id: Uuid) -> ApiResult<()> {
+    let visible: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM visible_sessions('personal') WHERE session_uuid = $1)",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?;
+    if !visible {
+        return Err(ApiError::NotFound);
+    }
+    Ok(())
 }
 
 async fn ensure_session_belongs_to_repo(
@@ -327,15 +343,16 @@ async fn ensure_session_belongs_to_repo(
     // lists child turns beside their parent's.
     let exists: Option<(Uuid,)> = sqlx::query_as(
         "WITH RECURSIVE up(session_uuid) AS ( \
-             SELECT $1::UUID \
+             SELECT session_uuid FROM visible_sessions('personal') WHERE session_uuid = $1 \
              UNION \
              SELECT l.session_uuid FROM timeline_child_links l \
+               JOIN visible_sessions('personal') parent ON parent.session_uuid = l.session_uuid \
                JOIN up ON l.child_session_uuid = up.session_uuid \
               WHERE l.child_turn_id < 0 \
          ) \
          SELECT cs.session_uuid \
            FROM up \
-           JOIN claude_sessions cs ON cs.session_uuid = up.session_uuid \
+           JOIN visible_sessions('personal') cs ON cs.session_uuid = up.session_uuid \
            JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
           WHERE ps.repo = $2 \
             AND NOT EXISTS ( \

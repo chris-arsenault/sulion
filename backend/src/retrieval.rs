@@ -402,7 +402,31 @@ async fn require_retrieval_auth(
         )
             .into_response();
     }
-    next.run(req).await
+    use context::{header_string, header_uuid};
+    let h = req.headers();
+    let pty = header_uuid(h, "x-sulion-pty-id");
+    let agent = header_uuid(h, "x-sulion-agent-session-id");
+    let requested = header_string(h, crate::tenant::HEADER);
+    if (pty.is_none() && h.contains_key("x-sulion-pty-id"))
+        || (agent.is_none() && h.contains_key("x-sulion-agent-session-id"))
+    {
+        return RetrievalError::bad_request("invalid session identity").into_response();
+    }
+    if let Some(target) = &requested {
+        if matches!(req.uri().path(), "/v1/reindex" | "/v1/index/reset") {
+            match crate::tenant::resolve(&state.pool, pty, agent, None).await {
+                Ok(own) if &own == target => {}
+                _ => {
+                    return RetrievalError::bad_request("tenant overrides are for reads only")
+                        .into_response()
+                }
+            }
+        }
+    }
+    match crate::tenant::resolve(&state.pool, pty, agent, requested.as_deref()).await {
+        Ok(scope) => crate::tenant::SCOPE.scope(scope, next.run(req)).await,
+        Err(err) => RetrievalError::bad_request(err.to_string()).into_response(),
+    }
 }
 
 fn bearer_from_request(headers: &HeaderMap) -> Option<&str> {

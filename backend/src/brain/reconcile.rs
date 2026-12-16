@@ -79,12 +79,12 @@ pub async fn list_candidates(
                 r2.title AS right_title,
                 r2.body AS right_body,
                 r2.applicability AS right_applicability
-           FROM brain_memories m1
+           FROM visible_memories($5) m1
            JOIN brain_revisions r1
              ON r1.memory_id = m1.id AND r1.revision = m1.head_revision
            JOIN brain_embeddings e1
              ON e1.memory_id = r1.memory_id AND e1.revision = r1.revision
-           JOIN brain_memories m2
+           JOIN visible_memories($5) m2
              ON m1.id < m2.id
            JOIN brain_revisions r2
              ON r2.memory_id = m2.id AND r2.revision = m2.head_revision
@@ -125,6 +125,7 @@ pub async fn list_candidates(
     .bind(min_sim)
     .bind(query.include_reviewed)
     .bind(limit)
+    .bind(crate::tenant::current())
     .fetch_all(pool)
     .await?;
 
@@ -168,11 +169,12 @@ pub async fn mark_reviewed(
             input.left_revision,
         )
     };
-    sqlx::query(
+    let written = sqlx::query(
         "INSERT INTO brain_reconciliation_reviews (
              left_memory_id, left_revision, right_memory_id, right_revision, outcome, reviewed_by
          )
-         VALUES ($1, $2, $3, $4, $5, $6)
+         SELECT $1, $2, $3, $4, $5, $6
+         WHERE (SELECT count(*) FROM visible_memories($7) WHERE id IN ($1,$3))=2
          ON CONFLICT (left_memory_id, left_revision, right_memory_id, right_revision) DO UPDATE
             SET outcome = EXCLUDED.outcome,
                 reviewed_by = EXCLUDED.reviewed_by,
@@ -184,7 +186,11 @@ pub async fn mark_reviewed(
     .bind(r_rev)
     .bind(outcome)
     .bind(actor)
+    .bind(crate::tenant::current())
     .execute(pool)
     .await?;
+    if written.rows_affected() == 0 {
+        return Err(Error::NotFound);
+    }
     Ok(())
 }

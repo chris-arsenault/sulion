@@ -39,6 +39,7 @@ async fn stream(
     Path((session, turn)): Path<(Uuid, i64)>,
     Query(query): Query<StreamQuery>,
 ) -> ApiResult<Response> {
+    super::timeline_routes::require_personal_session(&state.pool, session).await?;
     let cursor = query
         .cursor
         .map(|raw| serde_json::from_str::<Cursor>(&raw))
@@ -95,6 +96,7 @@ async fn body(
     Path((session, turn)): Path<(Uuid, i64)>,
     Query(query): Query<BodiesQuery>,
 ) -> ApiResult<Json<Vec<Value>>> {
+    super::timeline_routes::require_personal_session(&state.pool, session).await?;
     let ids: Vec<String> = serde_json::from_str(&query.ids)
         .map_err(|_| ApiError::BadRequest("invalid operation ids".into()))?;
     if ids.is_empty() || ids.len() > 16 {
@@ -111,6 +113,7 @@ async fn digest(
     State(state): State<Arc<AppState>>,
     Path((session, turn)): Path<(Uuid, i64)>,
 ) -> ApiResult<Json<Value>> {
+    super::timeline_routes::require_personal_session(&state.pool, session).await?;
     Ok(Json(
         serde_json::json!({ "markdown": turn_stream::digest(&state.pool, session, turn).await? }),
     ))
@@ -120,6 +123,7 @@ async fn summaries(
     State(state): State<Arc<AppState>>,
     Path(session): Path<Uuid>,
 ) -> ApiResult<Json<ingest::TimelineSummaryResponse>> {
+    super::timeline_routes::require_personal_session(&state.pool, session).await?;
     let filters = ingest::ProjectionFilters {
         show_sidechain: true,
         ..Default::default()

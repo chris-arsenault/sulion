@@ -28,8 +28,9 @@ pub(super) async fn read_authoring(
     guidance: &PlanGuidance,
 ) -> anyhow::Result<(AuthoredPlanView, bool)> {
     let (revision, stored): (i64, Option<Json<AuthoredPlan>>) =
-        sqlx::query_as("SELECT authoring_revision, authoring FROM plans WHERE id = $1")
+        sqlx::query_as("SELECT authoring_revision, authoring FROM visible_plans($2) WHERE id = $1")
             .bind(id)
+            .bind(crate::tenant::current())
             .fetch_one(connection)
             .await?;
     let managed = stored.is_some();
@@ -183,10 +184,10 @@ async fn apply_edits<P: Into<PhaseReference> + Send>(
     let source = clean_note(source.as_deref())?;
     let mut tx = pool.begin().await?;
     let mut row: PlanRow = sqlx::query_as(&format!(
-        "SELECT {PLAN_COLUMNS} FROM plans WHERE id = $1 FOR UPDATE"
+        "SELECT {PLAN_COLUMNS} FROM plans WHERE id = $1 AND owner_visible(coalesce(created_by_pty_id,tenant_root('personal')),$2) FOR UPDATE"
     ))
     .bind(id)
-    .fetch_optional(&mut *tx)
+    .bind(crate::tenant::current()).fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| anyhow::anyhow!("plan not found: {id}"))?;
     if expected_repo.is_some_and(|repo| repo != row.repo_name) {

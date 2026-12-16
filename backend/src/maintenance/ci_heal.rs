@@ -413,20 +413,20 @@ fn build_ci_heal_brief(repo_name: &str, run_url: &str, run_id: Option<&str>) -> 
         "Main branch CI has been red for >= {RED_CI_GRACE_HOURS} hours on repository `{repo_name}`.\n\
          Failing run URL: {run_url}\n\n\
          Workflow:\n\
-         1. Call mcp__maintenance__recall_knowledge for `{repo_name}` first.\n\
+         1. Call sulion brain recall --tenant personal for `{repo_name}` first.\n\
          2. Inspect the ACTUAL failure logs by running `{log_cmd}`. Never guess at a failure \
             cause if logs are unavailable.\n\
          3. Classify the failure:\n\
             - If logs are unavailable, or the failure is an expired secret/credential, AWS/TrueNAS \
               outage, or requires destructive Terraform/IAM/database migration changes: DO NOT hack \
-              around it. Call mcp__maintenance__request_attention (kind: `ci_heal_blocked`) with \
+              around it. Call sulion maintenance request-attention (kind: `ci_heal_blocked`) with \
               the exact error and exit cleanly.\n\
             - If it is a real code, test, lint, dependency, Dockerfile, or non-privileged workflow \
               bug: reproduce it locally in this worktree, apply the minimal root-cause fix, and \
               NEVER weaken tests, lints, auth, or IAM guardrails.\n\
          4. Commit your fix cleanly (`fix(ci): ...`), run the repo's local CI/test commands against \
-            the committed HEAD, call mcp__maintenance__report_validation with the 40-char \
-            `git rev-parse HEAD` SHA and `passed: true`, and call record_summary. Sulion's push \
+            the committed HEAD, call sulion maintenance report-validation with the 40-char \
+            `git rev-parse HEAD` SHA and `passed: true`, and call sulion maintenance record-summary. Sulion's push \
             gate will push to `main` and watch the resulting CI & deployment run."
     )
 }

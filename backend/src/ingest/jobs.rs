@@ -132,7 +132,7 @@ impl JobHandle {
     async fn finish(&self, status: &str, error: Option<&str>) {
         let result = sqlx::query(
             "UPDATE ingest_jobs \
-                SET status = $2, error = $3, progress_current = $4, \
+                SET status = $2, error = $3, progress_current = GREATEST(progress_current,$4), \
                     updated_at = now(), finished_at = now() \
               WHERE id = $1",
         )

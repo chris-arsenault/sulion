@@ -17,6 +17,11 @@ pub(super) async fn dispatch(
     request: ControlRequest,
 ) -> anyhow::Result<Value> {
     match request {
+        ControlRequest::PlanTree { plan_id } => {
+            let id = plans::resolve_plan_id(pool, pty_id, plan_id, repo_name).await?;
+            Ok(serde_json::to_value(plans::tree(pool, id).await?)?)
+        }
+
         ControlRequest::PlanCurrent => Ok(with_urls(serde_json::to_value(
             plans::current_for_pty(pool, pty_id).await?,
         )?)),
@@ -63,6 +68,11 @@ async fn read(
     let id = plans::resolve_plan_id(pool, pty_id, plan_id, repo_name).await?;
     let plan = plans::get(pool, id).await?;
     match request {
+        ControlRequest::PlanTree { plan_id } => {
+            let id = plans::resolve_plan_id(pool, pty_id, plan_id, repo_name).await?;
+            Ok(serde_json::to_value(plans::tree(pool, id).await?)?)
+        }
+
         ControlRequest::PlanReview { phase_id, .. } => {
             use plans::PhaseReference;
             let phase_id = match phase_id {

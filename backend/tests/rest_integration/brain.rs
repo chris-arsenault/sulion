@@ -4,7 +4,7 @@ use serde_json::Value;
 
 async fn insert_source(pool: &db::Pool, session: Uuid, agent: &str, content: &str) {
     sqlx::query(
-        "INSERT INTO claude_sessions (session_uuid, agent) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        "INSERT INTO claude_sessions (session_uuid, owner_id, agent) VALUES ($1,tenant_root('personal'), $2) ON CONFLICT DO NOTHING",
     )
     .bind(session)
     .bind(agent)
@@ -652,9 +652,8 @@ async fn episodes_inquiries_historical_search_and_related_graph_work_together() 
 }
 
 #[tokio::test]
-async fn shared_brain_mcp_and_correlate_surface_leads_and_log_recall() {
+async fn shared_brain_cli_and_correlate_surface_leads_and_log_recall() {
     use sulion::brain::control::BrainControlRequest;
-    use sulion::brain::mcp::BrainMcp;
     use sulion::brain::EffectiveQuery;
     use sulion::correlate::{self, ControlRequest};
 
@@ -680,7 +679,7 @@ async fn shared_brain_mcp_and_correlate_surface_leads_and_log_recall() {
 
     // Insert a two-turn development session (turn 2 is a user follow-up with an error op).
     let dev_session = Uuid::new_v4();
-    sqlx::query("INSERT INTO claude_sessions (session_uuid, agent) VALUES ($1, 'codex')")
+    sqlx::query("INSERT INTO claude_sessions (session_uuid, owner_id, agent) VALUES ($1,tenant_root('personal'), 'codex')")
         .bind(dev_session)
         .execute(pool)
         .await
@@ -728,6 +727,18 @@ async fn shared_brain_mcp_and_correlate_surface_leads_and_log_recall() {
 
     // Insert a cognition session that MUST be excluded from leads and activity search.
     let cog_session = Uuid::new_v4();
+    sqlx::query("INSERT INTO session_owners VALUES ($1,'sulion')")
+        .bind(cog_session)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO claude_sessions (session_uuid, owner_id, agent) VALUES ($1,$1,'claude-code')",
+    )
+    .bind(cog_session)
+    .execute(pool)
+    .await
+    .unwrap();
     insert_source(
         pool,
         cog_session,
@@ -752,141 +763,34 @@ async fn shared_brain_mcp_and_correlate_surface_leads_and_log_recall() {
     .await
     .unwrap();
 
-    // Mount the shared BrainMcp loopback server and drive it via real HTTP MCP calls.
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (router, config) = BrainMcp::new(pool.clone(), "brain:reflection")
-        .with_reflection_job(42)
-        .into_loopback_router("/mcp", vec![addr.to_string()]);
-    let shutdown = config.cancellation_token.clone().drop_guard();
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
-    });
-    let mcp_url = format!("http://{addr}/mcp");
-    let client = reqwest::Client::new();
-
-    let init: Value = client
-        .post(&mcp_url)
-        .header("Accept", "application/json, text/event-stream")
-        .json(&json!({
-            "jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}
-        }))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
+    sqlx::query("INSERT INTO pty_sessions(id,repo,working_dir,state) VALUES($1,'shared-brain','/tmp','live')").bind(cog_session).execute(pool).await.unwrap();
+    let call = |value: Value| {
+        sulion::brain::control::dispatch(
+            pool,
+            cog_session,
+            "shared-brain",
+            serde_json::from_value(value).unwrap(),
+        )
+    };
+    let leads = call(json!({"op":"leads","query":{"repository":"shared-brain"}}))
         .await
         .unwrap();
-    assert!(
-        init["result"]["capabilities"]["tools"].is_object(),
-        "{init}"
-    );
-
-    let mcp_call = |id: u64, name: &str, args: Value| {
-        let client = client.clone();
-        let mcp_url = mcp_url.clone();
-        let name = name.to_owned();
-        async move {
-            let resp = client
-                .post(&mcp_url)
-                .header("Accept", "application/json, text/event-stream")
-                .header("MCP-Protocol-Version", "2025-11-25")
-                .json(&json!({
-                    "jsonrpc": "2.0", "id": id, "method": "tools/call",
-                    "params": {"name": name, "arguments": args}
-                }))
-                .send()
-                .await
-                .unwrap();
-            assert_eq!(resp.status(), StatusCode::OK);
-            let body: Value = resp.json().await.unwrap();
-            assert_ne!(body["result"]["isError"], json!(true), "MCP error: {body}");
-            body["result"]["structuredContent"].clone()
-        }
-    };
-
-    // 1. Discover leads: finds dev follow-up turn 120 and excludes cognition session.
-    let leads = mcp_call(
-        2,
-        "list_activity_leads",
-        json!({"repository": "shared-brain"}),
-    )
-    .await;
     let followups = leads["user_followups"].as_array().unwrap();
     assert_eq!(followups.len(), 1);
     assert_eq!(followups[0]["session_uuid"], dev_session.to_string());
-    assert_eq!(followups[0]["turn_id"], 120);
-
-    // 2. Open the chosen turn and get its durable block locator.
-    let opened = mcp_call(
-        3,
-        "open_turn",
-        json!({"session_uuid": dev_session, "turn_id": 120}),
-    )
-    .await;
-    let locator = opened["parts"][0]["locator"].clone();
-    assert_eq!(locator["kind"], "block");
-
-    // 3. Background reflection MCP must reject user/project authority or mandatory policy.
-    let denied_resp = client
-        .post(&mcp_url)
-        .header("Accept", "application/json, text/event-stream")
-        .header("MCP-Protocol-Version", "2025-11-25")
-        .json(&json!({
-            "jsonrpc": "2.0", "id": 40, "method": "tools/call",
-            "params": {
-                "name": "create_memory",
-                "arguments": {
-                    "kind": "guidance",
-                    "title": "Should be rejected",
-                    "body": "Background reflection must not mint mandatory user guidance.",
-                    "authority": "user",
-                    "mandatory": true,
-                    "repository": "shared-brain",
-                    "evidence": [{"role": "correction", "source": locator}]
-                }
-            }
-        }))
-        .send()
+    let opened = call(json!({"op":"open_turn","query":{"session_uuid":dev_session,"turn_id":120}}))
         .await
         .unwrap();
-    let denied_body: Value = denied_resp.json().await.unwrap();
-    assert_eq!(
-        denied_body["result"]["isError"],
-        json!(true),
-        "{denied_body}"
-    );
-
-    // 4. Create an observation memory via reflection MCP citing that durable locator
-    // (independent of review checkpoints!).
-    let created = mcp_call(
-        4,
-        "create_memory",
-        json!({
-            "kind": "decision",
-            "title": "Agent-directed Brain exploration",
-            "body": "Reflection agents discover and open their own evidence through Brain tools.",
-            "authority": "observation",
-            "repository": "shared-brain",
-            "evidence": [{"role": "correction", "source": locator}]
-        }),
-    )
-    .await;
-    assert_eq!(created["reflection_job_id"], 42);
+    let locator = opened["parts"][0]["locator"].clone();
+    assert_eq!(locator["kind"], "block");
+    let mut input = json!({"kind":"decision","title":"Agent-directed Brain exploration","body":"Reflection agents discover and open their own evidence through Brain tools.","authority":"project","repository":"shared-brain","evidence":[{"role":"correction","source":locator}]});
+    assert!(call(json!({"op":"create","input":input})).await.is_err());
+    input["authority"] = json!("observation");
+    let created = call(json!({"op":"create","input":input})).await.unwrap();
+    assert_eq!(created["reflection_job_id"], 7);
     let mem_id = created["memory_id"].as_str().unwrap();
-
-    // 4. Mark turn reviewed separately via mark_reviewed.
-    let marked = mcp_call(
-        5,
-        "mark_reviewed",
-        json!({"turns": [{"session_uuid": dev_session, "turn_id": 120}]}),
-    )
-    .await;
+    let marked=call(json!({"op":"mark_reviewed","input":{"turns":[{"session_uuid":dev_session,"turn_id":120}]}})).await.unwrap();
     assert_eq!(marked["marked_turns"], 1);
-    drop(shutdown);
 
     // 5. Recall via correlate unix socket (exact path used by `sulion brain recall`) and verify recall log.
     let sock_dir = tempfile::tempdir().unwrap();
@@ -941,13 +845,46 @@ async fn shared_brain_mcp_and_correlate_surface_leads_and_log_recall() {
     .await
     .unwrap();
     assert_eq!(logged, (Some(pty_id), Some(dev_session), 1));
+    // An explicit read may cross tenants. A normal user's write may not.
+    for (caller, cmd, ok) in [
+        (cog_session, vec!["get", mem_id], false),
+        (
+            cog_session,
+            vec!["get", mem_id, "--tenant", "personal"],
+            true,
+        ),
+        (
+            pty_id,
+            vec![
+                "create", "--tenant", "sulion", "--kind", "lesson", "--title", "foreign", "--body",
+                "foreign",
+            ],
+            false,
+        ),
+    ] {
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_sulion"))
+            .env_clear()
+            .env("SULION_PTY_ID", caller.to_string())
+            .env("SULION_CORRELATE_SOCK", &sock_path)
+            .arg("brain")
+            .args(cmd)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(
+            output.status.success(),
+            ok,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
     server.abort();
 }
 
 #[tokio::test]
 async fn daily_reflection_runner_registers_cognition_session_and_persists_shared_tool_writes() {
     use std::os::unix::fs::PermissionsExt;
-    use sulion::brain::reflection::{Reflection, ReflectionOptions};
+    use sulion::brain::reflection::{self, ReflectionOptions};
 
     let harness = Harness::new().await;
     let pool = &harness.state.pool;
@@ -972,7 +909,7 @@ async fn daily_reflection_runner_registers_cognition_session_and_persists_shared
     // Seed a recent two-turn session, a historical session (16 days ago), a plan creation
     // event, and a failed deployment.
     let session = Uuid::new_v4();
-    sqlx::query("INSERT INTO claude_sessions (session_uuid, agent) VALUES ($1, 'codex')")
+    sqlx::query("INSERT INTO claude_sessions (session_uuid, owner_id, agent) VALUES ($1,tenant_root('personal'), 'codex')")
         .bind(session)
         .execute(pool)
         .await
@@ -1019,7 +956,7 @@ async fn daily_reflection_runner_registers_cognition_session_and_persists_shared
         .unwrap();
 
     let old_session = Uuid::new_v4();
-    sqlx::query("INSERT INTO claude_sessions (session_uuid, agent) VALUES ($1, 'claude-code')")
+    sqlx::query("INSERT INTO claude_sessions (session_uuid, owner_id, agent) VALUES ($1,tenant_root('personal'), 'claude-code')")
         .bind(old_session)
         .execute(pool)
         .await
@@ -1085,66 +1022,67 @@ async fn daily_reflection_runner_registers_cognition_session_and_persists_shared
     .await
     .unwrap();
 
-    let agent_home = tempfile::tempdir().unwrap();
-    let bin_dir = agent_home.path().join(".local/bin");
-    std::fs::create_dir_all(&bin_dir).unwrap();
-    let claude = bin_dir.join("claude");
-    std::fs::write(&claude, include_str!("brain_reflection_fixture.py")).unwrap();
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-    let runner = Reflection::new(agent_home.path().into()).unwrap();
-    let err = runner
-        .run_now(
-            pool,
+    let root = harness.repos_root();
+    let fixture = root.join("fixture");
+    std::fs::write(&fixture, include_str!("brain_reflection_fixture.py")).unwrap();
+    std::fs::set_permissions(&fixture, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_sulion"), root.join("sulion")).unwrap();
+    let socket = root.join("fixture.sock");
+    let server = tokio::spawn(sulion::correlate::run(pool.clone(), socket.clone()));
+    for _ in 0..50 {
+        if socket.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let run = || {
+        reflection::run(
+            &harness.state,
             ReflectionOptions {
                 repository: Some("reflect-repo".into()),
             },
         )
-        .await
-        .unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("requires an existing Claude subscription"),
-        "{err:#}"
-    );
-
-    std::fs::File::create(agent_home.path().join("fixture-subscribed")).unwrap();
-    let first = runner
-        .run_now(
-            pool,
-            ReflectionOptions {
-                repository: Some("reflect-repo".into()),
-            },
+    };
+    let probe = async {
+        while !root.join("last-brief").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let control = &harness.state.node_control;
+        let node = control.first_available_node().await.unwrap();
+        control
+            .request(
+                node,
+                sulion::node_protocol::NodeRequestKind::ProbeEcho,
+                json!("ready"),
+            )
+            .await
+            .unwrap();
+        std::fs::write(root.join("probe-complete"), b"").unwrap();
+    };
+    let (result, ()) = tokio::join!(run(), async {
+        tokio::time::timeout(Duration::from_secs(8), probe)
+            .await
+            .unwrap()
+    });
+    result.unwrap_or_else(|e| {
+        panic!(
+            "{e:#} {:?}",
+            std::fs::read_to_string(root.join("fixture.err"))
         )
-        .await
-        .unwrap();
-    assert_eq!(first.memories_written, 1);
-    assert_eq!(first.episodes_written, 1);
-    assert_eq!(first.inquiries_opened, 1);
-    assert_eq!(first.turns_reviewed, 2);
-    assert_eq!(first.plan_events_reviewed, 1);
-    assert_eq!(first.deployments_reviewed, 1);
-    assert!(first.backfill_complete);
-
-    let first_brief = std::fs::read_to_string(agent_home.path().join("last-brief")).unwrap();
+    });
+    let (session_id,job_id,owner):(Uuid,i64,String)=sqlx::query_as("SELECT b.session_uuid,b.job_id,o.tenant_id FROM brain_cognition_sessions b JOIN pty_sessions p ON p.id=b.session_uuid JOIN session_owners o ON o.id=p.id WHERE b.kind='reflection' AND p.state='dead'").fetch_one(pool).await.unwrap();
+    assert_eq!(owner, "sulion");
+    let records:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM brain_revisions WHERE reflection_job_id=$1),(SELECT count(*) FROM brain_episodes WHERE reflection_job_id=$1),(SELECT count(*) FROM brain_inquiries WHERE reflection_job_id=$1)").bind(job_id).fetch_one(pool).await.unwrap();
+    assert_eq!(records, (1, 1, 1));
+    let first_brief = std::fs::read_to_string(root.join("last-brief")).unwrap();
     assert!(first_brief.contains("Part 2 — Historical backfill slice"));
-
-    let recorded_session =
-        std::fs::read_to_string(agent_home.path().join("last-session-id")).unwrap();
-    assert_eq!(recorded_session, first.cognition_session_uuid.to_string());
-    let registered: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM brain_cognition_sessions WHERE session_uuid = $1 AND job_id = $2)",
-    )
-    .bind(first.cognition_session_uuid)
-    .bind(first.job_id)
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    assert!(registered);
-
+    assert_eq!(
+        std::fs::read_to_string(root.join("last-session-id")).unwrap(),
+        session_id.to_string()
+    );
     let job_progress: (String, i64) =
         sqlx::query_as("SELECT status, progress_current FROM ingest_jobs WHERE id = $1")
-            .bind(first.job_id)
+            .bind(job_id)
             .fetch_one(pool)
             .await
             .unwrap();
@@ -1169,22 +1107,21 @@ async fn daily_reflection_runner_registers_cognition_session_and_persists_shared
     assert!(remaining_leads.deployments.is_empty());
 
     // Second run omits Part 2 (backfill already complete) and duplicates nothing.
-    let second = runner
-        .run_now(
-            pool,
-            ReflectionOptions {
-                repository: Some("reflect-repo".into()),
-            },
+    run().await.unwrap_or_else(|e| {
+        panic!(
+            "{e:#} {:?}",
+            std::fs::read_to_string(root.join("fixture.err"))
         )
+    });
+    let second_brief = std::fs::read_to_string(root.join("last-brief")).unwrap();
+    assert!(!second_brief.contains("Part 2 — Historical backfill slice"));
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM brain_revisions")
+        .fetch_one(pool)
         .await
         .unwrap();
-    assert_eq!(second.memories_written, 0);
-    assert_eq!(second.turns_reviewed, 0);
-    assert_eq!(second.plan_events_reviewed, 0);
-    assert_eq!(second.deployments_reviewed, 0);
-    assert!(second.backfill_complete);
-    let second_brief = std::fs::read_to_string(agent_home.path().join("last-brief")).unwrap();
-    assert!(!second_brief.contains("Part 2 — Historical backfill slice"));
+    assert_eq!(total, 1);
+    server.abort();
+    harness.shutdown_sessions().await;
 }
 
 #[tokio::test]

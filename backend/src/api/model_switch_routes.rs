@@ -14,7 +14,6 @@ use uuid::Uuid;
 
 use super::routes::{ApiError, ApiResult};
 use crate::model_switches::{self, ModelSwitch, ENFORCE_INTERVAL};
-use crate::pty;
 use crate::AppState;
 
 #[derive(Serialize)]
@@ -26,9 +25,7 @@ pub(super) async fn list_model_switches(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<ModelSwitchListResponse>> {
-    pty::read_meta(&state.pool, id)
-        .await?
-        .ok_or(ApiError::NotFound)?;
+    super::session_routes::require_personal_terminal(&state, id).await?;
     let switches = model_switches::list_for_pty(&state.pool, id)
         .await
         .map_err(ApiError::Internal)?;

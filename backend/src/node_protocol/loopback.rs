@@ -111,11 +111,22 @@ async fn run(
                     break;
                 };
                 let sink = LoopbackSink {
-                    control: &control,
-                    connection: &connection,
+                    control: control.clone(),
+                    connection_id: connection.connection_id,
+                    node_id: connection.node_id,
+                    boot_id: connection.boot_id,
                     terminal_outbound: runtime_outbound.clone(),
                 };
-                if let Err(err) = handle_command(&sink, runtime.as_ref(), command).await {
+                // Like the websocket client, keep long requests off the
+                // heartbeat and ordered terminal stream.
+                if command.message_kind == "request" {
+                    let runtime = runtime.clone();
+                    tokio::spawn(async move {
+                        if let Err(err) = handle_command(&sink, runtime.as_ref(), command).await {
+                            tracing::warn!(%err, node_id = %sink.node_id, "loopback request failed");
+                        }
+                    });
+                } else if let Err(err) = handle_command(&sink, runtime.as_ref(), command).await {
                     tracing::warn!(%err, node_id = %connection.node_id, "loopback node command failed");
                     break;
                 }
@@ -142,19 +153,21 @@ async fn run(
 /// Replies are handed straight back to the in-process control plane rather
 /// than written to a socket, and terminal bytes go through the dedicated
 /// channel `run` drains.
-struct LoopbackSink<'a> {
-    control: &'a NodeControl,
-    connection: &'a super::RegisteredConnection,
+struct LoopbackSink {
+    control: Arc<NodeControl>,
+    connection_id: Uuid,
+    node_id: Uuid,
+    boot_id: Uuid,
     terminal_outbound: tokio::sync::mpsc::Sender<WireEnvelope>,
 }
 
-impl CommandSink for LoopbackSink<'_> {
+impl CommandSink for LoopbackSink {
     fn node_id(&self) -> Uuid {
-        self.connection.node_id
+        self.node_id
     }
 
     fn boot_id(&self) -> Uuid {
-        self.connection.boot_id
+        self.boot_id
     }
 
     fn terminal_sender(&self) -> tokio::sync::mpsc::Sender<WireEnvelope> {
@@ -163,7 +176,7 @@ impl CommandSink for LoopbackSink<'_> {
 
     async fn send(&self, envelope: WireEnvelope) -> Result<(), NodeProtocolError> {
         self.control
-            .receive_envelope(self.connection.connection_id, envelope)
+            .receive_envelope(self.connection_id, envelope)
             .await
     }
 }

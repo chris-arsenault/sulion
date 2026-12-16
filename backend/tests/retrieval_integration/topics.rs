@@ -1,36 +1,23 @@
 use super::*;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+
 use sulion::ingest::{Ingester, IngesterConfig};
 use sulion::session_topics;
 
-fn classifier() -> tempfile::TempDir {
-    let home = tempfile::tempdir().unwrap();
-    let path = home.path().join(".local/bin/claude");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&path, r#"#!/usr/bin/python3
-import sys,json
-args=sys.argv
-if "auth" in args:
-    print(json.dumps(dict(loggedIn=True,authMethod="claude.ai",apiProvider="firstParty",subscriptionType="max")))
-else:
-    assert "-p" in args and "--restricted" in args
-    assert args.count("--model")==1 and args[args.index("--model")+1]=="sonnet"
-    assert "--no-session-persistence" in args and "--strict-mcp-config" in args
-    assert args[args.index("--tools")+1]==""
-    assert "outcomes" in args[args.index("--system-prompt")+1]
-    turns=json.load(sys.stdin)["turns"]
-    assert [t["turn"] for t in turns]==list(range(1,len(turns)+1))
-    assert turns[0]["prompt"]=="Check unauthorized access"
-    print(json.dumps([
-      dict(first_turn=1,subject="Investigation of a possible security breach"),
-      dict(first_turn=3,subject="Design of semantic retrieval"),
-      dict(first_turn=4,subject="Security breaches involving CI credentials")
-    ]))
-"#).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-    home
+async fn classifier(_repo: String, input: String) -> anyhow::Result<String> {
+    let data: serde_json::Value = serde_json::from_str(&input)?;
+    let turns = data["turns"].as_array().unwrap();
+    assert_eq!(turns[0]["prompt"], "Check unauthorized access");
+    for (i, t) in turns.iter().enumerate() {
+        assert_eq!(t["turn"], i + 1);
+    }
+    Ok(json!([
+        {"first_turn":1,"subject":"Investigation of a possible security breach"},
+        {"first_turn":3,"subject":"Design of semantic retrieval"},
+        {"first_turn":4,"subject":"Security breaches involving CI credentials"}
+    ])
+    .to_string())
 }
 
 async fn get(h: &Harness, path: &str) -> serde_json::Value {
@@ -66,12 +53,12 @@ async fn settle(pool: &db::Pool, cfg: &IngesterConfig) {
 #[tokio::test]
 async fn closed_conversations_are_discoverable_by_topic_and_resume_invalidates_the_index() {
     let pool = fresh_pool().await;
-    let home = classifier();
+
     let root = tempfile::tempdir().unwrap();
     let cfg = IngesterConfig::new(root.path().to_owned());
     let session = Uuid::new_v4();
     let pty = Uuid::new_v4();
-    let run = || session_topics::run_once(&pool, home.path().to_owned());
+    let run = || session_topics::run_once(&pool, classifier);
     let mut file = fs::File::create(root.path().join(format!("{session}.jsonl"))).unwrap();
     for prompt in [
         "Check unauthorized access",
@@ -245,7 +232,7 @@ async fn closed_conversations_are_discoverable_by_topic_and_resume_invalidates_t
 #[tokio::test]
 async fn cli_pages_multiple_conversations_from_the_same_closed_terminal() {
     let pool = fresh_pool().await;
-    let home = classifier();
+
     let root = tempfile::tempdir().unwrap();
     let cfg = IngesterConfig::new(root.path().to_owned());
     let pty = Uuid::new_v4();
@@ -288,9 +275,7 @@ async fn cli_pages_multiple_conversations_from_the_same_closed_terminal() {
         .unwrap()
         .contains("2 closed sessions"));
     for _ in ids {
-        assert!(session_topics::run_once(&pool, home.path().to_owned())
-            .await
-            .unwrap());
+        assert!(session_topics::run_once(&pool, classifier).await.unwrap());
     }
     let mut found = vec![];
     for offset in ["0", "1"] {

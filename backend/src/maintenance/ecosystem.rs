@@ -519,21 +519,21 @@ fn build_port_brief(rollout: &ActiveRolloutRow, target_repo: &str, is_canary: bo
          Summary:\n{}\n\n\
          Adaptation instructions:\n{}\n\n\
          Workflow:\n\
-         1. Call mcp__maintenance__recall_knowledge for `{target_repo}` FIRST. If Brain records a \
+         1. Call sulion brain recall --tenant personal for `{target_repo}` FIRST. If Brain records a \
             repo-specific exception or deliberate reason NOT to apply this convention here, make \
-            no edits, call mcp__maintenance__record_rollout_decision(outcome='not_applicable', \
-            note=...) and record_summary, then exit.\n\
+            no edits, call sulion maintenance record-rollout-decision(outcome='not_applicable', \
+            note=...) and sulion maintenance record-summary, then exit.\n\
          2. Inspect `{target_repo}`'s actual layout (do NOT blindly copy files from `{}`). If the \
             change is already present or genuinely does not apply, make no edits, call \
-            record_rollout_decision(outcome='not_applicable', note=...) and record_summary, and exit.\n\
+            sulion maintenance record-rollout-decision(outcome='not_applicable', note=...) and sulion maintenance record-summary, and exit.\n\
          3. Otherwise adapt the change cleanly, commit (`chore: ...`), run the repo's real local \
             validation commands (`cargo clippy`, `cargo test`, `pnpm test`, `Makefile` targets), \
-            call mcp__maintenance__report_validation with the exact 40-char `git rev-parse HEAD` \
-            SHA and `passed: true`, call record_rollout_decision(outcome='adopted', note=...), \
-            and call record_summary.\n\
+            call sulion maintenance report-validation with the exact 40-char `git rev-parse HEAD` \
+            SHA and `passed: true`, call sulion maintenance record-rollout-decision(outcome='adopted', note=...), \
+            and call sulion maintenance record-summary.\n\
          4. If adapting causes test failures or conflicts that need a human decision, call \
-            mcp__maintenance__request_attention (kind: `ecosystem_port_blocked`) and \
-            record_rollout_decision(outcome='blocked', note=...) instead of forcing a broken commit.",
+            sulion maintenance request-attention (kind: `ecosystem_port_blocked`) and \
+            sulion maintenance record-rollout-decision(outcome='blocked', note=...) instead of forcing a broken commit.",
         rollout.title,
         rollout.source_repo,
         rollout.applicability_tags.join(", "),

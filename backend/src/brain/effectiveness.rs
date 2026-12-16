@@ -94,17 +94,27 @@ pub async fn record_feedback(
     input: RecordFeedbackInput,
     actor: &str,
 ) -> Result<RecallFeedbackView, Error> {
-    let revision = match input.revision {
-        Some(rev) => rev,
-        None => {
-            let current: Option<i64> =
-                sqlx::query_scalar("SELECT head_revision FROM brain_memories WHERE id = $1")
-                    .bind(input.memory_id)
-                    .fetch_optional(pool)
-                    .await?;
-            current.ok_or(Error::NotFound)?
+    let revision: i64 = sqlx::query_scalar(
+        "SELECT COALESCE($2,head_revision) FROM visible_memories($3) WHERE id=$1",
+    )
+    .bind(input.memory_id)
+    .bind(input.revision)
+    .bind(crate::tenant::current())
+    .fetch_optional(pool)
+    .await?
+    .ok_or(Error::NotFound)?;
+    if let Some(event) = input.recall_event_id {
+        if !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM visible_recalls($1) WHERE id=$2)",
+        )
+        .bind(crate::tenant::current())
+        .bind(event)
+        .fetch_one(pool)
+        .await?
+        {
+            return Err(Error::NotFound);
         }
-    };
+    }
     let id = Uuid::new_v4();
     let row: RecallFeedbackView = sqlx::query_as(
         "INSERT INTO brain_recall_feedback (
@@ -132,14 +142,14 @@ pub async fn summarize(pool: &Pool) -> Result<EffectivenessSummary, Error> {
         i64,
     ) = sqlx::query_as(
         "SELECT
-             (SELECT COUNT(*) FROM brain_recall_events WHERE recalled_at >= NOW() - INTERVAL '30 days'),
-             (SELECT COUNT(DISTINCT agent_session_uuid) FROM brain_recall_events
+             (SELECT COUNT(*) FROM visible_recalls($1) WHERE recalled_at >= NOW() - INTERVAL '30 days'),
+             (SELECT COUNT(DISTINCT agent_session_uuid) FROM visible_recalls($1)
                WHERE agent_session_uuid IS NOT NULL AND recalled_at >= NOW() - INTERVAL '30 days'),
              (SELECT COUNT(*) FROM brain_recall_event_revisions rr
-                JOIN brain_recall_events e ON e.id = rr.recall_event_id
+                JOIN visible_recalls($1) e ON e.id = rr.recall_event_id
                WHERE e.recalled_at >= NOW() - INTERVAL '30 days')",
     )
-    .fetch_one(pool)
+    .bind(crate::tenant::current()).fetch_one(pool)
     .await?;
 
     let (helpful, exception, misapplied, ignored, retrieval_miss): (i64, i64, i64, i64, i64) =
@@ -150,8 +160,9 @@ pub async fn summarize(pool: &Pool) -> Result<EffectivenessSummary, Error> {
                  COUNT(*) FILTER (WHERE verdict = 'misapplied'),
                  COUNT(*) FILTER (WHERE verdict = 'ignored'),
                  COUNT(*) FILTER (WHERE verdict = 'retrieval_miss')
-               FROM brain_recall_feedback",
+               FROM brain_recall_feedback WHERE memory_id IN (SELECT id FROM visible_memories($1))",
         )
+        .bind(crate::tenant::current())
         .fetch_one(pool)
         .await?;
 
@@ -179,27 +190,28 @@ pub async fn summarize(pool: &Pool) -> Result<EffectivenessSummary, Error> {
                              AND t.has_errors = TRUE
                       )
                 ) AS sessions_with_followup_errors
-           FROM brain_memories m
+           FROM visible_memories($1) m
            JOIN brain_revisions r ON r.memory_id = m.id AND r.revision = m.head_revision
            LEFT JOIN repo_runtime_state rep ON rep.repo_id = r.repository_id
            LEFT JOIN brain_recall_event_revisions rr ON rr.memory_id = m.id
-           LEFT JOIN brain_recall_events e ON e.id = rr.recall_event_id
+           LEFT JOIN visible_recalls($1) e ON e.id = rr.recall_event_id
            LEFT JOIN brain_recall_feedback f ON f.memory_id = m.id
           WHERE r.state = 'active'
           GROUP BY m.id, r.title, rep.repo_name, r.authority, r.mandatory
-         HAVING COUNT(DISTINCT rr.recall_event_id) > 0 OR COUNT(DISTINCT f.id) > 0
+         HAVING COUNT(DISTINCT e.id) > 0 OR COUNT(DISTINCT f.id) > 0
           ORDER BY recalls_30d DESC, helpful_count DESC, m.id
           LIMIT 25",
     )
-    .fetch_all(pool)
+    .bind(crate::tenant::current()).fetch_all(pool)
     .await?;
 
     let recent_feedback: Vec<RecallFeedbackView> = sqlx::query_as(
         "SELECT id, recall_event_id, memory_id, revision, verdict, note, recorded_by, created_at
-           FROM brain_recall_feedback
+           FROM brain_recall_feedback WHERE memory_id IN (SELECT id FROM visible_memories($1))
           ORDER BY created_at DESC
           LIMIT 20",
     )
+    .bind(crate::tenant::current())
     .fetch_all(pool)
     .await?;
 

@@ -102,9 +102,10 @@ pub async fn update_phase(
         || input.size.is_some();
     if input.authoring_revision.is_some() || (authored && require_authored_revision) {
         let (revision, managed): (i64, bool) = sqlx::query_as(
-            "SELECT authoring_revision, authoring IS NOT NULL FROM plans WHERE id = $1",
+            "SELECT authoring_revision, authoring IS NOT NULL FROM visible_plans($2) WHERE id = $1",
         )
         .bind(plan_id)
+        .bind(crate::tenant::current())
         .fetch_one(&mut *tx)
         .await?;
         match input.authoring_revision {
@@ -399,4 +400,31 @@ pub(super) fn validate_phase_size(size: Option<&str>) -> anyhow::Result<Option<S
     } else {
         anyhow::bail!("invalid phase size: {raw} (expected s, m, or l)")
     }
+}
+
+/// Title, description, initial status, and optional size — validated and ready
+/// to insert.
+pub(super) type CheckedPhase = (String, String, String, Option<String>);
+
+pub(super) fn validate_new_phases(
+    phases: &[NewPhase],
+    all_pending: bool,
+) -> anyhow::Result<Vec<CheckedPhase>> {
+    if phases.is_empty() {
+        anyhow::bail!("a published plan requires at least one phase");
+    }
+    let mut out = Vec::with_capacity(phases.len());
+    for (index, phase) in phases.iter().enumerate() {
+        out.push((
+            required_text(&phase.title, "phase title", MAX_TITLE_CHARS)?,
+            limited_text(
+                &phase.description,
+                "phase description",
+                MAX_DESCRIPTION_CHARS,
+            )?,
+            initial_phase_status(phase.status.as_deref(), index, all_pending)?,
+            validate_phase_size(phase.size.as_deref())?,
+        ));
+    }
+    Ok(out)
 }

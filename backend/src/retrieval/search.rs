@@ -296,7 +296,7 @@ async fn lexical_search(
                 tt.turn_id, tt.preview AS turn_preview \
              FROM event_blocks b \
              JOIN events e ON e.session_uuid = b.session_uuid AND e.byte_offset = b.byte_offset \
-             JOIN claude_sessions cs ON cs.session_uuid = e.session_uuid \
+             JOIN visible_sessions($14) cs ON cs.session_uuid = e.session_uuid \
              LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
              LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
              LEFT JOIN LATERAL ( \
@@ -369,7 +369,7 @@ async fn lexical_search(
     .bind(filters.tool_category.as_deref())
     .bind(filters.tool_name.as_deref())
     .bind(filters.limit)
-    .fetch_all(pool)
+    .bind(crate::tenant::current()).fetch_all(pool)
     .await?;
 
     results.extend(
@@ -406,7 +406,7 @@ async fn lexical_digest_search(
                  + CASE WHEN tt.user_prompt_text ILIKE '%' || $1 || '%' THEN 0.5 ELSE 0 END)::REAL AS lexical_score, \
                 tt.turn_id, tt.preview AS turn_preview, TRUE AS archived \
            FROM timeline_turns tt \
-           JOIN claude_sessions cs ON cs.session_uuid = tt.session_uuid \
+           JOIN visible_sessions($12) cs ON cs.session_uuid = tt.session_uuid \
            LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
            LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
           CROSS JOIN LATERAL (SELECT CASE WHEN $11::boolean THEN tt.user_prompt_text ELSE tt.markdown END AS text) document \
@@ -444,7 +444,7 @@ async fn lexical_digest_search(
     .bind(filters.file_path.as_deref())
     .bind(filters.limit)
     .bind(filters.user_only)
-    .fetch_all(pool)
+    .bind(crate::tenant::current()).fetch_all(pool)
     .await?;
     Ok(rows
         .into_iter()
@@ -478,7 +478,7 @@ async fn lexical_tool_search(
                 o.result_content, o.result_payload, o.is_error, o.result_is_error, tt.preview AS turn_preview \
              FROM timeline_operations o \
              JOIN timeline_turns tt ON tt.session_uuid = o.session_uuid AND tt.turn_id = o.turn_id \
-             JOIN claude_sessions cs ON cs.session_uuid = o.session_uuid \
+             JOIN visible_sessions($16) cs ON cs.session_uuid = o.session_uuid \
              LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
              LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
              WHERE o.input IS NOT NULL \
@@ -492,7 +492,7 @@ async fn lexical_tool_search(
                 o.result_content, o.result_payload, o.is_error, o.result_is_error, tt.preview AS turn_preview \
              FROM timeline_operations o \
              JOIN timeline_turns tt ON tt.session_uuid = o.session_uuid AND tt.turn_id = o.turn_id \
-             JOIN claude_sessions cs ON cs.session_uuid = o.session_uuid \
+             JOIN visible_sessions($16) cs ON cs.session_uuid = o.session_uuid \
              LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
              LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
              WHERE o.result_content IS NOT NULL OR o.result_payload IS NOT NULL OR o.result_is_error OR o.is_error \
@@ -555,7 +555,7 @@ async fn lexical_tool_search(
     .bind(filters.limit)
     .bind(filters.include_low_value)
     .bind(&low_value_tool_names)
-    .fetch_all(pool)
+    .bind(crate::tenant::current()).fetch_all(pool)
     .await?;
 
     Ok(rows
@@ -738,11 +738,12 @@ pub(super) async fn load_evidence(
         "SELECT tt.preview, tt.start_timestamp, tt.end_timestamp, \
                 (cs.purged_at IS NOT NULL) AS archived \
            FROM timeline_turns tt \
-           JOIN claude_sessions cs ON cs.session_uuid = tt.session_uuid \
+           JOIN visible_sessions($3) cs ON cs.session_uuid = tt.session_uuid \
           WHERE tt.session_uuid = $1 AND tt.turn_id = $2",
     )
     .bind(session_uuid)
     .bind(turn_id)
+    .bind(crate::tenant::current())
     .fetch_optional(pool)
     .await?;
     let Some(turn) = turn else {

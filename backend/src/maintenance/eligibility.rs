@@ -77,7 +77,7 @@ pub async fn list_repo_eligibility(pool: &Pool) -> anyhow::Result<Vec<RepoEligib
     .await?;
 
     let live_repos: HashSet<String> =
-        sqlx::query_scalar("SELECT DISTINCT repo FROM pty_sessions WHERE state = 'live'")
+        sqlx::query_scalar("SELECT DISTINCT repo FROM pty_sessions WHERE state = 'live' AND owner_visible(id,'personal')")
             .fetch_all(pool)
             .await?
             .into_iter()
@@ -193,7 +193,7 @@ pub async fn tripped_breaker_repos(pool: &Pool) -> anyhow::Result<HashSet<String
 
 pub async fn is_repo_busy_with_human(pool: &Pool, repo_name: &str) -> anyhow::Result<bool> {
     let live: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM pty_sessions WHERE repo = $1 AND state = 'live')",
+        "SELECT EXISTS(SELECT 1 FROM pty_sessions WHERE repo = $1 AND state = 'live' AND owner_visible(id,'personal'))",
     )
     .bind(repo_name)
     .fetch_one(pool)

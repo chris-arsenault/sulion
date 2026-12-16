@@ -116,8 +116,8 @@ pub async fn open(
     let inserted = sqlx::query_as::<_, InquirySummary>(
         "INSERT INTO brain_inquiries
            (id, question, context, priority, status, repository_id, collection_id,
-            applicability, recorded_by, reflection_job_id)
-         SELECT $1, $2, $3, $4, 'open', repo.repo_id, $6, $7, $8, $9
+            applicability, recorded_by, reflection_job_id,owner_id)
+         SELECT $1, $2, $3, $4, 'open', repo.repo_id, $6, $7, $8, $9,tenant_root($10)
            FROM (SELECT $5::text AS name) scope
            LEFT JOIN repo_runtime_state repo ON repo.repo_name = scope.name
           WHERE (scope.name IS NULL OR repo.exists)
@@ -137,12 +137,14 @@ pub async fn open(
     .bind(&input.applicability)
     .bind(actor)
     .bind(reflection_job_id)
+    .bind(crate::tenant::current())
     .fetch_optional(&mut *tx)
     .await?;
     let Some(summary) = inserted else {
         let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM brain_inquiries WHERE id = $1)")
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM visible_inquiries($2) WHERE id = $1)")
                 .bind(id)
+                .bind(crate::tenant::current())
                 .fetch_one(&mut *tx)
                 .await?;
         return Err(if exists {
@@ -161,8 +163,9 @@ pub async fn update(pool: &Pool, id: Uuid, input: UpdateInquiryInput) -> Result<
     let mut tx = pool.begin().await?;
     if let Some(memory_id) = input.resolved_memory_id {
         let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM brain_memories WHERE id = $1)")
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM visible_memories($2) WHERE id = $1)")
                 .bind(memory_id)
+                .bind(crate::tenant::current())
                 .fetch_one(&mut *tx)
                 .await?;
         if !exists {
@@ -181,7 +184,7 @@ pub async fn update(pool: &Pool, id: Uuid, input: UpdateInquiryInput) -> Result<
                 resolved_memory_id = COALESCE($5, q.resolved_memory_id),
                 resolved_at = CASE WHEN $6 THEN COALESCE(q.resolved_at, NOW()) ELSE q.resolved_at END,
                 updated_at = NOW()
-          WHERE q.id = $1
+          WHERE q.id = $1 AND owner_visible(q.owner_id,$7)
          RETURNING q.id, q.question, q.context, q.priority, q.status, q.repository_id,
                    (SELECT repo_name FROM repo_runtime_state WHERE repo_id = q.repository_id) AS repository,
                    q.collection_id, q.applicability, q.resolution, q.resolved_memory_id,
@@ -193,7 +196,7 @@ pub async fn update(pool: &Pool, id: Uuid, input: UpdateInquiryInput) -> Result<
     .bind(input.resolution.as_deref().map(str::trim).filter(|s| !s.is_empty()))
     .bind(input.resolved_memory_id)
     .bind(mark_resolved)
-    .fetch_optional(&mut *tx)
+    .bind(crate::tenant::current()).fetch_optional(&mut *tx)
     .await?
     .ok_or(Error::NotFound)?;
 
@@ -218,11 +221,12 @@ pub async fn get(pool: &Pool, id: Uuid) -> Result<Inquiry, Error> {
                 repo.repo_name AS repository, q.collection_id, q.applicability, q.resolution,
                 q.resolved_memory_id, q.created_at, q.updated_at, q.resolved_at,
                 q.recorded_by, q.reflection_job_id
-         FROM brain_inquiries q
+         FROM visible_inquiries($2) q
          LEFT JOIN repo_runtime_state repo ON repo.repo_id = q.repository_id
          WHERE q.id = $1",
     )
     .bind(id)
+    .bind(crate::tenant::current())
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(Error::NotFound)?;
@@ -238,7 +242,7 @@ pub async fn list(pool: &Pool, query: ListInquiriesQuery) -> Result<Vec<InquiryS
                 repo.repo_name AS repository, q.collection_id, q.applicability, q.resolution,
                 q.resolved_memory_id, q.created_at, q.updated_at, q.resolved_at,
                 q.recorded_by, q.reflection_job_id
-         FROM brain_inquiries q
+         FROM visible_inquiries($8) q
          CROSS JOIN term
          LEFT JOIN repo_runtime_state repo ON repo.repo_id = q.repository_id
          WHERE (term.value IS NULL OR q.search_document @@ term.value)
@@ -259,6 +263,7 @@ pub async fn list(pool: &Pool, query: ListInquiriesQuery) -> Result<Vec<InquiryS
     .bind(query.priority)
     .bind(query.limit.unwrap_or(25).clamp(1, 100))
     .bind(query.offset.unwrap_or(0).max(0))
+    .bind(crate::tenant::current())
     .fetch_all(pool)
     .await?;
     Ok(rows)
@@ -302,13 +307,15 @@ async fn load_inquiry_evidence(
     inquiry_id: Uuid,
 ) -> Result<Vec<Evidence>, sqlx::Error> {
     let sql = format!(
-        "SELECT {RESOLVE_EVIDENCE_COLUMNS}
+        "WITH evidence_scope(scope) AS (VALUES ($2::text))
+         SELECT {RESOLVE_EVIDENCE_COLUMNS}
          FROM brain_inquiry_evidence x
          {RESOLVE_EVIDENCE_JOINS}
          WHERE x.inquiry_id = $1 ORDER BY x.ordinal"
     );
     sqlx::query_as::<_, Evidence>(&sql)
         .bind(inquiry_id)
+        .bind(crate::tenant::current())
         .fetch_all(&mut **tx)
         .await
 }

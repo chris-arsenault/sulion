@@ -1468,15 +1468,7 @@ async fn repo_timeline_returns_merged_turns_across_sessions() {
     h.shutdown_sessions().await;
 }
 
-#[tokio::test]
-async fn file_trace_returns_related_turns() {
-    let h = Harness::new().await;
-
-    std::fs::create_dir_all(h.repos_root().join("r/src")).unwrap();
-    std::fs::write(h.repos_root().join("r/src/lib.rs"), "fn main() {}\n").unwrap();
-    let pty_id = insert_test_pty(&h.state.pool, "r", &h.repos_root().join("r")).await;
-
-    let session_uuid = Uuid::new_v4();
+async fn seed_file_read(h: &Harness, pty_id: Uuid, session_uuid: Uuid) {
     sulion::correlate::apply(
         &h.state.pool,
         &sulion::correlate::CorrelateMsg {
@@ -1525,6 +1517,37 @@ async fn file_trace_returns_related_turns() {
     sulion::ingest::rebuild_session_projection(&h.state.pool, session_uuid)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn ui_history_and_file_trace_only_show_personal_sessions() {
+    let h = Harness::new().await;
+
+    std::fs::create_dir_all(h.repos_root().join("r/src")).unwrap();
+    std::fs::write(h.repos_root().join("r/src/lib.rs"), "fn main() {}\n").unwrap();
+    let pty_id = insert_test_pty(&h.state.pool, "r", &h.repos_root().join("r")).await;
+
+    let session_uuid = Uuid::new_v4();
+    let bot_pty = Uuid::new_v4();
+    let bot = Uuid::new_v4();
+    sqlx::query("INSERT INTO session_owners(id, tenant_id) VALUES ($1, 'sulion')")
+        .bind(bot_pty)
+        .execute(&h.state.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO pty_sessions (id, repo, working_dir, state) VALUES ($1, 'r', $2, 'live')",
+    )
+    .bind(bot_pty)
+    .bind(h.repos_root().join("r").to_string_lossy().as_ref())
+    .execute(&h.state.pool)
+    .await
+    .unwrap();
+    seed_file_read(&h, pty_id, session_uuid).await;
+    seed_file_read(&h, bot_pty, bot).await;
+    // A bad child link must not add the other tenant's turn to the parent.
+    sqlx::query("INSERT INTO timeline_child_links(session_uuid,pair_id,child_session_uuid) VALUES ($1,'toolu_1',$2)")
+        .bind(session_uuid).bind(bot).execute(&h.state.pool).await.unwrap();
     h.state
         .repo_state
         .upsert_repo("r", &h.repos_root().join("r"))
@@ -1551,6 +1574,103 @@ async fn file_trace_returns_related_turns() {
     assert_eq!(body["touches"][0]["pty_session_id"], pty_id.to_string());
     assert_eq!(body["touches"][0]["turn_id"], 0);
     assert_eq!(body["touches"][0]["touch_kind"], "inspect");
+    check_personal_history(&h, pty_id, session_uuid, bot_pty, bot).await;
+}
+
+async fn check_personal_history(h: &Harness, me: Uuid, personal: Uuid, bot_pty: Uuid, bot: Uuid) {
+    let timeline: serde_json::Value = h
+        .client
+        .get(format!(
+            "{}/api/repos/r/timeline?show_sidechain=true",
+            h.base
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(timeline["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(timeline["turns"][0]["session_uuid"], personal.to_string());
+    let monitor: serde_json::Value = h
+        .client
+        .post(format!("{}/api/monitor/timeline", h.base))
+        .json(&json!({"session_ids":[me,bot_pty]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(monitor["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(monitor["sessions"][0]["pty_session_id"], me.to_string());
+    assert!(!monitor.to_string().contains(&bot.to_string()));
+    for path in [
+        format!("sessions/{bot_pty}/history"),
+        format!("sessions/{me}/history?session={bot}"),
+        format!("sessions/{me}/timeline?claude_session={bot}"),
+        format!("sessions/{bot_pty}/timeline/turns/0"),
+        format!("sessions/{bot_pty}/future-prompts"),
+        format!("sessions/{bot_pty}/submitted-prompts"),
+        format!("sessions/{bot_pty}/model-switches"),
+        format!("repos/r/timeline/turns/{bot}/0"),
+        format!("timeline/sessions/{bot}/turns"),
+        format!("timeline/{bot}/turns/0/stream"),
+        format!("timeline/{bot}/turns/0/operations?ids=%5B%22toolu_1%22%5D"),
+        format!("timeline/{bot}/turns/0/digest"),
+        format!("timeline/{bot}/summaries"),
+    ] {
+        let response = h
+            .client
+            .get(format!("{}/api/{path}", h.base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND, "{path}");
+    }
+    for (path, payload) in [
+        ("ws-tickets", json!({"session_id":bot_pty})),
+        (
+            "sessions",
+            json!({"repo":"r","resume_session_uuid":bot,"resume_agent":"codex"}),
+        ),
+    ] {
+        let response = h
+            .client
+            .post(format!("{}/api/{path}", h.base))
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND, "{path}");
+    }
+    // A stale attachment must not bring bot metadata into the personal sidebar.
+    sqlx::query("UPDATE pty_sessions SET current_session_uuid = $1 WHERE id = $2")
+        .bind(bot)
+        .bind(me)
+        .execute(&h.state.pool)
+        .await
+        .unwrap();
+    let state: serde_json::Value = h
+        .client
+        .get(format!("{}/api/app-state", h.base))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sessions = state["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0]["id"], me.to_string());
+    assert!(sessions[0]["current_session_uuid"].is_null());
+    assert_eq!(sessions[0]["timeline_revision"], 0);
 }
 
 #[tokio::test]

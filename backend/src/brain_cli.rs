@@ -2,7 +2,6 @@
 //! PTY correlate socket, with hybrid semantic recall via Retrieval when available.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
 
 use anyhow::{anyhow, bail};
 use chrono::{DateTime, Duration, Utc};
@@ -17,13 +16,13 @@ use crate::brain::episodes::{
 use crate::brain::inquiries::{
     InquiryPriority, InquiryStatus, ListInquiriesQuery, OpenInquiryInput, UpdateInquiryInput,
 };
-use crate::brain::reflection::{Reflection, ReflectionOptions};
+use crate::brain::reflection::ReflectionOptions;
 use crate::brain::{
     Authority, EffectiveQuery, EvidenceInput, KnowledgeKind, KnowledgeState, Relation,
     RelationKind, RevisionInput, SearchQuery,
 };
 use crate::cli_http::{agent_session_id, bearer_headers, build_url, env_optional, insert_header};
-use crate::correlate::{ControlRequest, ControlResponse};
+use crate::correlate::{call, ControlRequest};
 
 mod display;
 
@@ -36,6 +35,12 @@ pub async fn run(args: &[OsString]) -> anyhow::Result<i32> {
                 .ok_or_else(|| anyhow!("brain arguments must be valid UTF-8"))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
+    match crate::tenant::take_scope(&mut args)? {
+        Some(scope) => crate::tenant::SCOPE.scope(scope, run_scoped(args)).await,
+        None => run_scoped(args).await,
+    }
+}
+async fn run_scoped(mut args: Vec<String>) -> anyhow::Result<i32> {
     let json = take_flag(&mut args, "--json");
     let Some(command) = args.first().cloned() else {
         print_help();
@@ -73,7 +78,7 @@ fn print_help() {
         "\
 Sulion Brain — shared engineering knowledge CLI
 
-Usage: sulion brain [--json] <command> ...
+Usage: sulion brain [--tenant NAME | --all-tenants] [--json] <command> ...
 
 Recall & read:
   recall [query] [--repo <name>|--global] [--collection <uuid>] [--tag <t>...] [--limit <n>] [--no-log]
@@ -105,7 +110,14 @@ Activity discovery & reflection:
   leads [--repo <name>] [--hours <n>] [--all] [--limit <n>]
   activity search [query] [--repo <name>] [--session <uuid>] [--agent <name>] [--all] [--limit <n>] [--offset <n>]
   activity open <session-uuid> <turn-id> [--offset <n>]
-  reflect [--repo <name>] [--db-url <postgres-url>]"
+  reflect [--repo <name>]
+  leads [--since RFC3339 --until RFC3339]
+  mark-reviewed JSON (turns, plan_events and deployments)
+  backfill-status | advance-backfill RFC3339
+  review-pair JSON (left_memory_id, left_revision, right_memory_id, right_revision, outcome)
+  observe JSON (kind, repository?, commit_sha?, dirty, file_path?, command?, exit_code?, summary, output_excerpt, inquiry_id?)
+  ci-status JSON (repository?, limit?)
+  propose-rollout JSON (brain_memory_id, source_repo, source_commit?, title, summary, instructions, applicability_tags)"
     );
 }
 
@@ -277,18 +289,10 @@ pub(crate) fn format_startup_context(value: &Value, budget_chars: usize) -> Stri
 
 async fn run_reflect(mut args: Vec<String>, json: bool) -> anyhow::Result<i32> {
     let repository = take_option(&mut args, "--repo")?;
-    let db_url = take_option(&mut args, "--db-url")?;
-    let options = ReflectionOptions { repository };
-
-    if let Some(db_url) = db_url {
-        let pool = crate::db::connect(&db_url).await?;
-        crate::db::run_migrations(&pool).await?;
-        let runner = Reflection::from_env()?;
-        let summary = runner.run_now(&pool, options).await?;
-        display::print_formatted("reflect", &serde_json::to_value(summary)?, json)?;
-        return Ok(0);
+    if !args.is_empty() {
+        bail!("reflect accepts only --repo");
     }
-
+    let options = ReflectionOptions { repository };
     run_control("reflect", BrainControlRequest::Reflect { options }, json).await
 }
 
@@ -311,6 +315,11 @@ async fn call_retrieval_effective(
         insert_header(&mut headers, "x-sulion-repo", repo.as_deref())?;
     }
     let pty_id = env_optional("SULION_PTY_ID");
+    insert_header(
+        &mut headers,
+        crate::tenant::HEADER,
+        crate::tenant::selected().as_deref(),
+    )?;
     insert_header(&mut headers, "x-sulion-pty-id", pty_id.as_deref())?;
     let session = agent_session_id();
     insert_header(
@@ -330,6 +339,21 @@ async fn call_retrieval_effective(
 
 fn parse_command(command: &str, args: Vec<String>) -> anyhow::Result<BrainControlRequest> {
     match command {
+        "mark-reviewed" => Ok(BrainControlRequest::MarkReviewed {
+            input: serde_json::from_str(single(&args)?)?,
+        }),
+        "advance-backfill" | "backfill-status" | "review-pair" | "observe" | "ci-status"
+        | "propose-rollout" => {
+            let input = match command {
+                "advance-backfill" => Value::String(single(&args)?.into()),
+                "backfill-status" => Value::Null,
+                _ => serde_json::from_str(single(&args)?)?,
+            };
+            Ok(BrainControlRequest::Cognition {
+                action: command.into(),
+                input,
+            })
+        }
         "search" => parse_search(args),
         "get" => parse_get(args),
         "history" => parse_history(args),
@@ -599,12 +623,13 @@ fn parse_leads(mut args: Vec<String>) -> anyhow::Result<BrainControlRequest> {
     let hours = take_i64_option(&mut args, "--hours")?;
     let all = take_flag(&mut args, "--all");
     let limit = take_i64_option(&mut args, "--limit")?;
-    let since = hours.map(|h| Utc::now() - Duration::hours(h.max(1)));
+    let since = take_datetime_option(&mut args, "--since")?
+        .or_else(|| hours.map(|h| Utc::now() - Duration::hours(h.max(1))));
     Ok(BrainControlRequest::Leads {
         query: LeadsQuery {
             repository,
             since,
-            until: None,
+            until: take_datetime_option(&mut args, "--until")?,
             only_unreviewed: !all,
             limit,
         },
@@ -683,18 +708,6 @@ async fn run_control(
     let data = response.data.unwrap_or(Value::Null);
     display::print_formatted(command, &data, json)?;
     Ok(0)
-}
-
-async fn call(control: ControlRequest) -> anyhow::Result<ControlResponse> {
-    let pty_id = std::env::var("SULION_PTY_ID")
-        .map_err(|_| anyhow!("SULION_PTY_ID is required inside a Sulion PTY"))?;
-    let pty_id = Uuid::parse_str(&pty_id).map_err(|_| anyhow!("invalid SULION_PTY_ID"))?;
-    let socket = std::env::var_os("SULION_CORRELATE_SOCK")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/run/sulion/correlate.sock"));
-    crate::correlate::send_control(&socket, pty_id, control)
-        .await
-        .map_err(Into::into)
 }
 
 fn take_flag(args: &mut Vec<String>, name: &str) -> bool {
@@ -824,4 +837,11 @@ fn parse_feedback(mut args: Vec<String>) -> anyhow::Result<BrainControlRequest> 
             note,
         },
     })
+}
+
+fn single(args: &[String]) -> anyhow::Result<&str> {
+    let [arg] = args else {
+        bail!("expected one argument, see sulion brain help")
+    };
+    Ok(arg)
 }

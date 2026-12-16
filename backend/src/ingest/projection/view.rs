@@ -149,6 +149,17 @@ pub async fn load_timeline_turn_view(
     Ok(Some(TurnView { turn, through }))
 }
 
+// A link can arrive before either transcript. Only follow it within the
+// parent's tenant. The ingester can still project two unclaimed transcripts.
+const RELATED_LINKS: &str = "links AS NOT MATERIALIZED (
+    SELECT l.* FROM timeline_child_links l
+    JOIN claude_sessions parent ON parent.session_uuid = l.session_uuid
+    JOIN claude_sessions child ON child.session_uuid = l.child_session_uuid
+    LEFT JOIN session_owners p ON p.id = parent.owner_id
+    LEFT JOIN session_owners c ON c.id = child.owner_id
+    WHERE p.tenant_id IS NOT DISTINCT FROM c.tenant_id
+)";
+
 /// Child transcripts the given calls spawned, by reference. A whole child
 /// session reports its own totals; in-file sidechain turns report theirs.
 /// A reference whose child has not projected anything yet is left out.
@@ -162,7 +173,7 @@ pub(super) async fn attach_subagents(
     }
     let pair_ids: Vec<&str> = pairs.iter().map(|pair| pair.id.as_str()).collect();
     let rows: Vec<(String, Uuid, i64, i64, i64, Option<String>)> = sqlx::query_as(
-        "SELECT l.pair_id, l.child_session_uuid, l.child_turn_id, \
+        &format!("WITH {RELATED_LINKS} SELECT l.pair_id, l.child_session_uuid, l.child_turn_id, \
                 COALESCE(CASE WHEN l.child_turn_id >= 0 THEN ct.event_count::BIGINT \
                               ELSE cs.total_event_count END, 0), \
                 COALESCE(CASE WHEN l.child_turn_id >= 0 THEN 1 ELSE cs.turn_count END, 0), \
@@ -170,13 +181,13 @@ pub(super) async fn attach_subagents(
                          o.input->>'description', o.input->>'path', o.input->>'file_path')), 180) FROM timeline_operations o \
                   WHERE o.session_uuid = l.child_session_uuid AND (l.child_turn_id < 0 OR o.turn_id = l.child_turn_id) \
                   ORDER BY o.turn_id DESC, o.operation_ord DESC LIMIT 1) \
-           FROM timeline_child_links l \
+           FROM links l \
            LEFT JOIN timeline_session_state cs \
                   ON l.child_turn_id < 0 AND cs.session_uuid = l.child_session_uuid \
            LEFT JOIN timeline_turns ct \
                   ON ct.session_uuid = l.child_session_uuid AND ct.turn_id = l.child_turn_id \
           WHERE l.session_uuid = $1 AND l.pair_id = ANY($2) \
-          ORDER BY l.pair_id, l.child_turn_id, l.child_session_uuid",
+          ORDER BY l.pair_id, l.child_turn_id, l.child_session_uuid"),
     )
     .bind(session_uuid)
     .bind(&pair_ids)
@@ -256,17 +267,17 @@ pub(super) async fn load_child_turn_summaries(
     session_uuid: Uuid,
     filters: &ProjectionFilters,
 ) -> anyhow::Result<Vec<TimelineTurnSummary>> {
-    let children: Vec<(Uuid,)> = sqlx::query_as(
-        "WITH RECURSIVE down(session_uuid) AS ( \
-             SELECT child_session_uuid FROM timeline_child_links \
+    let children: Vec<(Uuid,)> = sqlx::query_as(&format!(
+        "WITH RECURSIVE {RELATED_LINKS}, down(session_uuid) AS ( \
+             SELECT child_session_uuid FROM links \
               WHERE session_uuid = $1 AND child_turn_id < 0 AND child_session_uuid <> $1 \
              UNION \
-             SELECT l.child_session_uuid FROM timeline_child_links l \
+             SELECT l.child_session_uuid FROM links l \
                JOIN down ON l.session_uuid = down.session_uuid \
               WHERE l.child_turn_id < 0 AND l.child_session_uuid <> $1 \
          ) \
-         SELECT session_uuid FROM down ORDER BY session_uuid",
-    )
+         SELECT session_uuid FROM down ORDER BY session_uuid"
+    ))
     .bind(session_uuid)
     .fetch_all(pool)
     .await

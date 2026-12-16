@@ -11,7 +11,7 @@ use crate::cli_http::{
 };
 
 pub async fn run(args: &[OsString]) -> anyhow::Result<i32> {
-    let args = args
+    let mut args = args
         .iter()
         .map(|arg| {
             arg.to_str()
@@ -19,6 +19,12 @@ pub async fn run(args: &[OsString]) -> anyhow::Result<i32> {
                 .ok_or_else(|| anyhow!("retrieve arguments must be valid UTF-8"))
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
+    match crate::tenant::take_scope(&mut args)? {
+        Some(scope) => crate::tenant::SCOPE.scope(scope, run_scoped(args)).await,
+        None => run_scoped(args).await,
+    }
+}
+async fn run_scoped(args: Vec<String>) -> anyhow::Result<i32> {
     let (leading_options, args) = split_leading_options(args)?;
     let Some(command) = args.first().map(String::as_str) else {
         print_usage();
@@ -117,6 +123,11 @@ impl RetrievalCliEnv {
         let mut headers = bearer_headers(&self.token, "invalid retrieval token header")?;
         insert_header(&mut headers, "x-sulion-repo", self.repo.as_deref())?;
         insert_header(&mut headers, "x-sulion-cwd", self.cwd.as_deref())?;
+        insert_header(
+            &mut headers,
+            crate::tenant::HEADER,
+            crate::tenant::selected().as_deref(),
+        )?;
         insert_header(&mut headers, "x-sulion-pty-id", self.pty_id.as_deref())?;
         insert_header(
             &mut headers,
@@ -700,7 +711,7 @@ fn print_json(value: &Value) {
 
 fn print_usage() {
     eprintln!(
-        "usage:
+        "Use --tenant NAME or --all-tenants to override the current session tenant.\nusage:
   sulion retrieve search <query> [--mode hybrid|lexical|semantic] [--include assistant|user|user-only|tools|topics] [--include-low-value] [--repo repo] [--limit n]
   sulion retrieve file-history <repo/path> [--repo repo]
   sulion retrieve turn <agent_session_uuid> <turn_id>

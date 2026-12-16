@@ -68,7 +68,7 @@ pub async fn eligible_sessions(
                        MAX(e.timestamp) AS last_event_at \
                   FROM events e WHERE e.session_uuid = cs.session_uuid \
            ) counts ON TRUE \
-          WHERE cs.purged_at IS NULL \
+          WHERE cs.purged_at IS NULL AND ($2::text IS NULL OR owner_visible(cs.owner_id,$2)) \
             AND counts.event_count > 0 \
             AND counts.last_event_at < NOW() - make_interval(days => $1::INT) \
             AND (cs.archived_at IS NULL OR cs.archive_events IS DISTINCT FROM counts.event_count) \
@@ -79,6 +79,7 @@ pub async fn eligible_sessions(
           ORDER BY counts.first_event_at ASC",
     )
     .bind(min_idle_days as i32)
+    .bind(crate::tenant::selected())
     .fetch_all(pool)
     .await
     .context("select sessions eligible for export")?;
@@ -278,10 +279,10 @@ pub async fn verify_archives(
                 cs.archive_events, cs.purged_at, \
                 (SELECT COUNT(*)::BIGINT FROM events e WHERE e.session_uuid = cs.session_uuid) AS event_count \
            FROM claude_sessions cs \
-          WHERE cs.archived_at IS NOT NULL AND cs.archive_key IS NOT NULL \
+          WHERE cs.archived_at IS NOT NULL AND cs.archive_key IS NOT NULL AND ($1::text IS NULL OR owner_visible(cs.owner_id,$1)) \
           ORDER BY cs.archive_key ASC",
     )
-    .fetch_all(pool)
+    .bind(crate::tenant::selected()).fetch_all(pool)
     .await
     .context("select archived sessions")?;
     let mut outcome = VerifyOutcome {

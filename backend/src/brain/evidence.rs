@@ -172,13 +172,13 @@ pub(super) async fn validate_source(
     match cols.kind {
         "block" => {
             let fingerprint: Option<Vec<u8>> = sqlx::query_scalar(
-                "SELECT fingerprint FROM brain_canonical_blocks
+                "SELECT fingerprint FROM brain_canonical_blocks JOIN visible_sessions($4) USING(session_uuid)
                  WHERE (session_uuid, byte_offset, ord) = ($1, $2, $3)",
             )
             .bind(cols.source_id)
             .bind(cols.position)
             .bind(cols.block_ordinal)
-            .fetch_optional(&mut **tx)
+            .bind(crate::tenant::current()).fetch_optional(&mut **tx)
             .await?;
             let Some(fp) = fingerprint else {
                 return Err(Error::Invalid(
@@ -189,11 +189,11 @@ pub(super) async fn validate_source(
         }
         "turn" => {
             let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM timeline_turns WHERE (session_uuid, turn_id) = ($1, $2))",
+                "SELECT EXISTS (SELECT 1 FROM timeline_turns JOIN visible_sessions($3) USING(session_uuid) WHERE (session_uuid, turn_id) = ($1, $2))",
             )
             .bind(cols.source_id)
             .bind(cols.position)
-            .fetch_one(&mut **tx)
+            .bind(crate::tenant::current()).fetch_one(&mut **tx)
             .await?;
             if !exists {
                 return Err(Error::Invalid(
@@ -204,11 +204,11 @@ pub(super) async fn validate_source(
         }
         "plan_event" => {
             let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM plan_events WHERE (plan_id, id) = ($1, $2))",
+                "SELECT EXISTS (SELECT 1 FROM plan_events WHERE plan_id IN(SELECT id FROM visible_plans($3)) AND (plan_id, id) = ($1, $2))",
             )
             .bind(cols.source_id)
             .bind(cols.position)
-            .fetch_one(&mut **tx)
+            .bind(crate::tenant::current()).fetch_one(&mut **tx)
             .await?;
             if !exists {
                 return Err(Error::Invalid(
@@ -218,11 +218,13 @@ pub(super) async fn validate_source(
             Ok(None)
         }
         "episode" => {
-            let exists: bool =
-                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM brain_episodes WHERE id = $1)")
-                    .bind(cols.source_id)
-                    .fetch_one(&mut **tx)
-                    .await?;
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM visible_episodes($2) WHERE id = $1)",
+            )
+            .bind(cols.source_id)
+            .bind(crate::tenant::current())
+            .fetch_one(&mut **tx)
+            .await?;
             if !exists {
                 return Err(Error::Invalid(
                     "evidence source is missing or has no explanation",
@@ -245,11 +247,11 @@ pub(super) async fn validate_source(
         }
         "memory" => {
             let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM brain_revisions WHERE (memory_id, revision) = ($1, $2))",
+                "SELECT EXISTS (SELECT 1 FROM brain_revisions WHERE memory_id IN (SELECT id FROM visible_memories($3)) AND (memory_id, revision) = ($1, $2))",
             )
             .bind(cols.source_id)
             .bind(cols.position)
-            .fetch_one(&mut **tx)
+            .bind(crate::tenant::current()).fetch_one(&mut **tx)
             .await?;
             if !exists {
                 return Err(Error::Invalid(
@@ -260,10 +262,11 @@ pub(super) async fn validate_source(
         }
         "repository_observation" | "execution_observation" => {
             let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM brain_observations WHERE id = $1 AND kind = $2)",
+                "SELECT EXISTS (SELECT 1 FROM brain_observations WHERE id = $1 AND kind = $2 AND owner_visible(owner_id,$3))",
             )
             .bind(cols.source_id)
             .bind(cols.kind)
+            .bind(crate::tenant::current())
             .fetch_one(&mut **tx)
             .await?;
             if !exists {
@@ -392,19 +395,21 @@ pub(super) const RESOLVE_EVIDENCE_COLUMNS: &str = "
     END AS content";
 
 pub(super) const RESOLVE_EVIDENCE_JOINS: &str = "
-    LEFT JOIN claude_sessions s ON x.source_kind IN ('turn', 'block') AND s.session_uuid = x.source_id
-    LEFT JOIN timeline_turns t ON x.source_kind = 'turn'
+    LEFT JOIN visible_sessions((SELECT scope FROM evidence_scope)) s ON x.source_kind IN ('turn', 'block') AND s.session_uuid = x.source_id
+    LEFT JOIN timeline_turns t ON s.session_uuid IS NOT NULL AND x.source_kind = 'turn'
       AND (t.session_uuid, t.turn_id) = (x.source_id, x.source_position)
-    LEFT JOIN brain_canonical_blocks b ON x.source_kind = 'block'
+    LEFT JOIN brain_canonical_blocks b ON s.session_uuid IS NOT NULL AND x.source_kind = 'block'
       AND (b.session_uuid, b.byte_offset, b.ord) = (x.source_id, x.source_position, x.block_ordinal)
     LEFT JOIN plan_events p ON x.source_kind = 'plan_event'
+      AND p.plan_id IN (SELECT id FROM visible_plans((SELECT scope FROM evidence_scope)))
       AND (p.plan_id, p.id) = (x.source_id, x.source_position)
-    LEFT JOIN brain_episodes ep ON x.source_kind = 'episode' AND ep.id = x.source_id
+    LEFT JOIN visible_episodes((SELECT scope FROM evidence_scope)) ep ON x.source_kind = 'episode' AND ep.id = x.source_id
     LEFT JOIN dora_deployments dep ON x.source_kind = 'deployment' AND dep.id = x.source_id
     LEFT JOIN brain_revisions mem ON x.source_kind = 'memory'
+      AND mem.memory_id IN (SELECT id FROM visible_memories((SELECT scope FROM evidence_scope)))
       AND (mem.memory_id, mem.revision) = (x.source_id, x.source_position)
     LEFT JOIN brain_observations obs ON x.source_kind IN ('repository_observation', 'execution_observation')
-      AND obs.id = x.source_id";
+      AND obs.id = x.source_id AND owner_visible(obs.owner_id,(SELECT scope FROM evidence_scope))";
 
 pub(super) async fn load(
     tx: &mut Tx<'_>,
@@ -412,7 +417,8 @@ pub(super) async fn load(
     revision: i64,
 ) -> Result<Vec<Evidence>, sqlx::Error> {
     let sql = format!(
-        "SELECT {RESOLVE_EVIDENCE_COLUMNS}
+        "WITH evidence_scope(scope) AS (VALUES ($3::text))
+         SELECT {RESOLVE_EVIDENCE_COLUMNS}
          FROM brain_evidence x
          {RESOLVE_EVIDENCE_JOINS}
          WHERE (x.memory_id, x.revision) = ($1, $2) ORDER BY x.ordinal"
@@ -420,6 +426,7 @@ pub(super) async fn load(
     sqlx::query_as::<_, Evidence>(&sql)
         .bind(id)
         .bind(revision)
+        .bind(crate::tenant::current())
         .fetch_all(&mut **tx)
         .await
 }

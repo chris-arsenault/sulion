@@ -78,6 +78,9 @@ pub(super) async fn reindex_route(
     State(state): State<Arc<RetrievalState>>,
     Json(request): Json<ReindexRequest>,
 ) -> Result<Json<ReindexResponse>, RetrievalError> {
+    if crate::tenant::current() == "*" {
+        return Err(RetrievalError::bad_request("choose one tenant for reindex"));
+    }
     let response = reindex_inner(&state, request).await?;
     Ok(Json(response))
 }
@@ -86,6 +89,18 @@ pub(super) async fn reindex_inner(
     state: &RetrievalState,
     request: ReindexRequest,
 ) -> Result<ReindexResponse, RetrievalError> {
+    if let Some(id) = request.agent_session_uuid {
+        if !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM visible_sessions($1) WHERE session_uuid=$2)",
+        )
+        .bind(crate::tenant::current())
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await?
+        {
+            return Err(RetrievalError::bad_request("unknown session"));
+        }
+    }
     let vector = VectorCapabilities::required();
     let _guard = state.index_lock.lock().await;
     let generation = next_backfill_generation(state).await?;
@@ -115,6 +130,9 @@ pub(super) async fn reset_route(
     State(state): State<Arc<RetrievalState>>,
     Json(request): Json<ResetRequest>,
 ) -> Result<Json<ResetResponse>, RetrievalError> {
+    if crate::tenant::current() == "*" {
+        return Err(RetrievalError::bad_request("choose one tenant for reset"));
+    }
     Ok(Json(reset_inner(&state, request).await?))
 }
 
@@ -137,24 +155,17 @@ pub(super) async fn reset_inner(
     // and blocks the next one until the rebuild is scheduled.
     let _guard = state.index_lock.lock().await;
 
-    let embeddings_deleted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM retrieval_embeddings")
-        .fetch_one(&state.pool)
-        .await?;
-    let sources_deleted: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM retrieval_embedding_sources")
-            .fetch_one(&state.pool)
-            .await?;
-    let backfills_deleted: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM retrieval_embedding_backfills")
-            .fetch_one(&state.pool)
-            .await?;
-    sqlx::query(
-        "TRUNCATE retrieval_embeddings, retrieval_embedding_sources, \
-                  retrieval_embedding_backfills RESTART IDENTITY",
-    )
-    .execute(&state.pool)
-    .await?;
-
+    let mut tx = state.pool.begin().await?;
+    let scope = crate::tenant::current();
+    let backfills_deleted =
+        sqlx::query("DELETE FROM retrieval_embedding_backfills WHERE owner_visible(owner_id,$1)")
+            .bind(&scope)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected() as i64;
+    let embeddings_deleted=sqlx::query("DELETE FROM retrieval_embeddings WHERE session_uuid IN (SELECT session_uuid FROM visible_sessions($1))").bind(&scope).execute(&mut *tx).await?.rows_affected() as i64;
+    let sources_deleted=sqlx::query("DELETE FROM retrieval_embedding_sources WHERE session_uuid IN (SELECT session_uuid FROM visible_sessions($1))").bind(&scope).execute(&mut *tx).await?.rows_affected() as i64;
+    tx.commit().await?;
     let (generation, backfills_started) = if request.reschedule.unwrap_or(true) {
         let generation = next_backfill_generation(state).await?;
         let started = start_backfill_runs(state, generation, None, None, false).await?;
@@ -225,7 +236,7 @@ pub(super) async fn pending_source_count(state: &RetrievalState) -> Result<i64, 
     let count = sqlx::query_scalar(
         "SELECT COUNT(*) \
            FROM retrieval_embedding_sources \
-          WHERE index_status = 'pending' \
+          WHERE session_uuid IN (SELECT session_uuid FROM visible_sessions('*')) AND index_status = 'pending' \
             AND deleted_at IS NULL",
     )
     .fetch_one(&state.pool)
@@ -237,7 +248,7 @@ pub(super) async fn index_has_work(state: &RetrievalState) -> Result<bool, Retri
     let has_work = sqlx::query_scalar(
         "SELECT EXISTS ( \
              SELECT 1 FROM retrieval_embedding_sources \
-              WHERE index_status = 'pending' AND deleted_at IS NULL \
+              WHERE session_uuid IN (SELECT session_uuid FROM visible_sessions('*')) AND index_status = 'pending' AND deleted_at IS NULL \
              UNION ALL \
              SELECT 1 FROM retrieval_embedding_backfills \
               WHERE status = 'running' \
@@ -359,19 +370,19 @@ async fn load_index_status_inner(
             COUNT(*) FILTER (WHERE index_status = 'failed' AND deleted_at IS NULL) AS failed_sources, \
             COUNT(*) FILTER (WHERE deleted_at IS NOT NULL OR index_status = 'deleted') AS deleted_sources, \
             MAX(indexed_at) FILTER (WHERE index_status = 'indexed' AND deleted_at IS NULL) AS latest_indexed_at \
-           FROM retrieval_embedding_sources",
+           FROM retrieval_embedding_sources WHERE session_uuid IN (SELECT session_uuid FROM visible_sessions($1))",
     )
-    .fetch_one(&state.pool)
+    .bind(crate::tenant::current()).fetch_one(&state.pool)
     .await?;
     let embedding_count = sqlx::query_scalar(
         "SELECT COUNT(*) \
            FROM retrieval_embeddings \
-          WHERE embedding_model = $1 \
+          WHERE session_uuid IN (SELECT session_uuid FROM visible_sessions($3)) AND embedding_model = $1 \
             AND embedding_dimensions = $2",
     )
     .bind(&state.config.embedding_model)
     .bind(state.config.embedding_dimensions)
-    .fetch_one(&state.pool)
+    .bind(crate::tenant::current()).fetch_one(&state.pool)
     .await?;
     let backfill = sqlx::query(
         "SELECT \
@@ -380,8 +391,9 @@ async fn load_index_status_inner(
             MAX(generation) AS latest_backfill_generation, \
             COALESCE(SUM(rows_seen), 0)::BIGINT AS backfill_rows_seen, \
             COALESCE(SUM(rows_marked_pending), 0)::BIGINT AS backfill_rows_marked_pending \
-           FROM retrieval_embedding_backfills",
+           FROM retrieval_embedding_backfills WHERE owner_visible(owner_id,$1)",
     )
+    .bind(crate::tenant::current())
     .fetch_one(&state.pool)
     .await?;
     Ok(IndexStatusResponse {
@@ -433,7 +445,7 @@ async fn load_pending_source_rows(
     let rows = sqlx::query(
         "SELECT source_family, source_key, session_uuid, byte_offset, block_ord, turn_id, operation_ord \
            FROM retrieval_embedding_sources \
-          WHERE index_status = 'pending' \
+          WHERE session_uuid IN (SELECT session_uuid FROM visible_sessions('*')) AND index_status = 'pending' \
             AND deleted_at IS NULL \
           ORDER BY dirty_at ASC, id ASC \
           LIMIT $1",

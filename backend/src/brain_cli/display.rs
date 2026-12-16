@@ -10,6 +10,7 @@ pub(super) fn print_formatted(command: &str, data: &Value, json: bool) -> anyhow
         "leads" => print_leads(data),
         "search" => print_memory_list(data),
         "get" | "create" | "revise" | "link" => print_memory(data),
+        "reflect" if data["scheduled"] == true => println!("Brain reflection scheduled"),
         "reflect" => print_reflect(data),
         _ => println!("{}", serde_json::to_string_pretty(data)?),
     }

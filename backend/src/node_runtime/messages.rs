@@ -17,6 +17,9 @@ pub enum SessionLaunch {
         agent: String,
         resume_session_uuid: Option<Uuid>,
     },
+    Background {
+        job: Box<crate::background::Job>,
+    },
     MockTerminal,
 }
 

@@ -7,7 +7,6 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::routes::{ApiError, ApiResult};
-use crate::pty;
 use crate::submitted_prompts::{self, PromptGate, SubmittedPrompt};
 use crate::AppState;
 
@@ -22,9 +21,7 @@ pub(super) async fn list_submitted_prompts(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<SubmittedPromptListResponse>> {
-    pty::read_meta(&state.pool, id)
-        .await?
-        .ok_or(ApiError::NotFound)?;
+    super::session_routes::require_personal_terminal(&state, id).await?;
     // Match before listing so a prompt the ingester has just projected does
     // not show as unmatched for one more reconciler tick.
     submitted_prompts::reconcile(&state.pool)

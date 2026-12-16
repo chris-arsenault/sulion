@@ -595,8 +595,9 @@ async fn build_app_state(state: &AppState) -> ApiResult<AppStateResponse> {
 async fn load_sessions(pool: &crate::db::Pool) -> ApiResult<Vec<AppSessionView>> {
     let rows: Vec<AppSessionRow> = sqlx::query_as(
         "SELECT ps.id, ps.repo, ps.working_dir, ps.state, ps.created_at, \
-                ps.ended_at, ps.exit_code, ps.current_session_uuid, ps.current_session_agent, \
-                ps.current_session_correlated_at, \
+                ps.ended_at, ps.exit_code, current_chat.session_uuid AS current_session_uuid, \
+                CASE WHEN current_chat.session_uuid IS NOT NULL THEN ps.current_session_agent END AS current_session_agent, \
+                CASE WHEN current_chat.session_uuid IS NOT NULL THEN ps.current_session_correlated_at END AS current_session_correlated_at, \
                 ws.id AS workspace_id, ws.repo_name AS workspace_repo_name, \
                 ws.kind AS workspace_kind, ws.path AS workspace_path, \
                 ws.branch_name AS workspace_branch_name, ws.base_ref AS workspace_base_ref, \
@@ -647,23 +648,25 @@ async fn load_sessions(pool: &crate::db::Pool) -> ApiResult<Vec<AppSessionView>>
            FROM pty_sessions ps \
            LEFT JOIN workspaces ws ON ws.id = ps.workspace_id \
            LEFT JOIN meta_repos mr ON mr.id = ps.meta_repo_id \
-           LEFT JOIN timeline_session_state tss ON tss.session_uuid = ps.current_session_uuid \
+           LEFT JOIN visible_sessions('personal') current_chat ON current_chat.session_uuid = ps.current_session_uuid \
+           LEFT JOIN timeline_session_state tss ON tss.session_uuid = current_chat.session_uuid \
            LEFT JOIN LATERAL ( \
                SELECT SUM(cs.revision) AS revision \
                  FROM timeline_session_state cs \
                 WHERE cs.session_uuid IN ( \
                           SELECT l.child_session_uuid FROM timeline_child_links l \
-                           WHERE l.session_uuid = ps.current_session_uuid \
+                            JOIN visible_sessions('personal') child ON child.session_uuid = l.child_session_uuid \
+                           WHERE l.session_uuid = current_chat.session_uuid \
                              AND l.child_session_uuid <> l.session_uuid) \
            ) crev ON TRUE \
-           LEFT JOIN future_prompt_session_state fps ON fps.session_uuid = ps.current_session_uuid \
-           LEFT JOIN agent_session_metadata asm ON asm.session_uuid = ps.current_session_uuid \
-           LEFT JOIN agent_session_usage aus ON aus.session_uuid = ps.current_session_uuid \
+           LEFT JOIN future_prompt_session_state fps ON fps.session_uuid = current_chat.session_uuid \
+           LEFT JOIN agent_session_metadata asm ON asm.session_uuid = current_chat.session_uuid \
+           LEFT JOIN agent_session_usage aus ON aus.session_uuid = current_chat.session_uuid \
            LEFT JOIN session_activity_state sas ON sas.pty_session_id = ps.id \
            LEFT JOIN plan_attachments pa \
              ON pa.pty_session_id = ps.id AND pa.detached_at IS NULL \
-           LEFT JOIN plans plan ON plan.id = pa.plan_id \
-           LEFT JOIN plans plan_root \
+           LEFT JOIN visible_plans('personal') plan ON plan.id = pa.plan_id \
+           LEFT JOIN visible_plans('personal') plan_root \
              ON plan_root.id = plan.root_plan_id AND plan.depth > 0 \
            LEFT JOIN LATERAL ( \
                SELECT COUNT(*) AS total_phases, \
@@ -689,12 +692,12 @@ async fn load_sessions(pool: &crate::db::Pool) -> ApiResult<Vec<AppSessionView>>
                       s.to_effort, s.turn_id, s.turn_in_flight, s.context, s.observed_at, \
                       s.interrupted_at, s.interrupt_error \
                  FROM agent_model_switches s \
-                WHERE s.session_uuid = ps.current_session_uuid \
+                WHERE s.session_uuid = current_chat.session_uuid \
                   AND s.enforced AND s.acknowledged_at IS NULL \
                 ORDER BY s.observed_at ASC, s.byte_offset ASC \
                 LIMIT 1 \
            ) ms ON TRUE \
-          WHERE ps.state <> 'deleted' \
+          WHERE ps.state <> 'deleted' AND owner_visible(ps.id,'personal') \
           ORDER BY ps.pinned DESC, ps.created_at DESC",
     )
     .fetch_all(pool)
@@ -707,8 +710,9 @@ async fn load_repo_timeline_revisions(pool: &crate::db::Pool) -> ApiResult<HashM
     let rows: Vec<(String, i64)> = sqlx::query_as(
         "SELECT ps.repo, COALESCE(SUM(tss.revision), 0)::BIGINT AS timeline_revision \
            FROM pty_sessions ps \
-           LEFT JOIN timeline_session_state tss ON tss.session_uuid = ps.current_session_uuid \
-          WHERE ps.state <> 'deleted' \
+           LEFT JOIN visible_sessions('personal') current_chat ON current_chat.session_uuid = ps.current_session_uuid \
+           LEFT JOIN timeline_session_state tss ON tss.session_uuid = current_chat.session_uuid \
+          WHERE ps.state <> 'deleted' AND owner_visible(ps.id,'personal') \
           GROUP BY ps.repo",
     )
     .fetch_all(pool)

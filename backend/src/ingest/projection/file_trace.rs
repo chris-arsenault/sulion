@@ -72,7 +72,7 @@ pub async fn load_repo_file_trace(
                 ON op.session_uuid = tf.session_uuid \
                AND op.turn_id = tf.turn_id \
                AND op.operation_ord = tf.operation_ord \
-              JOIN claude_sessions cs ON cs.session_uuid = tf.session_uuid \
+              JOIN visible_sessions('personal') cs ON cs.session_uuid = tf.session_uuid \
               LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
              WHERE tf.repo_name = $1 AND tf.repo_rel_path = $2 \
             UNION ALL \
@@ -91,7 +91,7 @@ pub async fn load_repo_file_trace(
                    COALESCE((f ->> 'write')::BOOLEAN, FALSE) AS is_write, \
                    0 AS touch_ord \
               FROM timeline_turns tt \
-              JOIN claude_sessions cs ON cs.session_uuid = tt.session_uuid \
+              JOIN visible_sessions('personal') cs ON cs.session_uuid = tt.session_uuid \
               LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
               CROSS JOIN LATERAL jsonb_array_elements(tt.files_json) f \
              WHERE cs.purged_at IS NOT NULL \

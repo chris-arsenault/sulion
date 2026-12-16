@@ -54,6 +54,7 @@ async fn main() -> anyhow::Result<()> {
         start_standalone_node(&state, &cfg, pool.clone(), node).await?;
     }
 
+    sulion::background::start(state.clone());
     let maintenance_pool = pool.clone();
     tokio::spawn(async move {
         run_control_maintenance(maintenance_pool).await;
@@ -242,6 +243,7 @@ async fn dispatch_cli(argv: &[std::ffi::OsString]) -> anyhow::Result<Option<i32>
         "retrieve" => sulion::retrieval_cli::run(args).await?,
         "code" => sulion::code_cli::run(args).await?,
         "plan" => sulion::plan_cli::run_plan(args).await?,
+        "maintenance" => sulion::maintenance::report::run_cli(args).await?,
         "brain" => sulion::brain_cli::run(args).await?,
         "ci" => sulion::repo_ci::cli::run(args)?,
         "artifact" | "conflict" | "debug" | "profile" | "job" => {
@@ -278,7 +280,7 @@ async fn dispatch_cli(argv: &[std::ffi::OsString]) -> anyhow::Result<Option<i32>
             .unwrap_or(1),
         "upload" => sulion::uploads::cli::run(args)?,
         "help" | "--help" | "-h" => {
-            println!("Sulion commands: plan, dataset, artifact, profile, debug, job, ci, conflict, upload, workspace, retrieve, code, activity, name, archive, postgres\nUse sulion dataset help for repository-owned requirements and design inventories.");
+            println!("Sulion commands: plan, brain, maintenance, dataset, artifact, profile, debug, job, ci, conflict, upload, workspace, retrieve, code, activity, name, archive, postgres\nUse sulion dataset help for repository-owned requirements and design inventories.");
             0
         }
         "activity" => sulion::plan_cli::run_activity(args).await?,

@@ -46,6 +46,18 @@ struct PurgedSession {
 /// whole-history replay walks forward in time.
 pub async fn sessions_in_scope(pool: &Pool, scope: &RestoreScope) -> anyhow::Result<Vec<Uuid>> {
     if let Some(session_uuid) = scope.session_uuid {
+        if let Some(scope) = crate::tenant::selected() {
+            anyhow::ensure!(
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT FROM visible_sessions($1) WHERE session_uuid=$2)"
+                )
+                .bind(scope)
+                .bind(session_uuid)
+                .fetch_one(pool)
+                .await?,
+                "unknown session"
+            );
+        }
         return Ok(vec![session_uuid]);
     }
     let month_pattern = scope.month.as_deref().map(|month| {
@@ -57,7 +69,7 @@ pub async fn sessions_in_scope(pool: &Pool, scope: &RestoreScope) -> anyhow::Res
            FROM claude_sessions cs \
            LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
            LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
-          WHERE cs.purged_at IS NOT NULL \
+          WHERE cs.purged_at IS NOT NULL AND ($3::text IS NULL OR owner_visible(cs.owner_id,$3)) \
             AND cs.archive_key IS NOT NULL \
             AND ($1::TEXT IS NULL OR cs.archive_key LIKE $1) \
             AND ($2::TEXT IS NULL OR COALESCE(ps.repo, \
@@ -68,7 +80,7 @@ pub async fn sessions_in_scope(pool: &Pool, scope: &RestoreScope) -> anyhow::Res
     )
     .bind(month_pattern)
     .bind(scope.repo.as_deref())
-    .fetch_all(pool)
+    .bind(crate::tenant::selected()).fetch_all(pool)
     .await
     .context("select purged sessions in scope")?;
     Ok(rows.into_iter().map(|(id,)| id).collect())

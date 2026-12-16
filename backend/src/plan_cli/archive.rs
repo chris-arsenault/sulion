@@ -18,6 +18,7 @@ use super::{
 
 pub async fn run_archive(args: &[OsString]) -> anyhow::Result<i32> {
     let mut args = utf8_args(args, "archive")?;
+    let scope = crate::tenant::take_scope(&mut args)?;
     let json = take_flag(&mut args, "--json");
     let Some(command) = args.first().cloned() else {
         print_archive_usage();
@@ -32,7 +33,11 @@ pub async fn run_archive(args: &[OsString]) -> anyhow::Result<i32> {
         Ok(request) => request,
         Err(err) => return Ok(usage_failure(ResponseKind::Archive, &err)),
     };
-    run_control(request, json, ResponseKind::Archive).await
+    let call = run_control(request, json, ResponseKind::Archive);
+    match scope {
+        Some(scope) => crate::tenant::SCOPE.scope(scope, call).await,
+        None => call.await,
+    }
 }
 
 fn parse_archive_request(command: &str, args: &mut Vec<String>) -> anyhow::Result<ControlRequest> {

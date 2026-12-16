@@ -23,7 +23,7 @@ const SCOPED_TURNS: &str = "SELECT r.repo_name AS repository, t.session_uuid, t.
        (done.end_timestamp, done.event_count) IS NOT DISTINCT FROM
            (t.end_timestamp, t.event_count) AS reviewed
 FROM timeline_turns t
-JOIN claude_sessions s USING (session_uuid)
+JOIN visible_sessions((SELECT scope FROM tenant_filter)) s USING (session_uuid)
 LEFT JOIN pty_sessions p ON p.id = s.pty_session_id
 LEFT JOIN agent_session_metadata metadata USING (session_uuid)
 JOIN LATERAL (
@@ -32,8 +32,7 @@ JOIN LATERAL (
     ORDER BY (r.repo_name = p.repo) DESC NULLS LAST, length(r.path) DESC
     LIMIT 1
 ) r ON TRUE
-LEFT JOIN brain_reviewed_turns done ON (done.session_uuid, done.turn_id) = (t.session_uuid, t.turn_id)
-WHERE NOT EXISTS (SELECT 1 FROM brain_cognition_sessions c WHERE c.session_uuid = t.session_uuid)";
+LEFT JOIN brain_reviewed_turns done ON (done.session_uuid, done.turn_id) = (t.session_uuid, t.turn_id)";
 
 const TURN_OFFSETS: &str =
     "SELECT byte_offset FROM timeline_items WHERE session_uuid = $1 AND turn_id = $2
@@ -248,7 +247,7 @@ pub async fn list_leads(pool: &Pool, query: LeadsQuery) -> Result<ActivityLeads,
     // Filter by time window first (hits timeline_turns_end_ts_idx) and use
     // timeline_turns.turn_ord (> 0 for follow-ups) instead of scanning all history.
     let followups_sql = format!(
-        "WITH scoped AS ({SCOPED_TURNS}),
+        "WITH tenant_filter(scope) AS (VALUES($6::text)), scoped AS ({SCOPED_TURNS}),
          windowed AS (
             SELECT s.session_uuid, s.turn_id, s.repository, s.agent,
                    (s.turn_ord + 1)::BIGINT AS turn_number,
@@ -274,6 +273,7 @@ pub async fn list_leads(pool: &Pool, query: LeadsQuery) -> Result<ActivityLeads,
         .bind(&query.repository)
         .bind(query.only_unreviewed)
         .bind(limit)
+        .bind(crate::tenant::current())
         .fetch_all(pool)
         .await?;
 
@@ -282,7 +282,7 @@ pub async fn list_leads(pool: &Pool, query: LeadsQuery) -> Result<ActivityLeads,
                 e.event_type, e.actor_kind, e.from_status, e.to_status, e.note, e.created_at,
                 (rp.event_id IS NOT NULL) AS reviewed
          FROM plan_events e
-         JOIN plans p ON p.id = e.plan_id
+         JOIN visible_plans($6) p ON p.id = e.plan_id
          LEFT JOIN brain_reviewed_plan_events rp ON (rp.plan_id, rp.event_id) = (e.plan_id, e.id)
          WHERE e.created_at >= $1 AND e.created_at <= $2
            AND ($3::text IS NULL OR p.repo_name = $3)
@@ -300,6 +300,7 @@ pub async fn list_leads(pool: &Pool, query: LeadsQuery) -> Result<ActivityLeads,
     .bind(&query.repository)
     .bind(query.only_unreviewed)
     .bind(limit)
+    .bind(crate::tenant::current())
     .fetch_all(pool)
     .await?;
 
@@ -438,10 +439,9 @@ pub async fn advance_backfill_cursor(
 async fn earliest_retained_activity(pool: &Pool) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT LEAST(
-            (SELECT MIN(t.end_timestamp) FROM timeline_turns t
-              WHERE NOT t.is_sidechain_turn
-                AND NOT EXISTS (SELECT 1 FROM brain_cognition_sessions c WHERE c.session_uuid = t.session_uuid)),
-            (SELECT MIN(created_at) FROM plan_events),
+            (SELECT MIN(t.end_timestamp) FROM timeline_turns t JOIN visible_sessions('personal') own USING(session_uuid)
+              WHERE NOT t.is_sidechain_turn),
+            (SELECT MIN(e.created_at) FROM plan_events e JOIN visible_plans('personal') p ON p.id=e.plan_id),
             (SELECT MIN(deployed_at) FROM dora_deployments)
          )",
     )
@@ -469,6 +469,7 @@ pub async fn search_activity(
 
     let sql = format!(
         "WITH term AS (SELECT websearch_to_tsquery('simple', $1) AS value),
+         tenant_filter(scope) AS (VALUES($10::text)),
          turns AS NOT MATERIALIZED ({SCOPED_TURNS})
          SELECT t.session_uuid, t.turn_id, t.repository, t.agent, t.start_timestamp, t.end_timestamp,
                 left(t.preview, 320) AS preview, t.archived, t.is_sidechain_turn, t.reviewed
@@ -511,6 +512,7 @@ pub async fn search_activity(
         .bind(query.until)
         .bind(limit + 1)
         .bind(offset)
+        .bind(crate::tenant::current())
         .fetch_all(pool)
         .await?;
     let next_offset = (items.len() as i64 > limit).then_some(offset + limit);
@@ -538,7 +540,7 @@ pub async fn open_turn(pool: &Pool, query: OpenTurnQuery) -> Result<OpenedTurn, 
         return Err(Error::Invalid("evidence offset must be nonnegative"));
     }
     let sql = format!(
-        "WITH turns AS NOT MATERIALIZED ({SCOPED_TURNS})
+        "WITH tenant_filter(scope) AS (VALUES($3::text)), turns AS NOT MATERIALIZED ({SCOPED_TURNS})
          SELECT session_uuid, turn_id, repository, agent, start_timestamp, end_timestamp,
                 preview, archived, is_sidechain_turn, reviewed, markdown
          FROM turns
@@ -547,6 +549,7 @@ pub async fn open_turn(pool: &Pool, query: OpenTurnQuery) -> Result<OpenedTurn, 
     let row = sqlx::query_as::<_, InputTurnRow>(&sql)
         .bind(query.session_uuid)
         .bind(query.turn_id)
+        .bind(crate::tenant::current())
         .fetch_optional(pool)
         .await?
         .ok_or(Error::NotFound)?;
@@ -601,9 +604,8 @@ pub async fn mark_reviewed(
             "INSERT INTO brain_reviewed_turns
                (session_uuid, turn_id, end_timestamp, event_count, reflection_job_id)
              SELECT t.session_uuid, t.turn_id, t.end_timestamp, t.event_count, $3
-             FROM timeline_turns t
+             FROM timeline_turns t JOIN visible_sessions($4) own USING(session_uuid)
              WHERE (t.session_uuid, t.turn_id) = ($1, $2)
-               AND NOT EXISTS (SELECT 1 FROM brain_cognition_sessions c WHERE c.session_uuid = t.session_uuid)
              ON CONFLICT (session_uuid, turn_id) DO UPDATE SET
                end_timestamp = EXCLUDED.end_timestamp,
                event_count = EXCLUDED.event_count,
@@ -613,7 +615,7 @@ pub async fn mark_reviewed(
         .bind(key.session_uuid)
         .bind(key.turn_id)
         .bind(reflection_job_id)
-        .execute(&mut *tx)
+        .bind(crate::tenant::current()).execute(&mut *tx)
         .await?;
         if written.rows_affected() == 0 {
             return Err(Error::NotFound);
@@ -626,7 +628,7 @@ pub async fn mark_reviewed(
         let written = sqlx::query(
             "INSERT INTO brain_reviewed_plan_events (plan_id, event_id, reflection_job_id)
              SELECT e.plan_id, e.id, $3
-             FROM plan_events e
+             FROM plan_events e JOIN visible_plans($4) p ON p.id=e.plan_id
              WHERE (e.plan_id, e.id) = ($1, $2)
              ON CONFLICT (plan_id, event_id) DO UPDATE SET
                reviewed_at = NOW(),
@@ -635,7 +637,7 @@ pub async fn mark_reviewed(
         .bind(key.plan_id)
         .bind(key.event_id)
         .bind(reflection_job_id)
-        .execute(&mut *tx)
+        .bind(crate::tenant::current()).execute(&mut *tx)
         .await?;
         if written.rows_affected() == 0 {
             return Err(Error::NotFound);

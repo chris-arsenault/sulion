@@ -42,11 +42,13 @@ pub async fn branch(
 
     let mut tx = pool.begin().await?;
     ensure_plan_open(&mut tx, parent_plan_id).await?;
-    let (repo_name, parent_depth, root_plan_id): (String, i32, Uuid) =
-        sqlx::query_as("SELECT repo_name, depth, root_plan_id FROM plans WHERE id = $1")
-            .bind(parent_plan_id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let (repo_name, parent_depth, root_plan_id): (String, i32, Uuid) = sqlx::query_as(
+        "SELECT repo_name, depth, root_plan_id FROM visible_plans($2) WHERE id = $1",
+    )
+    .bind(parent_plan_id)
+    .bind(crate::tenant::current())
+    .fetch_one(&mut *tx)
+    .await?;
     let depth = parent_depth + 1;
     if depth > MAX_BRANCH_DEPTH {
         anyhow::bail!(
@@ -156,11 +158,11 @@ pub async fn lookup(pool: &Pool, repo: Option<&str>, title: &str) -> anyhow::Res
         let repo =
             repo.ok_or_else(|| anyhow::anyhow!("select a repository to use a list number"))?;
         anyhow::ensure!(index > 0, "plan numbers start at 1");
-        return sqlx::query_scalar("SELECT id FROM plans WHERE repo_name = $1 ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, updated_at DESC, id LIMIT 1 OFFSET $2")
-            .bind(repo).bind(index-1).fetch_optional(pool).await?.ok_or_else(|| anyhow::anyhow!("no plan at position {index}"));
+        return sqlx::query_scalar("SELECT id FROM visible_plans($3) WHERE repo_name = $1 ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END, updated_at DESC, id LIMIT 1 OFFSET $2")
+            .bind(repo).bind(index-1).bind(crate::tenant::current()).fetch_optional(pool).await?.ok_or_else(|| anyhow::anyhow!("no plan at position {index}"));
     }
-    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM plans WHERE (title = $1 OR id::text = $1) AND ($2::text IS NULL OR repo_name = $2) LIMIT 2")
-        .bind(title).bind(repo).fetch_all(pool).await?;
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM visible_plans($3) WHERE (title = $1 OR id::text = $1) AND ($2::text IS NULL OR repo_name = $2) LIMIT 2")
+        .bind(title).bind(repo).bind(crate::tenant::current()).fetch_all(pool).await?;
     match ids.as_slice() {
         [id] => Ok(*id),
         [] => anyhow::bail!("plan not found: {title}"),
@@ -173,18 +175,20 @@ pub async fn lookup(pool: &Pool, repo: Option<&str>, title: &str) -> anyhow::Res
 /// Every plan in the tree containing `plan_id`, root first. Ordered so a
 /// caller can indent by depth without re-sorting.
 pub async fn tree(pool: &Pool, plan_id: Uuid) -> anyhow::Result<Vec<PlanTreeNodeView>> {
-    let root_plan_id: Uuid = sqlx::query_scalar("SELECT root_plan_id FROM plans WHERE id = $1")
-        .bind(plan_id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("plan not found: {plan_id}"))?;
+    let root_plan_id: Uuid =
+        sqlx::query_scalar("SELECT root_plan_id FROM visible_plans($2) WHERE id = $1")
+            .bind(plan_id)
+            .bind(crate::tenant::current())
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("plan not found: {plan_id}"))?;
     let rows = sqlx::query_as(
         "SELECT p.id, p.title, p.status, p.depth, p.parent_plan_id, \
                 COALESCE(stats.total_phases, 0)::INT AS total_phases, \
                 COALESCE(stats.completed_phases, 0)::INT AS completed_phases, \
                 COALESCE(stats.blocked_phases, 0)::INT AS blocked_phases, \
                 COALESCE(attached.pty_ids, ARRAY[]::UUID[]) AS attached_pty_ids \
-           FROM plans p \
+           FROM visible_plans($2) p \
            LEFT JOIN LATERAL ( \
                SELECT COUNT(*) AS total_phases, \
                       COUNT(*) FILTER (WHERE status IN ('completed', 'skipped')) \
@@ -201,6 +205,7 @@ pub async fn tree(pool: &Pool, plan_id: Uuid) -> anyhow::Result<Vec<PlanTreeNode
           ORDER BY p.depth, p.created_at",
     )
     .bind(root_plan_id)
+    .bind(crate::tenant::current())
     .fetch_all(pool)
     .await?;
     Ok(rows)
@@ -220,8 +225,9 @@ pub(super) async fn close_branch_into_parent(
     let parent_open = match parent_plan_id {
         Some(parent_id) => {
             let parent_status: Option<String> =
-                sqlx::query_scalar("SELECT status FROM plans WHERE id = $1")
+                sqlx::query_scalar("SELECT status FROM visible_plans($2) WHERE id = $1")
                     .bind(parent_id)
+                    .bind(crate::tenant::current())
                     .fetch_optional(&mut **tx)
                     .await?;
             matches!(parent_status.as_deref(), Some("active") | Some("paused"))
@@ -333,15 +339,15 @@ pub(super) async fn ancestors(
     let rows = sqlx::query_as(
         "WITH RECURSIVE chain AS ( \
              SELECT id, title, status, depth, parent_plan_id, revision, outcome, principles, assumptions, boundaries \
-               FROM plans WHERE id = $1 \
+               FROM visible_plans($2) WHERE id = $1 \
              UNION ALL \
              SELECT p.id, p.title, p.status, p.depth, p.parent_plan_id, p.revision, p.outcome, p.principles, p.assumptions, p.boundaries \
-               FROM plans p JOIN chain c ON p.id = c.parent_plan_id \
+               FROM visible_plans($2) p JOIN chain c ON p.id = c.parent_plan_id \
          ) \
          SELECT id, title, status, depth, revision, outcome, principles, assumptions, boundaries FROM chain WHERE id <> $1 ORDER BY depth",
     )
     .bind(plan_id)
-    .fetch_all(connection)
+    .bind(crate::tenant::current()).fetch_all(connection)
     .await?;
     Ok(rows)
 }
@@ -356,7 +362,7 @@ pub(super) async fn branch_views(
         "SELECT c.id, c.title, c.summary, c.status, c.depth, \
                 COALESCE(stats.total_phases, 0)::INT, \
                 COALESCE(stats.completed_phases, 0)::INT \
-           FROM plans c \
+           FROM visible_plans($2) c \
            LEFT JOIN LATERAL ( \
                SELECT COUNT(*) AS total_phases, \
                       COUNT(*) FILTER (WHERE status IN ('completed', 'skipped')) \
@@ -368,6 +374,7 @@ pub(super) async fn branch_views(
                    c.created_at",
     )
     .bind(plan_id)
+    .bind(crate::tenant::current())
     .fetch_all(&mut *connection)
     .await?;
     let mut out = Vec::with_capacity(rows.len());

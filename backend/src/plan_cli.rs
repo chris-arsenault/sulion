@@ -1,12 +1,11 @@
 use std::ffi::OsString;
-use std::path::PathBuf;
 
 use anyhow::{anyhow, bail};
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::activity::ActivityState;
-use crate::correlate::{ControlRequest, ControlResponse};
+use crate::correlate::{call, ControlRequest};
 use crate::plans::{
     BranchPlanInput, NewPhase, PlanEdit, PlanFields, PlanGuidance, UpdatePhaseInput,
     UpdatePlanInput,
@@ -28,6 +27,12 @@ use usage::{print_activity_usage, print_name_usage, print_plan_help};
 
 pub async fn run_plan(args: &[OsString]) -> anyhow::Result<i32> {
     let mut args = utf8_args(args, "plan")?;
+    match crate::tenant::take_scope(&mut args)? {
+        Some(scope) => crate::tenant::SCOPE.scope(scope, run_scoped(args)).await,
+        None => run_scoped(args).await,
+    }
+}
+async fn run_scoped(mut args: Vec<String>) -> anyhow::Result<i32> {
     let json = take_flag(&mut args, "--json");
     let Some(command) = args.first().cloned() else {
         print_plan_help(&[])?;
@@ -493,18 +498,6 @@ fn parse_phase_request(args: &mut Vec<String>) -> anyhow::Result<ControlRequest>
         }
         other => nested::phase(other, args, None),
     }
-}
-
-async fn call(control: ControlRequest) -> anyhow::Result<ControlResponse> {
-    let pty_id = std::env::var("SULION_PTY_ID")
-        .map_err(|_| anyhow!("SULION_PTY_ID is required inside a Sulion PTY"))?;
-    let pty_id = parse_uuid(&pty_id, "SULION_PTY_ID")?;
-    let socket = std::env::var_os("SULION_CORRELATE_SOCK")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/run/sulion/correlate.sock"));
-    crate::correlate::send_control(&socket, pty_id, control)
-        .await
-        .map_err(Into::into)
 }
 
 #[derive(Clone, Copy)]

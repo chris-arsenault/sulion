@@ -88,12 +88,13 @@ pub(super) async fn resolve_context(
         if let Some(session_uuid) = agent_session_uuid {
             let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
                 "SELECT ps.repo, asm.cwd \
-                   FROM claude_sessions cs \
+                   FROM visible_sessions($2) cs \
                    LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
                    LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
                   WHERE cs.session_uuid = $1",
             )
             .bind(session_uuid)
+            .bind(crate::tenant::current())
             .fetch_optional(pool)
             .await?;
             if let Some((session_repo, session_cwd)) = row {
@@ -135,14 +136,14 @@ pub(super) async fn resolve_context(
     })
 }
 
-fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(super) fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get(name)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| clean_opt(Some(value.to_string())))
 }
 
-fn header_uuid(headers: &HeaderMap, name: &str) -> Option<Uuid> {
+pub(super) fn header_uuid(headers: &HeaderMap, name: &str) -> Option<Uuid> {
     headers
         .get(name)
         .and_then(|value| value.to_str().ok())

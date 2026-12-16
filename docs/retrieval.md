@@ -11,6 +11,16 @@ loaded from `event_blocks` and timeline tables at query time.
 
 ## CLI
 
+Brain, Retrieve, Plan and Archive default to the calling terminal's tenant.
+Use `--tenant NAME` or `--all-tenants` to read across tenants. Repository
+and session filters still apply inside that selection. For example,
+`sulion retrieve sessions --scope all --tenant sulion` lists bot sessions
+across repositories. Index reset and reindex stay in the caller's tenant.
+
+The retrieval service resolves ownership from the PTY or agent session
+identity. Requests without either identity default to personal. The
+`x-sulion-tenant` header carries an explicit selection (`*` for all tenants).
+
 ```sh
 sulion-retrieve search "what did we decide about retrieval" --limit 5
 sulion-retrieve search "exec_command" --include tools --include-low-value --tool-category utility

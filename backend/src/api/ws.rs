@@ -114,10 +114,14 @@ pub async fn issue_ticket(
     Extension(user): Extension<AuthenticatedUser>,
     Json(body): Json<IssueTicketRequest>,
 ) -> ApiResult<Json<IssueTicketResponse>> {
-    let metadata = crate::pty::read_meta(&state.pool, body.session_id)
-        .await?
-        .ok_or(ApiError::NotFound)?;
-    if metadata.state != crate::pty::PtyState::Live {
+    let live: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM pty_sessions
+          WHERE id = $1 AND state = 'live' AND owner_visible(id, 'personal'))",
+    )
+    .bind(body.session_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if !live {
         return Err(ApiError::NotFound);
     }
     let node_id = node_proxy::session_node(&state, body.session_id).await?;

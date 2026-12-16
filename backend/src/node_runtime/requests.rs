@@ -35,11 +35,20 @@ impl NodeRuntime {
         match kind {
             NodeRequestKind::UploadImport => self.install_upload(decode(request)?).await,
             NodeRequestKind::DataSet => self.data_set(request).await,
-            NodeRequestKind::ProbeEcho => Ok(json!({ "echo": request })),
-            NodeRequestKind::SessionCreate => {
-                let _lifecycle_guard = self.repo_lifecycle_gate.read().await;
-                self.execute_session_request(kind, request).await
+            NodeRequestKind::MaintenanceTick => {
+                let prepared = crate::maintenance::scheduler::prepare(
+                    self.pool.clone(),
+                    self.repos_root.clone(),
+                    self.workspace_state.clone(),
+                    self.pty.clone(),
+                    self.node_id,
+                    decode(request)?,
+                )
+                .await?;
+                value(prepared)
             }
+            NodeRequestKind::ProbeEcho => Ok(json!({ "echo": request })),
+            NodeRequestKind::SessionCreate => self.execute_session_request(kind, request).await,
             NodeRequestKind::SessionAgentInterrupt
             | NodeRequestKind::SessionAgentStart
             | NodeRequestKind::SessionDelete
@@ -107,6 +116,10 @@ impl NodeRuntime {
         match kind {
             NodeRequestKind::SessionCreate => {
                 let request: SessionCreateRequest = decode(request)?;
+                if let SessionLaunch::Background { job } = &request.launch {
+                    return self.run_background(&request, job).await;
+                }
+                let _guard = self.repo_lifecycle_gate.read().await;
                 value(self.create_session(request).await?)
             }
             NodeRequestKind::SessionDelete => {

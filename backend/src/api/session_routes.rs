@@ -215,6 +215,20 @@ async fn create_session_on_node(
     req: CreateSessionReq,
 ) -> ApiResult<(StatusCode, Json<SessionView>)> {
     let launch = resolve_protocol_launch(&req)?;
+    if let crate::node_runtime::SessionLaunch::Agent {
+        resume_session_uuid: Some(id),
+        ..
+    } = &launch
+    {
+        // A harness may resume a conversation before its first ingestion.
+        // An existing record must belong to the personal history.
+        let visible: Option<bool> = sqlx::query_scalar(
+            "SELECT owner_visible(owner_id, 'personal') FROM claude_sessions WHERE session_uuid = $1"
+        ).bind(id).fetch_optional(&state.pool).await?;
+        if visible == Some(false) {
+            return Err(ApiError::NotFound);
+        }
+    }
     let scope = resolve_session_scope(state, &req).await?;
     let working_dir = req
         .working_dir
@@ -223,6 +237,7 @@ async fn create_session_on_node(
         .transpose()?;
     let node_id = node_proxy::default_node(state).await?;
     let session_id = Uuid::new_v4();
+    crate::tenant::reserve(&state.pool, session_id, "personal").await?;
     let request = SessionCreateRequest {
         session_id,
         allocated_workspace_id: Uuid::new_v4(),
@@ -630,6 +645,16 @@ pub(super) struct HistoryResponse {
     session_agent: Option<String>,
     events: Vec<EventView>,
     next_after: Option<i64>,
+}
+
+pub(super) async fn require_personal_terminal(state: &AppState, id: Uuid) -> ApiResult<()> {
+    if matches!(
+        resolve_session_target(&state.pool, id, None).await?,
+        SessionLookup::MissingPty
+    ) {
+        return Err(ApiError::NotFound);
+    }
+    Ok(())
 }
 
 pub(super) async fn session_history(

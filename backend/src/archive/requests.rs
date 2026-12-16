@@ -124,6 +124,10 @@ async fn insert(
     scope: Value,
     requested_by: Option<&str>,
 ) -> anyhow::Result<ArchiveRequest> {
+    let mut scope = scope;
+    if let Some(tenant) = crate::tenant::selected() {
+        scope["tenant"] = Value::String(tenant);
+    }
     let row = sqlx::query(
         "INSERT INTO archive_requests (kind, scope, requested_by) \
          VALUES ($1, $2, $3) \
@@ -203,10 +207,12 @@ pub async fn recent(pool: &Pool, limit: i64) -> anyhow::Result<Vec<ArchiveReques
         "SELECT id, kind, scope, status, requested_by, requested_at, started_at, \
                 finished_at, error, result_json, job_id \
            FROM archive_requests \
+          WHERE ($2::text IS NULL OR $2='*' OR COALESCE(scope->>'tenant','personal')=$2) \
           ORDER BY requested_at DESC, id DESC \
           LIMIT $1",
     )
     .bind(limit.clamp(1, 200))
+    .bind(crate::tenant::selected())
     .fetch_all(pool)
     .await?;
     Ok(rows.iter().map(from_row).collect())

@@ -52,3 +52,4 @@ real alternative gets a sentence in the topic doc instead.
 | [0035](0035-brain-knowledge-and-evidence.md) | Revisioned Brain knowledge with durable evidence locators | Accepted | 2026-12-10 |
 | [0036](0036-autonomous-maintenance-bots.md) | Autonomous maintenance bots with mechanical push gate and Sulion notifications | Accepted | 2026-12-11 |
 | [0037](0037-session-topics.md) | Session topics for retrieval | Accepted | 2026-12-15 |
+| [0038](0038-controller-sessions-and-ownership.md) | Controller launches and session ownership | Accepted, amends 0035–0037 | 2026-12-16 |

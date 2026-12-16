@@ -34,7 +34,7 @@ pub(super) fn print_plan_help(topic: &[String]) -> anyhow::Result<()> {
     let (usage, example, detail) = match (first, second, topic.len()) {
         ("", "", 0) => {
             println!("Sulion plans for the current repository\n\n\
-Usage: sulion plan [--json] <command> ...\n\n\
+Usage: sulion plan [--tenant NAME | --all-tenants] [--json] <command> ...\n\n\
   Read:    current, list, show, review, tree, history\n\
   Write:   start, update, phase, entry, patch, status, close\n\
   Context: attach, detach, branch, return\n\

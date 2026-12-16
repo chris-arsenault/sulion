@@ -16,7 +16,7 @@ pub(super) async fn semantic_search(
                     re.repo_name, (re.embedding_vector <=> $1::vector) AS dist \
                FROM retrieval_embeddings re \
                LEFT JOIN timeline_operations o_filter ON o_filter.session_uuid = re.session_uuid AND o_filter.turn_id = re.turn_id AND o_filter.operation_ord = re.operation_ord \
-              WHERE re.embedding_model = $2 \
+              WHERE EXISTS (SELECT FROM visible_sessions($20) vs WHERE vs.session_uuid=re.session_uuid) AND re.embedding_model = $2 \
                 AND re.embedding_dimensions = $3 \
                 AND re.embedding_vector IS NOT NULL \
                 AND re.source_kind = ANY($4) \
@@ -53,7 +53,7 @@ pub(super) async fn semantic_search(
                r.semantic_score, tt.preview AS turn_preview, \
                (cs.purged_at IS NOT NULL) AS archived \
           FROM ranked r \
-          JOIN claude_sessions cs ON cs.session_uuid = r.session_uuid \
+          JOIN visible_sessions($20) cs ON cs.session_uuid = r.session_uuid \
           LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
           LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
           LEFT JOIN events e ON e.session_uuid = r.session_uuid AND e.byte_offset = r.byte_offset \
@@ -126,7 +126,7 @@ pub(super) async fn semantic_search(
     .bind(state.config.semantic_min_score)
     .bind(filters.include_low_value)
     .bind(&low_value_tool_names)
-    .fetch_all(&state.pool)
+    .bind(crate::tenant::current()).fetch_all(&state.pool)
     .await?;
 
     Ok(rows

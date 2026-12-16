@@ -153,7 +153,7 @@ pub async fn request_manual_run(pool: &Pool, job_kind: &str) -> Result<JobSchedu
     }
     let updated = sqlx::query(
         "UPDATE brain_job_schedules
-            SET trigger_requested_at = NOW(),
+            SET trigger_requested_at = NOW(), requested_repo = NULL,
                 updated_at = NOW()
           WHERE job_kind = $1",
     )
@@ -172,7 +172,7 @@ pub async fn request_manual_run(pool: &Pool, job_kind: &str) -> Result<JobSchedu
 pub async fn clear_manual_trigger(pool: &Pool, job_kind: &str) -> Result<(), Error> {
     sqlx::query(
         "UPDATE brain_job_schedules
-            SET trigger_requested_at = NULL,
+            SET trigger_requested_at = NULL, requested_repo = NULL,
                 updated_at = NOW()
           WHERE job_kind = $1",
     )

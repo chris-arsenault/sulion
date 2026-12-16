@@ -87,6 +87,7 @@ pub async fn effective_knowledge_with_options(
         .bind(vector)
         .bind(model)
         .bind(min_score)
+        .bind(crate::tenant::current())
         .fetch_all(pool)
         .await?;
     let (mandatory, mut relevant): (Vec<_>, Vec<_>) =

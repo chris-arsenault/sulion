@@ -55,6 +55,7 @@ struct BackfillRun {
     generation: i64,
     source_family: SourceFamily,
     scope_repo: Option<String>,
+    tenant: String,
     scope_session_uuid: Option<Uuid>,
     force: bool,
     cursor_session_uuid: Option<Uuid>,
@@ -102,14 +103,14 @@ pub(super) async fn start_backfill_runs(
     for family in families {
         sqlx::query(
             "INSERT INTO retrieval_embedding_backfills \
-                (generation, source_family, scope_repo, scope_session_uuid, force, status, updated_at) \
-             VALUES ($1, $2, $3, $4, $5, 'running', NOW())",
+                (generation, source_family, scope_repo, scope_session_uuid, force, owner_id, status, updated_at) \
+             VALUES ($1, $2, $3, $4, $5,tenant_root($6), 'running', NOW())",
         )
         .bind(generation)
         .bind(family.as_str())
         .bind(repo)
         .bind(session_uuid)
-        .bind(force)
+        .bind(force).bind(crate::tenant::current())
         .execute(&state.pool)
         .await?;
         started += 1;
@@ -141,7 +142,7 @@ async fn load_running_backfill_runs(
     let rows = sqlx::query(
         "SELECT id, generation, source_family, scope_repo, scope_session_uuid, force, \
                 cursor_session_uuid, cursor_byte_offset, cursor_block_ord, cursor_turn_id, \
-                cursor_operation_ord, started_at \
+                cursor_operation_ord, started_at, (SELECT tenant_id FROM session_owners WHERE id=owner_id) AS tenant \
            FROM retrieval_embedding_backfills \
           WHERE status = 'running' \
           ORDER BY updated_at ASC, id ASC \
@@ -158,6 +159,7 @@ async fn load_running_backfill_runs(
                 generation: row.try_get("generation")?,
                 source_family: SourceFamily::from_db(&family)?,
                 scope_repo: row.try_get("scope_repo")?,
+                tenant: row.try_get("tenant")?,
                 scope_session_uuid: row.try_get("scope_session_uuid")?,
                 force: row.try_get("force")?,
                 cursor_session_uuid: row.try_get("cursor_session_uuid")?,
@@ -271,7 +273,7 @@ async fn load_digest_backfill_sources(
                 COALESCE(ps.repo, CASE WHEN asm.cwd LIKE '/home/sulion/repos/%' THEN split_part(substr(asm.cwd, length('/home/sulion/repos/') + 1), '/', 1) WHEN asm.cwd LIKE '/home/sulion/workspaces/%' THEN split_part(substr(asm.cwd, length('/home/sulion/workspaces/') + 1), '/', 1) ELSE NULL END) AS repo_name, \
                 tt.markdown AS text \
            FROM timeline_turns tt \
-           JOIN claude_sessions cs ON cs.session_uuid = tt.session_uuid \
+           JOIN visible_sessions($6) cs ON cs.session_uuid = tt.session_uuid \
            LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
            LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
           WHERE cs.purged_at IS NOT NULL \
@@ -291,7 +293,7 @@ async fn load_digest_backfill_sources(
     .bind(run.cursor_session_uuid)
     .bind(run.cursor_turn_id)
     .bind(limit)
-    .fetch_all(&state.pool)
+    .bind(&run.tenant).fetch_all(&state.pool)
     .await?;
     source_rows_from_db(rows, SourceFamily::TurnDigest)
 }
@@ -316,7 +318,7 @@ async fn load_event_backfill_sources(
             CASE WHEN b.kind = 'tool_result' THEN left(b.text, 1000) ELSE b.text END AS text \
            FROM event_blocks b \
            JOIN events e ON e.session_uuid = b.session_uuid AND e.byte_offset = b.byte_offset \
-           JOIN claude_sessions cs ON cs.session_uuid = e.session_uuid \
+           JOIN visible_sessions($7) cs ON cs.session_uuid = e.session_uuid \
            LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
            LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
            LEFT JOIN LATERAL ( \
@@ -351,7 +353,7 @@ async fn load_event_backfill_sources(
     .bind(run.cursor_byte_offset)
     .bind(run.cursor_block_ord)
     .bind(limit)
-    .fetch_all(&state.pool)
+    .bind(&run.tenant).fetch_all(&state.pool)
     .await?;
 
     source_rows_from_db(rows, SourceFamily::EventBlock)
@@ -373,7 +375,7 @@ async fn load_operation_backfill_sources(
                  THEN left(concat_ws(' ', o.name, o.result_content, o.result_payload::TEXT), 1000) \
                  ELSE concat_ws(' ', o.name, o.result_content, o.result_payload::TEXT) END AS text \
            FROM timeline_operations o \
-           JOIN claude_sessions cs ON cs.session_uuid = o.session_uuid \
+           JOIN visible_sessions($7) cs ON cs.session_uuid = o.session_uuid \
            LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
            LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
           WHERE (o.result_content IS NOT NULL OR o.result_payload IS NOT NULL OR o.result_is_error OR o.is_error) \
@@ -397,7 +399,7 @@ async fn load_operation_backfill_sources(
             COALESCE(ps.repo, CASE WHEN asm.cwd LIKE '/home/sulion/repos/%' THEN split_part(substr(asm.cwd, length('/home/sulion/repos/') + 1), '/', 1) WHEN asm.cwd LIKE '/home/sulion/workspaces/%' THEN split_part(substr(asm.cwd, length('/home/sulion/workspaces/') + 1), '/', 1) ELSE NULL END) AS repo_name, \
             concat_ws(' ', o.name, o.raw_name, o.operation_type, o.operation_category, left(o.input::TEXT, 300)) AS text \
            FROM timeline_operations o \
-           JOIN claude_sessions cs ON cs.session_uuid = o.session_uuid \
+           JOIN visible_sessions($7) cs ON cs.session_uuid = o.session_uuid \
            LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
            LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
           WHERE o.input IS NOT NULL \
@@ -420,6 +422,7 @@ async fn load_operation_backfill_sources(
         .bind(run.cursor_turn_id)
         .bind(run.cursor_operation_ord)
         .bind(limit)
+        .bind(&run.tenant)
         .fetch_all(&state.pool)
         .await?;
     source_rows_from_db(

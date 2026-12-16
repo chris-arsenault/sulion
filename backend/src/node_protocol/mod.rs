@@ -237,6 +237,7 @@ impl NodeControl {
             .write()
             .await
             .insert(request_id, response_tx);
+        let timeout = kind.timeout(&payload);
         let mut envelope = WireEnvelope::new(node_id, boot_id, "request");
         envelope.request_id = Some(request_id);
         envelope.payload = json!({
@@ -247,7 +248,7 @@ impl NodeControl {
             self.request_waiters.write().await.remove(&request_id);
             return Err(err);
         }
-        let response = tokio::time::timeout(kind.timeout(), response_rx)
+        let response = tokio::time::timeout(timeout, response_rx)
             .await
             .map_err(|_| NodeProtocolError::Unavailable)?
             .map_err(|_| NodeProtocolError::Unavailable)?;

@@ -9,7 +9,6 @@ use uuid::Uuid;
 
 mod antigravity;
 mod mock_transcripts;
-pub(crate) mod subscription;
 
 pub(crate) use antigravity::apply_status as apply_antigravity_status;
 pub use antigravity::report_title as report_antigravity_title;

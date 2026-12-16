@@ -15,36 +15,27 @@ pub async fn resolve_session_target(
     pty_id: Uuid,
     explicit_session: Option<Uuid>,
 ) -> Result<SessionLookup, sqlx::Error> {
-    let session_uuid = match explicit_session {
-        Some(uuid) => Some(uuid),
-        None => {
-            let row: Option<(Option<Uuid>,)> =
-                sqlx::query_as("SELECT current_session_uuid FROM pty_sessions WHERE id = $1")
-                    .bind(pty_id)
-                    .fetch_optional(pool)
-                    .await?;
-            match row {
-                Some((Some(uuid),)) => Some(uuid),
-                Some((None,)) => None,
-                None => return Ok(SessionLookup::MissingPty),
-            }
-        }
-    };
-
-    let Some(session_uuid) = session_uuid else {
-        return Ok(SessionLookup::NoSession);
-    };
-
-    let session_agent: Option<(String,)> =
-        sqlx::query_as("SELECT agent FROM claude_sessions WHERE session_uuid = $1")
-            .bind(session_uuid)
-            .fetch_optional(pool)
-            .await?;
-
-    Ok(SessionLookup::Resolved(ResolvedSession {
-        session_uuid,
-        session_agent: session_agent.map(|(agent,)| agent),
-    }))
+    // A resume can change the attachment. Check both owners even when
+    // the URL selects a conversation directly.
+    let row: Option<(Option<Uuid>, Option<String>)> = sqlx::query_as(
+        "SELECT COALESCE($2, p.current_session_uuid), s.agent
+           FROM pty_sessions p
+           LEFT JOIN visible_sessions('personal') s
+             ON s.session_uuid = COALESCE($2, p.current_session_uuid)
+          WHERE p.id = $1 AND owner_visible(p.id, 'personal')",
+    )
+    .bind(pty_id)
+    .bind(explicit_session)
+    .fetch_optional(pool)
+    .await?;
+    Ok(match row {
+        Some((None, _)) => SessionLookup::NoSession,
+        Some((Some(session_uuid), Some(agent))) => SessionLookup::Resolved(ResolvedSession {
+            session_uuid,
+            session_agent: Some(agent),
+        }),
+        _ => SessionLookup::MissingPty,
+    })
 }
 
 pub async fn count_session_events(pool: &Pool, session_uuid: Uuid) -> Result<i64, sqlx::Error> {

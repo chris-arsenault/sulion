@@ -69,13 +69,25 @@ pub async fn record(
         return Err(Error::Invalid("observation summary is required"));
     }
     let id = Uuid::new_v4();
+    if let Some(id) = input.inquiry_id {
+        if !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT FROM visible_inquiries($1) WHERE id=$2)",
+        )
+        .bind(crate::tenant::current())
+        .bind(id)
+        .fetch_one(pool)
+        .await?
+        {
+            return Err(Error::NotFound);
+        }
+    }
     let excerpt: String = input.output_excerpt.chars().take(4000).collect();
     let obs: Observation = sqlx::query_as(
         "INSERT INTO brain_observations (
              id, kind, repository, commit_sha, dirty, file_path, command,
-             exit_code, summary, output_excerpt, cognition_session_uuid, inquiry_id
+             exit_code, summary, output_excerpt, cognition_session_uuid, inquiry_id, owner_id
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, tenant_root($13))
          RETURNING id, kind, repository, commit_sha, dirty, file_path, command,
                    exit_code, summary, output_excerpt, cognition_session_uuid,
                    inquiry_id, created_at",
@@ -92,6 +104,7 @@ pub async fn record(
     .bind(excerpt)
     .bind(cognition_session_uuid)
     .bind(input.inquiry_id)
+    .bind(crate::tenant::current())
     .fetch_one(pool)
     .await?;
     Ok(obs)

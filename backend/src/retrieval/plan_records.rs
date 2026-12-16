@@ -52,6 +52,7 @@ pub(super) async fn find_plans(
         .bind(query.lexical)
         .bind(query.agent)
         .bind(query.model)
+        .bind(crate::tenant::current())
         .fetch_all(pool)
         .await?)
 }
@@ -139,12 +140,12 @@ async fn plan_turns(
                 COALESCE(array_agg(DISTINCT l.event_id ORDER BY l.event_id) \
                     FILTER (WHERE l.event_id IS NOT NULL), '{}') AS event_ids \
            FROM plan_turn_provenance($1) l JOIN timeline_turns t USING (session_uuid, turn_id) \
-          WHERE ($2::UUID IS NULL OR l.phase_id = $2) \
+          WHERE EXISTS(SELECT FROM visible_sessions($3) vs WHERE vs.session_uuid=l.session_uuid) AND ($2::UUID IS NULL OR l.phase_id = $2) \
           GROUP BY l.phase_id, t.session_uuid, t.turn_id \
           ORDER BY t.start_timestamp, t.session_uuid, t.turn_id, l.phase_id NULLS FIRST",
     )
     .bind(plan_id)
-    .bind(phase_id)
+    .bind(phase_id).bind(crate::tenant::current())
     .fetch_all(connection)
     .await?)
 }

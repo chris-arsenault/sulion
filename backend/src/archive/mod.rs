@@ -207,6 +207,18 @@ async fn cycle_due(pool: &Pool, config: &ArchiveConfig) -> anyhow::Result<bool> 
 }
 
 async fn handle_request(pool: &Pool, config: &ArchiveConfig, request: ArchiveRequest) {
+    let scope = request
+        .scope
+        .get("tenant")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let call = execute_request(pool, config, request);
+    match scope {
+        Some(scope) => crate::tenant::SCOPE.scope(scope, call).await,
+        None => call.await,
+    }
+}
+async fn execute_request(pool: &Pool, config: &ArchiveConfig, request: ArchiveRequest) {
     let result = match request.kind.as_str() {
         "run" => {
             let dry_run = request
@@ -561,13 +573,13 @@ pub async fn status(pool: &Pool) -> anyhow::Result<ArchiveStatus> {
         "SELECT COUNT(*) FILTER (WHERE archived_at IS NOT NULL)::BIGINT AS archived, \
                 COUNT(*) FILTER (WHERE purged_at IS NOT NULL)::BIGINT AS purged, \
                 COALESCE(SUM(archive_bytes) FILTER (WHERE archived_at IS NOT NULL), 0)::BIGINT AS bytes \
-           FROM claude_sessions",
-    )
+           FROM claude_sessions WHERE $1::text IS NULL OR owner_visible(owner_id,$1)",
+    ).bind(crate::tenant::selected())
     .fetch_one(pool)
     .await?;
     let pending: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::BIGINT FROM archive_requests WHERE status IN ('pending', 'running')",
-    )
+        "SELECT COUNT(*)::BIGINT FROM archive_requests WHERE status IN ('pending', 'running') AND ($1::text IS NULL OR $1='*' OR COALESCE(scope->>'tenant','personal')=$1)",
+    ).bind(crate::tenant::selected())
     .fetch_one(pool)
     .await?;
     use sqlx::Row;

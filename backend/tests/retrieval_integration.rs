@@ -1058,10 +1058,20 @@ async fn file_history_uses_existing_timeline_file_touches() {
 }
 
 async fn seed_retrieval_fixture(pool: &db::Pool) -> Uuid {
+    seed_owned_fixture(pool, "personal").await
+}
+
+async fn seed_owned_fixture(pool: &db::Pool, tenant: &str) -> Uuid {
     let pty_id = Uuid::new_v4();
     let session_uuid = Uuid::new_v4();
     let now = Utc::now();
 
+    sqlx::query("INSERT INTO session_owners(id,tenant_id) VALUES($1,$2)")
+        .bind(pty_id)
+        .bind(tenant)
+        .execute(pool)
+        .await
+        .unwrap();
     sqlx::query(
         "INSERT INTO pty_sessions (id, repo, working_dir, state) VALUES ($1, 'sulion', '/repo', 'dead')",
     )
@@ -1220,4 +1230,143 @@ async fn seed_empty_session(pool: &db::Pool, repo: &str) -> Uuid {
     .await
     .unwrap();
     session_uuid
+}
+
+#[tokio::test]
+async fn cli_tenant_scope_is_applied_before_search_and_direct_lookup() {
+    let pool = fresh_pool().await;
+    let personal = seed_owned_fixture(&pool, "personal").await;
+    let bot = seed_owned_fixture(&pool, "sulion").await;
+    let h = Harness::new(pool.clone()).await;
+    let pty = |id| {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT pty_session_id FROM claude_sessions WHERE session_uuid=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+    };
+    let me = pty(personal).await.unwrap();
+    let them = pty(bot).await.unwrap();
+    for (caller, options, expected) in [
+        (me, vec![], vec![personal]),
+        (them, vec![], vec![bot]),
+        (me, vec!["--tenant", "sulion"], vec![bot]),
+        (them, vec!["--tenant", "personal"], vec![personal]),
+        (me, vec!["--tenant", "testament"], vec![]),
+        (me, vec!["--all-tenants"], vec![personal, bot]),
+    ] {
+        let out = tokio::process::Command::new(env!("CARGO_BIN_EXE_sulion"))
+            .env_clear()
+            .env("SULION_RETRIEVAL_URL", &h.base)
+            .env("SULION_RETRIEVAL_TOKEN", "test-token")
+            .env("SULION_PTY_ID", caller.to_string())
+            .args([
+                "retrieve",
+                "search",
+                "retrieval api",
+                "--mode",
+                "lexical",
+                "--repo",
+                "sulion",
+                "--json",
+            ])
+            .args(options)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let rows = data["results"].as_array().unwrap();
+        assert_eq!(rows.len(), expected.len(), "{data}");
+        for id in expected {
+            assert!(
+                rows.iter()
+                    .any(|r| r["agent_session_uuid"] == id.to_string()),
+                "{data}"
+            );
+        }
+    }
+    for route in ["turns", "operations"] {
+        let resp = h
+            .auth(
+                h.client
+                    .get(format!(
+                        "{}/v1/{route}?agent_session_uuid={bot}&turn_id=10&operation_ord=0",
+                        h.base
+                    ))
+                    .header("x-sulion-pty-id", me.to_string()),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::BAD_REQUEST,
+            "unscoped {route}"
+        );
+        let ok = h
+            .auth(
+                h.client
+                    .get(format!(
+                        "{}/v1/{route}?agent_session_uuid={bot}&turn_id=10&operation_ord=0",
+                        h.base
+                    ))
+                    .header("x-sulion-pty-id", them.to_string()),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert!(ok.status().is_success(), "{}", ok.text().await.unwrap());
+    }
+    for path in ["reindex", "index/reset"] {
+        let result = h
+            .auth(
+                h.client
+                    .post(format!("{}/v1/{path}", h.base))
+                    .header("x-sulion-pty-id", me.to_string())
+                    .header("x-sulion-tenant", "sulion")
+                    .json(&serde_json::json!({"confirm":true})),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(result.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert!(result.text().await.unwrap().contains("reads only"));
+    }
+    // A resume changes the current attachment only.
+    sqlx::query("UPDATE claude_sessions SET pty_session_id=$1 WHERE session_uuid=$2")
+        .bind(me)
+        .bind(bot)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        sulion::tenant::resolve(&pool, None, Some(bot), None)
+            .await
+            .unwrap(),
+        "sulion"
+    );
+    // A child and its parent may both precede the hook.
+    let child = Uuid::new_v4();
+    let parent = Uuid::new_v4();
+    sqlx::query("INSERT INTO claude_sessions(session_uuid,parent_session_uuid,agent) VALUES($1,$2,'codex'),($2,NULL,'codex')").bind(child).bind(parent).execute(&pool).await.unwrap();
+    assert!(sulion::tenant::resolve(&pool, None, Some(child), None)
+        .await
+        .is_err());
+    sqlx::query("UPDATE claude_sessions SET pty_session_id=$1 WHERE session_uuid=$2")
+        .bind(them)
+        .bind(parent)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        sulion::tenant::resolve(&pool, None, Some(child), None)
+            .await
+            .unwrap(),
+        "sulion"
+    );
 }

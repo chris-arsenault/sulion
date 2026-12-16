@@ -39,7 +39,7 @@ pub(super) async fn sessions_route(
                          ORDER BY t.first_turn)
                      FROM session_topics t JOIN closed_topic_sessions s USING (session_uuid, generation, revision)
                     WHERE t.session_uuid = cs.session_uuid), '[]') AS topics \
-           FROM claude_sessions cs \
+           FROM visible_sessions($4) cs \
            LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
            LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
            LEFT JOIN timeline_session_state tss ON tss.session_uuid = cs.session_uuid \
@@ -51,7 +51,7 @@ pub(super) async fn sessions_route(
     .bind(query.repo.as_deref())
     .bind(query.agent.as_deref())
     .bind(limit)
-    .fetch_all(&state.pool)
+    .bind(crate::tenant::current()).fetch_all(&state.pool)
     .await?;
     Ok(Json(
         rows.into_iter()
@@ -99,14 +99,14 @@ pub(super) async fn file_history_route(
     let rows = sqlx::query(
         "SELECT session_uuid, turn_id, end_timestamp, preview, touch_kind, is_write FROM ( \
             SELECT ft.session_uuid, ft.turn_id, tt.end_timestamp, tt.preview, ft.touch_kind, ft.is_write \
-              FROM timeline_file_touches ft \
+              FROM timeline_file_touches ft JOIN visible_sessions($4) vs ON vs.session_uuid=ft.session_uuid \
               JOIN timeline_turns tt ON tt.session_uuid = ft.session_uuid AND tt.turn_id = ft.turn_id \
              WHERE ft.repo_name = $1 AND ft.repo_rel_path = $2 \
             UNION ALL \
             SELECT tt.session_uuid, tt.turn_id, tt.end_timestamp, tt.preview, \
                    f ->> 'kind' AS touch_kind, COALESCE((f ->> 'write')::BOOLEAN, FALSE) AS is_write \
               FROM timeline_turns tt \
-              JOIN claude_sessions cs ON cs.session_uuid = tt.session_uuid \
+              JOIN visible_sessions($4) cs ON cs.session_uuid = tt.session_uuid \
               CROSS JOIN LATERAL jsonb_array_elements(tt.files_json) f \
              WHERE cs.purged_at IS NOT NULL \
                AND tt.files_json @> jsonb_build_array(jsonb_build_object('repo', $1::TEXT, 'path', $2::TEXT)) \
@@ -118,7 +118,7 @@ pub(super) async fn file_history_route(
     .bind(&query.repo)
     .bind(&query.path)
     .bind(limit)
-    .fetch_all(&state.pool)
+    .bind(crate::tenant::current()).fetch_all(&state.pool)
     .await?;
     Ok(Json(
         rows.into_iter()
@@ -160,7 +160,7 @@ pub(super) async fn facets_route(
 ) -> Result<Json<FacetsResponse>, RetrievalError> {
     let agent_rows = sqlx::query(
         "SELECT cs.agent AS value, COUNT(*)::BIGINT AS count \
-           FROM claude_sessions cs \
+           FROM visible_sessions($2) cs \
            LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
            LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
           WHERE ($1::TEXT IS NULL OR COALESCE(ps.repo, CASE WHEN asm.cwd LIKE '/home/sulion/repos/%' THEN split_part(substr(asm.cwd, length('/home/sulion/repos/') + 1), '/', 1) WHEN asm.cwd LIKE '/home/sulion/workspaces/%' THEN split_part(substr(asm.cwd, length('/home/sulion/workspaces/') + 1), '/', 1) ELSE NULL END) = $1) \
@@ -168,13 +168,13 @@ pub(super) async fn facets_route(
           ORDER BY count DESC",
     )
     .bind(query.repo.as_deref())
-    .fetch_all(&state.pool)
+    .bind(crate::tenant::current()).fetch_all(&state.pool)
     .await?;
     let category_rows = sqlx::query(
         "SELECT COALESCE(o.operation_category, 'other') AS value, COUNT(*)::BIGINT AS count \
            FROM timeline_operations o \
            JOIN timeline_turns tt ON tt.session_uuid = o.session_uuid AND tt.turn_id = o.turn_id \
-           JOIN claude_sessions cs ON cs.session_uuid = o.session_uuid \
+           JOIN visible_sessions($4) cs ON cs.session_uuid = o.session_uuid \
            LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
            LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
           WHERE ($1::TEXT IS NULL OR COALESCE(ps.repo, CASE WHEN asm.cwd LIKE '/home/sulion/repos/%' THEN split_part(substr(asm.cwd, length('/home/sulion/repos/') + 1), '/', 1) WHEN asm.cwd LIKE '/home/sulion/workspaces/%' THEN split_part(substr(asm.cwd, length('/home/sulion/workspaces/') + 1), '/', 1) ELSE NULL END) = $1) \
@@ -186,11 +186,11 @@ pub(super) async fn facets_route(
     .bind(query.repo.as_deref())
     .bind(query.since)
     .bind(query.until)
-    .fetch_all(&state.pool)
+    .bind(crate::tenant::current()).fetch_all(&state.pool)
     .await?;
     let file_rows = sqlx::query(
         "SELECT ft.repo_rel_path AS value, COUNT(*)::BIGINT AS count \
-           FROM timeline_file_touches ft \
+           FROM timeline_file_touches ft JOIN visible_sessions($4) vs ON vs.session_uuid=ft.session_uuid \
            JOIN timeline_turns tt ON tt.session_uuid = ft.session_uuid AND tt.turn_id = ft.turn_id \
           WHERE ($1::TEXT IS NULL OR ft.repo_name = $1) \
             AND ($2::TIMESTAMPTZ IS NULL OR tt.end_timestamp >= $2) \
@@ -202,7 +202,7 @@ pub(super) async fn facets_route(
     .bind(query.repo.as_deref())
     .bind(query.since)
     .bind(query.until)
-    .fetch_all(&state.pool)
+    .bind(crate::tenant::current()).fetch_all(&state.pool)
     .await?;
     Ok(Json(FacetsResponse {
         agents: rows_to_facets(agent_rows),
@@ -237,6 +237,16 @@ pub(super) async fn operation_route(
     State(state): State<Arc<RetrievalState>>,
     Query(query): Query<OperationQuery>,
 ) -> Result<Json<Value>, RetrievalError> {
+    if !sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM visible_sessions($1) WHERE session_uuid=$2)",
+    )
+    .bind(crate::tenant::current())
+    .bind(query.agent_session_uuid)
+    .fetch_one(&state.pool)
+    .await?
+    {
+        return Err(RetrievalError::bad_request("turn not found"));
+    }
     let pair = crate::ingest::turn_stream::operation_by_number(
         &state.pool,
         query.agent_session_uuid,
@@ -250,8 +260,8 @@ pub(super) async fn operation_route(
         Some(p) if p.is_pending => "pending",
         Some(_) => "no_retained_output",
         None => {
-            let archived: Option<bool> = sqlx::query_scalar("SELECT cs.purged_at IS NOT NULL FROM timeline_turns tt JOIN claude_sessions cs USING(session_uuid) WHERE tt.session_uuid=$1 AND tt.turn_id=$2")
-                .bind(query.agent_session_uuid).bind(query.turn_id).fetch_optional(&state.pool).await?;
+            let archived: Option<bool> = sqlx::query_scalar("SELECT cs.purged_at IS NOT NULL FROM timeline_turns tt JOIN visible_sessions($3) cs USING(session_uuid) WHERE tt.session_uuid=$1 AND tt.turn_id=$2")
+                .bind(query.agent_session_uuid).bind(query.turn_id).bind(crate::tenant::current()).fetch_optional(&state.pool).await?;
             match archived {
                 Some(true) => "archived",
                 Some(false) => {
@@ -288,11 +298,12 @@ pub(super) async fn turn_route(
     let row = sqlx::query(
         "SELECT tt.preview, tt.markdown, (cs.purged_at IS NOT NULL) AS archived \
            FROM timeline_turns tt \
-           JOIN claude_sessions cs ON cs.session_uuid = tt.session_uuid \
+           JOIN visible_sessions($3) cs ON cs.session_uuid = tt.session_uuid \
           WHERE tt.session_uuid = $1 AND tt.turn_id = $2",
     )
     .bind(query.agent_session_uuid)
     .bind(query.turn_id)
+    .bind(crate::tenant::current())
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| RetrievalError::bad_request("turn not found"))?;

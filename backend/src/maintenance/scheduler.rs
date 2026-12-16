@@ -1,4 +1,4 @@
-//! Background maintenance scheduler running on the development node.
+//! Background maintenance scheduler on the control plane.
 //!
 //! Always enabled in production (no feature flags; skipped only under
 //! `cfg!(feature = "integration-tests")`). Every 60 seconds:
@@ -28,55 +28,82 @@ use super::{ci_heal, ecosystem, packages, retry, MaintenanceRunner};
 const FAST_POLL_INTERVAL: Duration = Duration::from_secs(60);
 const FULL_TICK_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
-pub fn start(
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+pub struct Prepared {
+    pub session: Uuid,
+    pub workspace: Uuid,
+    pub repo: String,
+    pub prompt: String,
+}
+
+pub fn start(state: Arc<crate::AppState>) {
+    tokio::spawn(async move {
+        let mut last = Instant::now();
+        loop {
+            tokio::time::sleep(FAST_POLL_INTERVAL).await;
+            let Ok(node) = state.node_control.first_available_node().await else {
+                continue;
+            };
+            let full = last.elapsed() >= FULL_TICK_INTERVAL;
+            if full {
+                last = Instant::now();
+            }
+            let tick = async {
+                let result = state
+                    .node_control
+                    .request(
+                        node,
+                        crate::node_protocol::NodeRequestKind::MaintenanceTick,
+                        serde_json::json!(full),
+                    )
+                    .await?;
+                if let Some(p) = serde_json::from_value::<Option<Prepared>>(result)? {
+                    crate::background::launch(
+                        &state,
+                        p.session,
+                        Some(&p.repo),
+                        Some((node, p.workspace)),
+                        crate::background::Job {
+                            role: "maintenance".into(),
+                            system: super::runner::BOT_SYSTEM_PROMPT.into(),
+                            prompt: p.prompt,
+                        },
+                    )
+                    .await?;
+                }
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+            if let Err(error) = tick {
+                tracing::warn!(%error,"maintenance tick failed");
+            }
+        }
+    });
+}
+
+// Keep Git, the worktree lifetime and the push gate on the node. Return the
+// prepared worktree to the controller before waiting for the finite session.
+pub async fn prepare(
     pool: Pool,
     repos_root: PathBuf,
     workspace_state: Arc<WorkspaceManager>,
     pty: Arc<PtyManager>,
     node_id: Uuid,
-) {
-    if cfg!(feature = "integration-tests") {
-        return;
-    }
-    let runner = match MaintenanceRunner::new(pool, repos_root, workspace_state, pty, node_id) {
-        Ok(r) => r,
-        Err(error) => {
-            tracing::warn!(%error, "maintenance bot scheduler could not start");
-            return;
-        }
-    };
+    full: bool,
+) -> anyhow::Result<Option<Prepared>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let runner = MaintenanceRunner::new(pool, repos_root, workspace_state, pty, node_id, tx);
     tokio::spawn(async move {
-        let mut tick = tokio::time::interval(FAST_POLL_INTERVAL);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut last_full_tick = Instant::now();
-        // Wait one fast-poll interval after node boot so repo_state & devenv finish initial sync.
-        tick.tick().await;
-        loop {
-            tick.tick().await;
-            match runner.reap_stale_maintenance_worktrees().await {
-                Ok(count) if count > 0 => {
-                    tracing::info!(count, "reaped stale maintenance worktrees");
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    tracing::warn!(%error, "reap stale maintenance worktrees failed");
-                }
-            }
-
-            match retry::dispatch_next_retry(&runner).await {
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::warn!(%error, "dispatch maintenance retry request failed");
-                }
-            }
-
-            if last_full_tick.elapsed() >= FULL_TICK_INTERVAL {
-                last_full_tick = Instant::now();
-                run_tick(&runner).await;
-            }
+        if let Err(error) = runner.reap_stale_maintenance_worktrees().await {
+            tracing::warn!(%error,"maintenance cleanup failed");
+        }
+        match retry::dispatch_next_retry(&runner).await {
+            Ok(false) if full => run_tick(&runner).await,
+            Err(error) => tracing::warn!(%error,"maintenance retry failed"),
+            _ => {}
         }
     });
+    Ok(rx.await.ok())
 }
 
 async fn run_tick(runner: &MaintenanceRunner) {

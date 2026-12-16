@@ -1,6 +1,7 @@
 //! Closed conversation indexing. The node runs one tool-free classification at
 //! a time. Its input comes exclusively from the projected main conversation.
-use std::path::PathBuf;
+use crate::AppState;
+use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -10,11 +11,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{postgres::PgAdvisoryLock, Either};
 use uuid::Uuid;
 
-use crate::{
-    agent::subscription::{ClaudeCode, PrintInput},
-    db::Pool,
-    ingest,
-};
+use crate::{db::Pool, ingest};
 
 static LOCK: LazyLock<PgAdvisoryLock> =
     LazyLock::new(|| PgAdvisoryLock::new("sulion/session-topics"));
@@ -49,16 +46,35 @@ struct Topic {
     subject: String,
 }
 
-pub(crate) fn start(pool: Pool) {
+pub(crate) fn start(state: Arc<AppState>) {
     if cfg!(feature = "integration-tests") || crate::e2e::fixtures_enabled() {
         return;
     }
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/home/sulion"));
     tokio::spawn(async move {
         loop {
-            let wait = match run_once(&pool, home.clone()).await {
+            if state.node_control.first_available_node().await.is_err() {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                continue;
+            }
+            let wait = match run_once(&state.pool, |repo: String, prompt: String| {
+                let state = state.clone();
+                async move {
+                    crate::background::launch(
+                        &state,
+                        Uuid::new_v4(),
+                        Some(&repo),
+                        None,
+                        crate::background::Job {
+                            role: "topics".into(),
+                            system: PROMPT.into(),
+                            prompt,
+                        },
+                    )
+                    .await
+                }
+            })
+            .await
+            {
                 Ok(true) => 10,
                 Ok(false) => 20,
                 Err(error) => {
@@ -73,7 +89,10 @@ pub(crate) fn start(pool: Pool) {
 
 /// A missing or outdated index is the durable queue. Cool down individual
 /// failures so one malformed response cannot starve other conversations.
-pub async fn run_once(pool: &Pool, home: PathBuf) -> anyhow::Result<bool> {
+pub async fn run_once<F: std::future::Future<Output = anyhow::Result<String>> + Send>(
+    pool: &Pool,
+    classify: impl Fn(String, String) -> F + Send,
+) -> anyhow::Result<bool> {
     let Either::Left(_guard) = LOCK.try_acquire(pool.acquire().await?).await? else {
         return Ok(false);
     };
@@ -96,7 +115,7 @@ pub async fn run_once(pool: &Pool, home: PathBuf) -> anyhow::Result<bool> {
     ).bind(ingest::REDUCER_VERSION).fetch_optional(pool).await? else {
         return Ok(false);
     };
-    let agent = ClaudeCode::new(home)?;
+
     let job = ingest::jobs::start(
         pool,
         JOB,
@@ -105,7 +124,7 @@ pub async fn run_once(pool: &Pool, home: PathBuf) -> anyhow::Result<bool> {
         None,
     )
     .await?;
-    match index(pool, &agent, &source, &job).await {
+    match index(pool, classify, &source, &job).await {
         Ok(()) => job.complete().await,
         Err(error) => {
             job.fail(&format!("{error:#}")).await;
@@ -123,9 +142,9 @@ pub async fn run_once(pool: &Pool, home: PathBuf) -> anyhow::Result<bool> {
     Ok(true)
 }
 
-async fn index(
+async fn index<F: std::future::Future<Output = anyhow::Result<String>> + Send>(
     pool: &Pool,
-    agent: &ClaudeCode,
+    classify: impl Fn(String, String) -> F + Send,
     source: &Source,
     job: &ingest::jobs::JobHandle,
 ) -> anyhow::Result<()> {
@@ -152,7 +171,7 @@ async fn index(
         return Ok(());
     }
     job.set_total(turns.len() as i64).await;
-    agent.verify_subscription().await?;
+
     let mut topics: Vec<Topic> = vec![];
     let mut pending = turns.as_slice();
     while !pending.is_empty() {
@@ -167,12 +186,11 @@ async fn index(
             .count();
         let (batch, rest) = pending.split_at(count);
         let previous = topics.last().map(|t| t.subject.as_str());
-        let input =
-            serde_json::to_vec(&serde_json::json!({"previous_subject":previous, "turns":batch}))?;
-        let output = agent
-            .print(PROMPT, PrintInput::Text(&input), Duration::from_secs(180))
-            .await?;
-        let more = parse_topics(&output, batch[0].number, batch[count - 1].number)?;
+        let input = serde_json::to_string(
+            &serde_json::json!({"previous_subject":previous, "turns":batch}),
+        )?;
+        let output = classify(source.repo.clone(), input).await?;
+        let more = parse_topics(output.as_bytes(), batch[0].number, batch[count - 1].number)?;
         for topic in more {
             if topics.last().is_none_or(|t| t.subject != topic.subject) {
                 topics.push(topic);

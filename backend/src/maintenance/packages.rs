@@ -163,20 +163,20 @@ pub fn build_package_update_brief(repo_name: &str, eco: &RepoEcosystems) -> Stri
     }
     parts.push(
         "Workflow:\n\
-         1. Call mcp__maintenance__recall_knowledge first to check any pinned-version constraints \
+         1. Call sulion brain recall --tenant personal first to check any pinned-version constraints \
             or repo exceptions.\n\
          2. Inspect Makefile / AGENTS.md / .github/workflows to see this repo's exact lint, \
             typecheck, and test commands.\n\
          3. Apply safe updates (patch/minor/lockfile/security) that you can verify cleanly. \
-            If everything is already up to date, make no commits, call record_summary, and exit.\n\
+            If everything is already up to date, make no commits, call sulion maintenance record-summary, and exit.\n\
          4. If you spot a breaking major upgrade or security advisory requiring breaking code \
             changes you cannot safely auto-migrate, do NOT push broken changes: either commit \
             only the safe verified updates and note the remaining major upgrade, OR if the whole \
-            update is blocked call mcp__maintenance__request_attention (kind: \
+            update is blocked call sulion maintenance request-attention (kind: \
             `package_update_blocked`) with exact package names, old->new versions, and what broke.\n\
          5. For verified updates: commit cleanly (`chore(deps): ...`), run the repo's validation \
-            commands against the committed HEAD, call mcp__maintenance__report_validation with \
-            the 40-char `git rev-parse HEAD` SHA and `passed: true`, and call record_summary."
+            commands against the committed HEAD, call sulion maintenance report-validation with \
+            the 40-char `git rev-parse HEAD` SHA and `passed: true`, and call sulion maintenance record-summary."
             .to_owned(),
     );
     parts.join("\n")

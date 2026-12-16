@@ -34,7 +34,7 @@ pub(super) async fn find(
                         THEN 1 - (t.embedding <=> $2::vector) END AS similarity
               FROM session_topics t JOIN closed_topic_sessions s USING (session_uuid, generation, revision)
               LEFT JOIN agent_session_metadata m USING (session_uuid)
-             WHERE ($4::text IS NULL OR s.repo = $4)
+             WHERE EXISTS (SELECT FROM visible_sessions($13) vs WHERE vs.session_uuid=s.session_uuid) AND ($4::text IS NULL OR s.repo = $4)
                AND ($5::uuid IS NULL OR s.session_uuid = $5)
                AND ($6::text IS NULL OR s.agent = $6)
                AND ($7::text IS NULL OR m.model = $7)
@@ -58,7 +58,7 @@ pub(super) async fn find(
     .bind(context.agent_session_uuid.filter(|_| context.scope == "session"))
     .bind(&filters.agent).bind(&filters.model).bind(filters.since).bind(filters.until)
     .bind(state.config.semantic_min_score as f64).bind(limit).bind(offset)
-    .fetch_all(&state.pool).await?;
+    .bind(crate::tenant::current()).fetch_all(&state.pool).await?;
     let end = offset + rows.len() as i64;
     let next = rows.first().filter(|r| r.total > end).map(|_| end);
     Ok((
@@ -82,7 +82,7 @@ pub(super) async fn warn_if_incomplete(
     let (missing, pending): (i64, i64) = sqlx::query_as(
         "SELECT count(DISTINCT cs.session_uuid) FILTER (WHERE t.session_uuid IS NULL),
                 count(*) FILTER (WHERE t.session_uuid IS NOT NULL AND t.embedding_model IS DISTINCT FROM $1)
-           FROM claude_sessions cs
+           FROM visible_sessions($8) cs
            JOIN pty_sessions p ON p.id = cs.pty_session_id
            JOIN timeline_session_state s USING (session_uuid)
            LEFT JOIN agent_session_metadata m USING (session_uuid)
@@ -101,7 +101,7 @@ pub(super) async fn warn_if_incomplete(
     .bind(context.repo.as_deref().filter(|_| context.scope == "repo"))
     .bind(context.agent_session_uuid.filter(|_| context.scope == "session"))
     .bind(&filters.agent).bind(&filters.model).bind(filters.since).bind(filters.until)
-    .fetch_one(&state.pool).await?;
+    .bind(crate::tenant::current()).fetch_one(&state.pool).await?;
     if missing > 0 {
         warnings.push(format!("{missing} closed sessions in scope have no current topic index. Search transcript text for additional matches."));
     }

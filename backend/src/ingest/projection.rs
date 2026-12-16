@@ -226,7 +226,7 @@ pub async fn load_repo_timeline_summary_response(
                 ps.label AS session_label, \
                 ps.state AS session_state, \
                 CASE WHEN cs.purged_at IS NOT NULL THEN cs.archived_at ELSE NULL END AS archived_at \
-           FROM claude_sessions cs \
+           FROM visible_sessions('personal') cs \
            JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
           WHERE ps.repo = $1 \
             AND NOT EXISTS ( \

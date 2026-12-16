@@ -340,6 +340,7 @@ pub enum NodeRequestKind {
     UploadImport,
     DataSet,
     ProbeEcho,
+    MaintenanceTick,
     SessionCreate,
     SessionDelete,
     SessionUpgrade,
@@ -372,7 +373,13 @@ pub enum NodeRequestKind {
 }
 
 impl NodeRequestKind {
-    pub(crate) fn timeout(self) -> std::time::Duration {
+    pub(crate) fn timeout(self, payload: &Value) -> std::time::Duration {
+        // Finite sessions return the result of the run, bounded on the node.
+        if self == Self::SessionCreate
+            && payload.pointer("/launch/kind").and_then(Value::as_str) == Some("background")
+        {
+            return std::time::Duration::from_secs(32 * 60);
+        }
         // The node bounds S3 imports to 220s; control waits below the ALB's 300s.
         std::time::Duration::from_secs(if self == Self::UploadImport { 240 } else { 60 })
     }
@@ -382,6 +389,7 @@ impl NodeRequestKind {
             Self::UploadImport => "upload_import",
             Self::DataSet => "data_set",
             Self::ProbeEcho => "probe_echo",
+            Self::MaintenanceTick => "maintenance_tick",
             Self::SessionCreate => "session_create",
             Self::SessionDelete => "session_delete",
             Self::SessionUpgrade => "session_upgrade",
@@ -419,6 +427,7 @@ impl NodeRequestKind {
             "upload_import" => Self::UploadImport,
             "data_set" => Self::DataSet,
             "probe_echo" => Self::ProbeEcho,
+            "maintenance_tick" => Self::MaintenanceTick,
             "session_create" => Self::SessionCreate,
             "session_delete" => Self::SessionDelete,
             "session_upgrade" => Self::SessionUpgrade,

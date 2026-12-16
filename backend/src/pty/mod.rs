@@ -436,13 +436,24 @@ impl PtyManager {
     /// an exit event that finds no row would leave a live record for a dead
     /// process.
     pub async fn spawn(self: &Arc<Self>, params: SpawnParams) -> anyhow::Result<PtyMetadata> {
+        self.spawn_with_broker(params, true).await
+    }
+
+    pub(crate) async fn spawn_with_broker(
+        self: &Arc<Self>,
+        params: SpawnParams,
+        broker: bool,
+    ) -> anyhow::Result<PtyMetadata> {
         let id = params.id.unwrap_or_else(Uuid::new_v4);
         if self.sessions.read().await.contains_key(&id) {
             anyhow::bail!("PTY session {id} is already live");
         }
         let link = self.link()?.clone();
-        let secret_broker_key_path =
-            crate::secret_pty::prepare_pty_credential(id, &params.repo).await?;
+        let secret_broker_key_path = if broker {
+            crate::secret_pty::prepare_pty_credential(id, &params.repo).await?
+        } else {
+            None
+        };
         let repo_roots = session_repo_roots(&params);
         let env = pty_environment(
             id,

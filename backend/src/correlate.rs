@@ -69,6 +69,8 @@ pub struct RuntimeMsg {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ControlMsg {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
     pub pty_id: Uuid,
     pub control: ControlRequest,
 }
@@ -185,6 +187,10 @@ pub enum ControlRequest {
     },
     /// Shared Brain service operations invoked from a PTY via `sulion brain`.
     Brain(Box<crate::brain::control::BrainControlRequest>),
+    MaintenanceReport {
+        name: String,
+        args: Value,
+    },
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -316,7 +322,10 @@ async fn dispatch_control(pool: &Pool, msg: ControlMsg) -> anyhow::Result<Value>
         .await?;
         Ok(Value::Null)
     } else {
-        dispatch_pty_control(pool, msg).await
+        let scope = crate::tenant::control_scope(pool, &msg).await?;
+        crate::tenant::SCOPE
+            .scope(scope, dispatch_pty_control(pool, msg))
+            .await
     }
 }
 
@@ -349,11 +358,8 @@ async fn dispatch_pty_control(pool: &Pool, msg: ControlMsg) -> anyhow::Result<Va
                 plans::branch(pool, parent_id, input, &actor).await?,
             )?)
         }
-        ControlRequest::PlanTree { plan_id } => {
-            let id = plans::resolve_plan_id(pool, msg.pty_id, plan_id, &repo_name).await?;
-            Ok(serde_json::to_value(plans::tree(pool, id).await?)?)
-        }
         request @ (ControlRequest::PlanCurrent
+        | ControlRequest::PlanTree { .. }
         | ControlRequest::PlanDiagramList
         | ControlRequest::PlanDiagramRegister { .. }
         | ControlRequest::PlanList { .. }
@@ -450,6 +456,9 @@ async fn dispatch_pty_control(pool: &Pool, msg: ControlMsg) -> anyhow::Result<Va
         }
         control @ (ControlRequest::SessionNameSet { .. } | ControlRequest::SessionNameGet) => {
             dispatch_session_name(pool, msg.pty_id, control).await
+        }
+        ControlRequest::MaintenanceReport { name, args } => {
+            crate::maintenance::report::report(pool, msg.pty_id, &name, args).await
         }
         ControlRequest::Brain(request) => {
             crate::brain::control::dispatch(pool, msg.pty_id, &repo_name, *request).await
@@ -706,6 +715,18 @@ pub async fn send_agent_runtime(
     }
 }
 
+pub(crate) async fn call(control: ControlRequest) -> anyhow::Result<ControlResponse> {
+    let pty_id = std::env::var("SULION_PTY_ID")
+        .map_err(|_| anyhow::anyhow!("SULION_PTY_ID is required inside a Sulion PTY"))?;
+    let pty_id = Uuid::parse_str(&pty_id).map_err(|_| anyhow::anyhow!("invalid SULION_PTY_ID"))?;
+    let socket = std::env::var_os("SULION_CORRELATE_SOCK")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/run/sulion/correlate.sock"));
+    send_control(&socket, pty_id, control)
+        .await
+        .map_err(Into::into)
+}
+
 pub async fn send_control(
     sock: &Path,
     pty_id: Uuid,
@@ -714,8 +735,12 @@ pub async fn send_control(
     let mut stream = tokio::time::timeout(CONTROL_IO_TIMEOUT, UnixStream::connect(sock))
         .await
         .map_err(|_| control_timeout_error("connecting to control socket"))??;
-    let payload = serde_json::to_vec(&ControlMsg { pty_id, control })
-        .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+    let payload = serde_json::to_vec(&ControlMsg {
+        pty_id,
+        control,
+        tenant: crate::tenant::selected(),
+    })
+    .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
     tokio::time::timeout(CONTROL_IO_TIMEOUT, stream.write_all(&payload))
         .await
         .map_err(|_| control_timeout_error("writing control payload"))??;

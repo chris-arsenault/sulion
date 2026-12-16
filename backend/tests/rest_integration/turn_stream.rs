@@ -5,7 +5,7 @@ use sulion::ingest::turn_stream::{self, Cursor, Record, BATCH_SIZE};
 async fn fixture(h: &Harness, count: i64) -> Uuid {
     let pool = &h.state.pool;
     let session = Uuid::new_v4();
-    sqlx::query("INSERT INTO claude_sessions (session_uuid, agent) VALUES ($1, 'claude-code')")
+    sqlx::query("INSERT INTO claude_sessions (session_uuid, agent, owner_id) VALUES ($1, 'claude-code', tenant_root('personal'))")
         .bind(session)
         .execute(pool)
         .await

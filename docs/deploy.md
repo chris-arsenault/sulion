@@ -210,17 +210,16 @@ deletions, command failures, and free space before/after each cycle.
 
 ## Brain daily reflection
 
-Daily reflection runs automatically on the development node using the native
-Claude Code installation in `/home/sulion` and its existing Claude subscription
-sign-in (no feature flags). Each run pre-registers a cognition session UUID in
-`brain_cognition_sessions` so the session is observable through Sulion's normal
-timeline ingestion while excluded from independent development evidence.
+The controller schedules reflection and sends a finite session to the
+development node. It runs the signed-in Claude Code subscription through
+the normal agent launcher. Running `sulion brain reflect [--repo NAME]` in
+a terminal queues a pass for the controller.
 
-The agent connects to a private loopback `BrainMcp` endpoint exposing the
-shared Brain tools (activity leads across follow-ups/plans/deployments/inquiries,
-turn inspection with durable locators, knowledge search/recall/write/link,
-first-class episodes, inquiries, reviewed checkpoints for turns/plans/deployments,
-and a backward-moving backfill cursor). Each daily pass reviews unreviewed work
+The session belongs to `sulion`. It uses `sulion brain` with
+`--tenant personal` to review development evidence, record knowledge and
+mark completed reviews. The bot transcript remains in its own tenant.
+
+Each daily pass reviews unreviewed work
 from the last 7 days first, then processes one 14-day historical backfill slice
 (`brain_backfill_state`) until all retained history is covered, after which it
 runs steady-state on daily activity only. Sulion tracks job status and reviewed
