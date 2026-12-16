@@ -260,7 +260,7 @@ take hours.
 
 Every `SULION_ARCHIVE_INTERVAL_DAYS` (30) the loop:
 
-1. dumps the durable tables as compressed SQL with personal tenant data to `db/` — the pgdg
+1. dumps the durable tables with `pg_dump -Fc` to `db/` — the pgdg
    PostgreSQL 18 client at `SULION_PG_DUMP=/usr/pgsql-18/bin/pg_dump`, since
    the TrueNAS server is 18 and the image's appstream client is 16;
 2. exports every session idle for `SULION_ARCHIVE_MIN_IDLE_DAYS` (30) to
@@ -326,13 +326,6 @@ holds more than one restored session at a time.
 Only for rebuilding the instance. The dump holds plans, sessions, settings,
 identities, rollups, and per-session skeletons; transcript content is in the
 session objects.
-
-```bash
-aws s3 cp s3://sulion-archive-<account>/db/sulion-durable-<date>.sql.zst .
-zstd -dc sulion-durable-<date>.sql.zst | /usr/pgsql-18/bin/psql -X -v ON_ERROR_STOP=1 "$SULION_DB_URL"
-```
-
-Older custom-format backups use the previous procedure.
 
 ```bash
 aws s3 cp s3://sulion-archive-<account>/db/sulion-durable-<date>.dump .

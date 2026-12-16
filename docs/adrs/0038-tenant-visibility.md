@@ -28,8 +28,7 @@ or plan access. The consuming project decides scheduling and progress.
 Separate homes and provider permissions would leave query visibility
 dependent on launch conventions and would disrupt subscription login.
 
-
-The archive uses an exported PostgreSQL snapshot. It combines schema and
-global data from pg_dump with COPY from personal views before adding
-constraints, then compresses the SQL with zstd. This keeps tenant sessions,
-plans, identities and mail local. The restore procedure is in deploy.md.
+Normal transcript export reads the personal views. The native PostgreSQL
+disaster recovery dump covers durable records for every tenant, including
+plans, mail and session ownership. It omits rebuildable rows and retains the
+table definitions needed to restore the views. See deploy.md for recovery.
