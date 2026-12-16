@@ -323,8 +323,8 @@ async fn lexical_search_returns_assistant_evidence_in_current_repo() {
         eprintln!("skipping: SULION_TEST_DB not set");
         return;
     };
-    let storage = fresh_pool().await;
-    let (pool, session_uuid, _) = mixed_sessions(&storage).await;
+    let pool = fresh_pool().await;
+    let session_uuid = seed_retrieval_fixture(&pool).await;
     let h = Harness::new(pool).await;
 
     let body: serde_json::Value = h
@@ -631,8 +631,8 @@ async fn reindex_marks_pending_and_worker_refreshes_stale_hashes() {
         return;
     };
     let embedding_url = start_embedding_server().await;
-    let storage = fresh_pool().await;
-    let (pool, session_uuid, _) = mixed_sessions(&storage).await;
+    let pool = fresh_pool().await;
+    let session_uuid = seed_retrieval_fixture(&pool).await;
     let h = Harness::new_with_config(
         pool.clone(),
         retrieval::RetrievalConfig {
@@ -696,7 +696,7 @@ async fn reindex_marks_pending_and_worker_refreshes_stale_hashes() {
         .await
         .unwrap();
     let indexed_count = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM retrieval_embeddings")
-        .fetch_one(&storage)
+        .fetch_one(&pool)
         .await
         .unwrap();
     // assistant_text + tool_call. The exec_command tool_result is no longer
@@ -1057,61 +1057,7 @@ async fn file_history_uses_existing_timeline_file_touches() {
     assert_eq!(items[0]["is_write"], true);
 }
 
-// Identical repository, timestamps aside, and identical content. Only the
-// session ownership column may distinguish these results.
-async fn mixed_sessions(storage: &db::Pool) -> (db::Pool, Uuid, Uuid) {
-    sqlx::query("INSERT INTO tenants VALUES ('studio') ON CONFLICT DO NOTHING")
-        .execute(storage)
-        .await
-        .unwrap();
-    let human = seed_retrieval_fixture(storage).await;
-    let agent = seed_owned_fixture(storage, Some("studio")).await;
-    seed_owned_fixture(storage, None).await;
-    (db::scoped(storage, "personal").await.unwrap(), human, agent)
-}
-
-#[tokio::test]
-async fn normal_brain_cannot_learn_from_or_reopen_autonomous_work() {
-    use sulion::brain::{activity::*, Error};
-    let storage = fresh_pool().await;
-    let (pool, human, agent) = mixed_sessions(&storage).await;
-    sqlx::query("INSERT INTO repo_runtime_state(repo_name,path) VALUES ('sulion','/repo') ON CONFLICT DO NOTHING")
-        .execute(&storage).await.unwrap();
-    sqlx::query("UPDATE timeline_turns SET turn_ord=1")
-        .execute(&storage)
-        .await
-        .unwrap();
-    let leads = list_leads(&pool, LeadsQuery::default()).await.unwrap();
-    assert_eq!(leads.user_followups.len(), 1);
-    assert_eq!(leads.user_followups[0].session_uuid, human);
-    let search = search_activity(
-        &pool,
-        ActivitySearchQuery {
-            query: Some("retrieval".into()),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(search.items.len(), 1);
-    assert_eq!(search.items[0].key.session_uuid, human);
-    let turn = |session_uuid| OpenTurnQuery {
-        session_uuid,
-        turn_id: 10,
-        offset: 0,
-    };
-    open_turn(&pool, turn(human)).await.unwrap();
-    assert!(matches!(
-        open_turn(&pool, turn(agent)).await,
-        Err(Error::NotFound)
-    ));
-}
-
 async fn seed_retrieval_fixture(pool: &db::Pool) -> Uuid {
-    seed_owned_fixture(pool, Some("personal")).await
-}
-
-async fn seed_owned_fixture(pool: &db::Pool, tenant: Option<&str>) -> Uuid {
     let pty_id = Uuid::new_v4();
     let session_uuid = Uuid::new_v4();
     let now = Utc::now();
@@ -1124,13 +1070,12 @@ async fn seed_owned_fixture(pool: &db::Pool, tenant: Option<&str>) -> Uuid {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO claude_sessions (session_uuid, pty_session_id, agent, started_at, tenant_id) \
-         VALUES ($1, $2, 'codex', $3, $4)",
+        "INSERT INTO claude_sessions (session_uuid, pty_session_id, agent, started_at) \
+         VALUES ($1, $2, 'codex', $3)",
     )
     .bind(session_uuid)
     .bind(pty_id)
     .bind(now)
-    .bind(tenant)
     .execute(pool)
     .await
     .unwrap();

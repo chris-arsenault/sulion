@@ -474,8 +474,7 @@ impl Ingester {
                 }
             }
             if let Some(job) = &job {
-                // Catch-up spans tenants. A shared job must never publish paths.
-                job.advance(None).await;
+                job.advance(Some(&file.path.display().to_string())).await;
             }
         }
         if let Some(job) = job {
@@ -559,7 +558,6 @@ async fn process_file(
         file.session_uuid,
         source.agent_id(),
         file.project_hash.as_deref(),
-        file.subagent_parent.is_some(),
     )
     .await?;
 
@@ -809,23 +807,15 @@ async fn upsert_agent_session(
     session_uuid: Uuid,
     agent: &str,
     project_hash: Option<&str>,
-    is_subagent: bool,
 ) -> anyhow::Result<()> {
-    // Subagents inherit ownership when process_file links their parent, even
-    // before the first external tenant run exists.
-    // Once autonomous runs can exist, absence of a binding does not mean
-    // personal. Store the transcript immediately. A normal PTY, run binding
-    // or the existing parent-link projection supplies its owner, in any order.
     sqlx::query(
-        "INSERT INTO claude_sessions (session_uuid, agent, project_hash, tenant_id, pty_session_id)
-         SELECT $1, $2, $3,
-                CASE WHEN $4 THEN NULL
-                     WHEN p.id IS NOT NULL THEN p.tenant_id
-                     WHEN $2 = 'antigravity' OR NOT EXISTS (SELECT FROM tenant_runs)
-                     THEN 'personal' END, p.id
-         FROM (VALUES (1)) AS seed(n)
-         LEFT JOIN pty_sessions p ON p.current_session_uuid = $1
-         LIMIT 1
+        "INSERT INTO claude_sessions (session_uuid, agent, project_hash, pty_session_id) \
+         VALUES ( \
+           $1, \
+           $2, \
+           $3, \
+           (SELECT id FROM pty_sessions WHERE current_session_uuid = $1 LIMIT 1) \
+         ) \
          ON CONFLICT (session_uuid) DO UPDATE SET \
            agent = EXCLUDED.agent, \
            project_hash = COALESCE(EXCLUDED.project_hash, claude_sessions.project_hash), \
@@ -834,7 +824,6 @@ async fn upsert_agent_session(
     .bind(session_uuid)
     .bind(agent)
     .bind(project_hash)
-    .bind(is_subagent)
     .execute(pool)
     .await?;
     Ok(())

@@ -29,11 +29,7 @@ pub async fn connect_and_wait_for_migrations(
         match connect(db_url).await {
             Ok(pool) => {
                 wait_for_migrations(&pool, service_name).await?;
-                return if service_name == "ingester" {
-                    Ok(pool)
-                } else {
-                    scoped(&pool, "personal").await
-                };
+                return Ok(pool);
             }
             Err(err) => {
                 if should_log_wait(attempts) {
@@ -195,36 +191,4 @@ mod tests {
         assert!(!versions.is_empty());
         assert!(versions.windows(2).all(|pair| pair[0] < pair[1]));
     }
-}
-
-/// Dedicated service pools pin visibility for the lifetime of each connection.
-/// Raw storage connections are reserved for migrations and transcript ingestion.
-pub async fn scoped(source: &Pool, tenant: &str) -> anyhow::Result<Pool> {
-    let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT FROM public.tenants WHERE id=$1)")
-        .bind(tenant)
-        .fetch_one(source)
-        .await?;
-    anyhow::ensure!(known, "unknown tenant");
-    let tenant = tenant.to_owned();
-    let pool = PgPoolOptions::new()
-        .max_connections(if tenant == "personal" { 16 } else { 4 })
-        .after_connect(move |conn, _| {
-            let id = tenant.clone();
-            Box::pin(async move {
-                sqlx::query(
-                    "SELECT set_config('sulion.tenant',$1,false),
-                            set_config('search_path','sulion_scope,public',false)",
-                )
-                .bind(id)
-                .execute(&mut *conn)
-                .await?;
-                sqlx::query("SELECT 1 FROM sulion_scope.claude_sessions LIMIT 0")
-                    .execute(conn)
-                    .await?;
-                Ok(())
-            })
-        })
-        .connect_with((*source.connect_options()).clone())
-        .await?;
-    Ok(pool)
 }

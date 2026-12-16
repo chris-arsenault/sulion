@@ -812,75 +812,10 @@ async fn durable_dump_uploads_when_a_matching_pg_dump_is_available() {
         );
         return;
     }
-    fx.write_transcript();
-    ingest(&pool, &fx).await;
-    assert_eq!(count(&pool, "events", fx.session_uuid).await, 4);
-    sqlx::raw_sql(
-        "INSERT INTO tenants VALUES ('test_export') ON CONFLICT DO NOTHING;
-        INSERT INTO claude_sessions(session_uuid,tenant_id,agent,project_hash)
-        VALUES(gen_random_uuid(),'test_export','codex','studio-marker')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
     let dump = archive::dump::dump_durable_tables(&fx.store(), &test_db_url().unwrap())
         .await
         .unwrap();
     assert!(dump.key.starts_with("db/sulion-durable-"));
-    assert!(dump.key.ends_with(".dump"));
-    let local = tempfile::NamedTempFile::new().unwrap();
-    fx.store()
-        .get_to_file(&dump.key, local.path())
-        .await
-        .unwrap();
-    let name = format!("restore_{}", Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE DATABASE {name}"))
-        .execute(&pool)
-        .await
-        .unwrap();
-    let mut destination = reqwest::Url::parse(&test_db_url().unwrap()).unwrap();
-    destination.set_path(&name);
-    let result = std::process::Command::new("pg_restore")
-        .args([
-            "--exit-on-error",
-            "--clean",
-            "--if-exists",
-            "--no-owner",
-            "--no-privileges",
-            "--dbname",
-            destination.as_str(),
-        ])
-        .arg(local.path())
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let restored = db::connect(destination.as_str()).await.unwrap();
-    db::run_migrations(&restored).await.unwrap();
-    assert_eq!(count(&restored, "events", fx.session_uuid).await, 0);
-    let personal = db::scoped(&restored, "personal").await.unwrap();
-    assert_eq!(
-        count(&personal, "claude_sessions", fx.session_uuid).await,
-        1
-    );
-    for (reader, expected) in [(&restored, 1), (&personal, 0)] {
-        let count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM claude_sessions WHERE project_hash='studio-marker'",
-        )
-        .fetch_one(reader)
-        .await
-        .unwrap();
-        assert_eq!(count, expected);
-    }
-    personal.close().await;
-    restored.close().await;
-    sqlx::query(&format!("DROP DATABASE {name}"))
-        .execute(&pool)
-        .await
-        .unwrap();
     assert!(dump.bytes > 0);
     let head = fx
         .store()

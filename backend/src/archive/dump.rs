@@ -2,7 +2,7 @@
 //!
 //! Only tables the archive objects do not already cover: plans, sessions,
 //! settings, identities, the rollups, and the per-session skeletons. The
-//! transcript-derived rows are excluded because they are what the cycle is
+//! transcript-derived tables are excluded because they are what the cycle is
 //! about to delete and what the session objects preserve; the code index is
 //! excluded because its worker rebuilds it from source checkouts.
 
@@ -60,10 +60,8 @@ pub async fn dump_durable_tables(store: &ObjectStore, db_url: &str) -> anyhow::R
         .arg(temp.path())
         .arg("--dbname")
         .arg(db_url);
-    // Scoped views need these definitions on restore, even when the rows are omitted.
     for table in EXCLUDED_TABLES {
-        cmd.arg("--exclude-table-data")
-            .arg(format!("public.{table}"));
+        cmd.arg("--exclude-table").arg(format!("public.{table}"));
     }
     let output = cmd
         .output()

@@ -148,18 +148,12 @@ pub(super) async fn reset_inner(
         sqlx::query_scalar("SELECT COUNT(*) FROM retrieval_embedding_backfills")
             .fetch_one(&state.pool)
             .await?;
-    // A tenant reset must leave other tenants and global sequences intact.
-    let mut tx = state.pool.begin().await?;
-    for table in [
-        "retrieval_embeddings",
-        "retrieval_embedding_sources",
-        "retrieval_embedding_backfills",
-    ] {
-        sqlx::query(&format!("DELETE FROM {table}"))
-            .execute(&mut *tx)
-            .await?;
-    }
-    tx.commit().await?;
+    sqlx::query(
+        "TRUNCATE retrieval_embeddings, retrieval_embedding_sources, \
+                  retrieval_embedding_backfills RESTART IDENTITY",
+    )
+    .execute(&state.pool)
+    .await?;
 
     let (generation, backfills_started) = if request.reschedule.unwrap_or(true) {
         let generation = next_backfill_generation(state).await?;

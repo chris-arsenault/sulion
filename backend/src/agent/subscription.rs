@@ -10,29 +10,6 @@ use uuid::Uuid;
 
 pub(crate) const BOT_MODEL_ARGS: [&str; 2] = ["--model", "sonnet"];
 
-/// Register the transcript before launch. The job and its tools keep the
-/// caller's scope, so reflection can still read and update personal memories.
-pub(crate) async fn register_bot_session(
-    pool: &crate::db::Pool,
-    job_id: i64,
-    kind: &str,
-) -> anyhow::Result<Uuid> {
-    Ok(sqlx::query_scalar(
-        "WITH bot AS (
-             INSERT INTO public.claude_sessions (session_uuid, agent, tenant_id)
-             VALUES (gen_random_uuid(), 'claude-code', 'sulion')
-             RETURNING session_uuid
-         )
-         INSERT INTO public.brain_cognition_sessions (session_uuid, job_id, kind)
-         SELECT session_uuid, $1, $2 FROM bot
-         RETURNING session_uuid",
-    )
-    .bind(job_id)
-    .bind(kind)
-    .fetch_one(pool)
-    .await?)
-}
-
 /// Brain jobs keep their named transcript and use a private tool server.
 /// Text-only jobs consume untrusted text on stdin without persisting a copy.
 pub(crate) enum PrintInput<'a> {

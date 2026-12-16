@@ -524,26 +524,19 @@ async fn dispatch_archive(
 /// Apply a correlation to the database. Idempotent and race-tolerant:
 /// the ingester or the hook might arrive first; both upsert.
 pub async fn apply(pool: &Pool, msg: &CorrelateMsg) -> anyhow::Result<()> {
-    // Correlation may precede or follow ingest. Claim a root and link its PTY
-    // together, without relabelling a session already bound to a different tenant.
-    let linked = sqlx::query(
-        "INSERT INTO public.claude_sessions (session_uuid, agent, pty_session_id, tenant_id)
-         SELECT $1, $2, id, tenant_id FROM pty_sessions WHERE id=$3 AND state='live'
-         ON CONFLICT (session_uuid) DO UPDATE
-         SET agent=EXCLUDED.agent, pty_session_id=EXCLUDED.pty_session_id,
-             tenant_id=EXCLUDED.tenant_id
-         WHERE claude_sessions.tenant_id=EXCLUDED.tenant_id
-            OR (claude_sessions.tenant_id IS NULL AND claude_sessions.parent_session_uuid IS NULL)",
+    // Upsert agent session with the pty linkage.
+    sqlx::query(
+        "INSERT INTO claude_sessions (session_uuid, agent, pty_session_id) \
+         VALUES ($1, $2, $3) \
+         ON CONFLICT (session_uuid) DO UPDATE \
+           SET agent = EXCLUDED.agent, \
+               pty_session_id = EXCLUDED.pty_session_id",
     )
     .bind(msg.session_uuid)
     .bind(transcript_agent(&msg.agent))
     .bind(msg.pty_id)
     .execute(pool)
     .await?;
-    anyhow::ensure!(
-        linked.rows_affected() == 1,
-        "no live PTY or conflicting session owner"
-    );
 
     // An agent session lives in exactly one PTY. Resuming it in a new PTY
     // moves it there, so first release it from whichever PTY held it —

@@ -22,7 +22,7 @@ use tokio::net::TcpListener;
 use tokio::process::Command;
 use uuid::Uuid;
 
-use crate::agent::subscription::{register_bot_session, ClaudeCode, PrintInput, BOT_MODEL_ARGS};
+use crate::agent::subscription::{ClaudeCode, PrintInput, BOT_MODEL_ARGS};
 use crate::db::Pool;
 use crate::devenv::launcher::container_name_for;
 use crate::devenv::link::DEFAULT_IDENT;
@@ -369,7 +369,7 @@ async fn execute_investigation(
         )
         .await?,
     );
-    let session_uuid = register_bot_session(pool, job.id(), "investigation").await?;
+    let session_uuid = register_cognition_session(pool, job.id(), "investigation").await?;
     let _ = inquiries::update(
         pool,
         inquiry.id,
@@ -487,7 +487,7 @@ async fn run_mcp_only_job(
     extra_tools: &[&str],
 ) -> anyhow::Result<()> {
     let job = Arc::new(jobs::start(pool, job_name, job_title, "items", None).await?);
-    let session_uuid = register_bot_session(pool, job.id(), cognition_kind).await?;
+    let session_uuid = register_cognition_session(pool, job.id(), cognition_kind).await?;
 
     let mcp = BrainMcp::new(pool.clone(), actor)
         .with_job_handle(job.clone())
@@ -656,4 +656,28 @@ async fn active_devenv_container(pty: &Arc<PtyManager>) -> Option<String> {
         return None;
     }
     Some(container_name_for(&status.current_ident))
+}
+
+async fn register_cognition_session(pool: &Pool, job_id: i64, kind: &str) -> anyhow::Result<Uuid> {
+    let session_uuid = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO claude_sessions (session_uuid, agent) VALUES ($1, 'claude-code')
+         ON CONFLICT (session_uuid) DO NOTHING",
+    )
+    .bind(session_uuid)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO brain_cognition_sessions (session_uuid, job_id, kind)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (session_uuid) DO NOTHING",
+    )
+    .bind(session_uuid)
+    .bind(job_id)
+    .bind(kind)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(session_uuid)
 }
