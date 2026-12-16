@@ -67,7 +67,6 @@ struct PendingPushRow {
     bot_kind: String,
     repo_name: String,
     pushed_sha: String,
-    cognition_session_uuid: Option<Uuid>,
     finished_at: chrono::DateTime<Utc>,
     origin_url: Option<String>,
 }
@@ -78,7 +77,7 @@ struct PendingPushRow {
 pub async fn reconcile_pending_push_outcomes(pool: &Pool) -> anyhow::Result<usize> {
     let pending: Vec<PendingPushRow> = sqlx::query_as(
         "SELECT m.id, m.bot_kind, m.repo_name, m.pushed_sha,
-                m.cognition_session_uuid, m.finished_at, r.origin_url
+                m.finished_at, r.origin_url
            FROM maintenance_runs m
            LEFT JOIN repo_runtime_state r ON r.repo_name = m.repo_name
           WHERE m.status = 'pushed'
@@ -157,7 +156,7 @@ pub async fn reconcile_pending_push_outcomes(pool: &Pool) -> anyhow::Result<usiz
                     severity: NotificationSeverity::ActionRequired,
                     repo_name: Some(row.repo_name.clone()),
                     workspace_id: None,
-                    session_uuid: row.cognition_session_uuid,
+                    session_uuid: None,
                     run_url: Some(failed.html_url.clone()),
                     brain_memory_id: None,
                     title: format!(

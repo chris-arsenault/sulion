@@ -454,6 +454,38 @@ async fn startup_usage_repair_rebuilds_cache_write_categories_from_events() {
     );
 }
 
+#[tokio::test]
+async fn built_in_bot_and_its_subagent_stay_out_of_personal_history() -> anyhow::Result<()> {
+    let storage = fresh_pool().await;
+    let fx = Fixture::new();
+    sqlx::query(
+        "INSERT INTO claude_sessions(session_uuid,agent,tenant_id) VALUES ($1,'claude-code','sulion')",
+    )
+    .bind(fx.session_uuid)
+    .execute(&storage)
+    .await?;
+    let line = r#"{"type":"user","timestamp":"2025-01-01T00:00:06Z","uuid":"u1","message":{"role":"user","content":"bot work"}}
+"#;
+    fx.append(line);
+    let dir = fx
+        .root
+        .path()
+        .join(&fx.project_hash)
+        .join(fx.session_uuid.to_string())
+        .join("subagents");
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("agent-abc123.jsonl"), line)?;
+    Ingester::new().tick(&storage, &fx.config()).await?;
+    for (owner, expected) in [("personal", 0), ("sulion", 2)] {
+        let view = db::scoped(&storage, owner).await?;
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(DISTINCT session_uuid) FROM events")
+            .fetch_one(&view)
+            .await?;
+        assert_eq!(count, expected, "{owner}");
+    }
+    Ok(())
+}
+
 /// Claude background agents: the parent's Agent call plus a
 /// `subagents/agent-*.jsonl` transcript linked by the meta file's
 /// toolUseId must project a subagent onto the parent's task pair, and

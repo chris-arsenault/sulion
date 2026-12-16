@@ -304,11 +304,9 @@ pub async fn dispatch_next_retry(runner: &MaintenanceRunner) -> anyhow::Result<b
     Ok(true)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn notify_push_gate_blocked(
     pool: &Pool,
     run_id: Uuid,
-    session_uuid: Uuid,
     workspace_id: Uuid,
     spec: &RunSpec,
     reason: &str,
@@ -322,7 +320,7 @@ pub(super) async fn notify_push_gate_blocked(
             severity: NotificationSeverity::ActionRequired,
             repo_name: Some(spec.repo_name.clone()),
             workspace_id: Some(workspace_id),
-            session_uuid: Some(session_uuid),
+            session_uuid: None,
             run_url: spec.run_url.clone(),
             brain_memory_id: spec.brain_memory_id,
             title: format!(

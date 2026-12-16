@@ -18,7 +18,7 @@
 //!      temporary worktree.
 //!    - `NoChanges`: record `no_changes`, delete temporary worktree.
 //!    - `Blocked` or `request_attention`: preserve the isolated worktree and
-//!      create/update a Sulion notification linked to the worktree & session.
+//!      create/update a Sulion notification linked to the worktree and run.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -213,7 +213,8 @@ impl MaintenanceRunner {
             Some(1),
         )
         .await?;
-        let session_uuid = register_maintenance_session(&self.pool, job.id()).await?;
+        let session_uuid =
+            crate::tenant::register_bot_session(&self.pool, job.id(), "maintenance").await?;
 
         sqlx::query(
             "INSERT INTO maintenance_runs (
@@ -256,7 +257,7 @@ impl MaintenanceRunner {
                 Ok(Some(res))
             }
             Err(err) => {
-                self.record_run_failure(run_id, session_uuid, workspace.id, &spec, &err)
+                self.record_run_failure(run_id, workspace.id, &spec, &err)
                     .await;
                 job.fail(&format!("{err:#}")).await;
                 Err(err)
@@ -269,7 +270,6 @@ impl MaintenanceRunner {
     async fn record_run_failure(
         &self,
         run_id: Uuid,
-        session_uuid: Uuid,
         workspace_id: Uuid,
         spec: &RunSpec,
         err: &anyhow::Error,
@@ -294,7 +294,7 @@ impl MaintenanceRunner {
                 severity: NotificationSeverity::Warning,
                 repo_name: Some(spec.repo_name.clone()),
                 workspace_id: Some(workspace_id),
-                session_uuid: Some(session_uuid),
+                session_uuid: None,
                 run_url: spec.run_url.clone(),
                 brain_memory_id: spec.brain_memory_id,
                 title: format!(
@@ -440,7 +440,7 @@ impl MaintenanceRunner {
                 severity: attention.severity,
                 repo_name: Some(spec.repo_name.clone()),
                 workspace_id: Some(workspace_id),
-                session_uuid: Some(session_uuid),
+                session_uuid: None,
                 run_url: spec.run_url.clone(),
                 brain_memory_id: spec.brain_memory_id,
                 title: attention.title,
@@ -572,7 +572,6 @@ impl MaintenanceRunner {
                 super::retry::notify_push_gate_blocked(
                     &self.pool,
                     run_id,
-                    session_uuid,
                     workspace_id,
                     spec,
                     &reason,
@@ -667,29 +666,6 @@ async fn git_rev_parse_head(worktree: &Path) -> anyhow::Result<String> {
         .await?;
     ensure!(output.status.success(), "git rev-parse HEAD failed");
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-}
-
-async fn register_maintenance_session(pool: &Pool, job_id: i64) -> anyhow::Result<Uuid> {
-    let session_uuid = Uuid::new_v4();
-    let mut tx = pool.begin().await?;
-    sqlx::query(
-        "INSERT INTO claude_sessions (session_uuid, agent) VALUES ($1, 'claude-code')
-         ON CONFLICT (session_uuid) DO NOTHING",
-    )
-    .bind(session_uuid)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO brain_cognition_sessions (session_uuid, job_id, kind)
-         VALUES ($1, $2, 'maintenance')
-         ON CONFLICT (session_uuid) DO NOTHING",
-    )
-    .bind(session_uuid)
-    .bind(job_id)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(session_uuid)
 }
 
 #[derive(Deserialize)]

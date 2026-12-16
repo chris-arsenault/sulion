@@ -129,7 +129,8 @@ impl Reflection {
         let job =
             Arc::new(jobs::start(&pool, JOB_NAME, "Brain daily reflection", "items", None).await?);
         let job_id = job.id();
-        let cognition_session_uuid = register_cognition_session(&pool, job_id).await?;
+        let cognition_session_uuid =
+            crate::tenant::register_bot_session(&pool, job_id, "reflection").await?;
         tokio::spawn(async move {
             let outcome = self
                 .execute_job(&pool, job.clone(), cognition_session_uuid, &options)
@@ -157,7 +158,8 @@ impl Reflection {
         self.agent.verify_subscription().await?;
         let job =
             Arc::new(jobs::start(pool, JOB_NAME, "Brain daily reflection", "items", None).await?);
-        let cognition_session_uuid = register_cognition_session(pool, job.id()).await?;
+        let cognition_session_uuid =
+            crate::tenant::register_bot_session(pool, job.id(), "reflection").await?;
         let outcome = self
             .execute_job(pool, job.clone(), cognition_session_uuid, &options)
             .await;
@@ -235,29 +237,6 @@ fn build_brief(options: &ReflectionOptions, backfill: &BackfillStatus) -> String
         ),
         _ => daily,
     }
-}
-
-async fn register_cognition_session(pool: &Pool, job_id: i64) -> anyhow::Result<Uuid> {
-    let session_uuid = Uuid::new_v4();
-    let mut tx = pool.begin().await?;
-    sqlx::query(
-        "INSERT INTO claude_sessions (session_uuid, agent) VALUES ($1, 'claude-code')
-         ON CONFLICT (session_uuid) DO NOTHING",
-    )
-    .bind(session_uuid)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO brain_cognition_sessions (session_uuid, job_id, kind)
-         VALUES ($1, $2, 'reflection')
-         ON CONFLICT (session_uuid) DO NOTHING",
-    )
-    .bind(session_uuid)
-    .bind(job_id)
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(session_uuid)
 }
 
 async fn summarize_job(

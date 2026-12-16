@@ -183,6 +183,7 @@ pub async fn clear_manual_trigger(pool: &Pool, job_kind: &str) -> Result<(), Err
 }
 
 pub async fn list_recent_jobs(pool: &Pool, limit: i64) -> Result<Vec<CognitionJobView>, Error> {
+    // Only expose the registration for a visible job. Its transcript stays scoped.
     let rows: Vec<CognitionJobView> = sqlx::query_as(
         "SELECT j.id,
                 j.name,
@@ -199,7 +200,7 @@ pub async fn list_recent_jobs(pool: &Pool, limit: i64) -> Result<Vec<CognitionJo
                 (SELECT COUNT(*) FROM brain_episodes e WHERE e.reflection_job_id = j.id) AS episodes_written,
                 (SELECT COUNT(*) FROM brain_inquiries i WHERE i.reflection_job_id = j.id) AS inquiries_opened
            FROM ingest_jobs j
-           LEFT JOIN brain_cognition_sessions c ON c.job_id = j.id
+           LEFT JOIN public.brain_cognition_sessions c ON c.job_id = j.id
           WHERE j.name LIKE 'brain-%'
           ORDER BY j.started_at DESC
           LIMIT $1",

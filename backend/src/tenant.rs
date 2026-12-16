@@ -5,6 +5,25 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+/// Register the transcript before launch. The job and its tools keep the
+/// caller's scope, so reflection can still read and update personal memories.
+pub(crate) async fn register_bot_session(pool: &db::Pool, job_id: i64, kind: &str) -> Result<Uuid> {
+    Ok(sqlx::query_scalar(
+        "WITH bot AS (
+             INSERT INTO public.claude_sessions (session_uuid, agent, tenant_id)
+             VALUES (gen_random_uuid(), 'claude-code', 'sulion')
+             RETURNING session_uuid
+         )
+         INSERT INTO public.brain_cognition_sessions (session_uuid, job_id, kind)
+         SELECT session_uuid, $1, $2 FROM bot
+         RETURNING session_uuid",
+    )
+    .bind(job_id)
+    .bind(kind)
+    .fetch_one(pool)
+    .await?)
+}
+
 fn text<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     v[k].as_str().with_context(|| format!("missing {k}"))
 }

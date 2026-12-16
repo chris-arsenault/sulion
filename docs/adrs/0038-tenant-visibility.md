@@ -26,6 +26,13 @@ Normal Brain reflection and Retrieve indexing and search use the personal
 views. The tenant control channel has no separate search or recall API.
 Deploy the database and services together before running autonomous work.
 
+Built-in Brain and maintenance jobs register new transcripts in the
+`sulion` tenant before launch. Their tools still work on the operator's data.
+The job list shows the registration and results for each visible job.
+Maintenance alerts reference the run and worktree. Bot transcripts and
+their subagents stay out of personal history. Existing sessions keep their
+original ownership. Topic summaries already run without saving transcripts.
+
 The recipient controller grants cross-tenant mail to specific addresses.
 A reply in the other direction needs its own grant. Mail conveys no session
 or plan access. The consuming project decides scheduling and progress.
