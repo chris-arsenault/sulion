@@ -131,7 +131,7 @@ impl NodeRuntime {
                 let request: ResourceRequest = decode(request)?;
                 let session = crate::pty::read_meta(&self.pool, request.id).await?;
                 let (shell, args, agent) =
-                    self.resolve_launch(&upgrade_launch(session.as_ref()))?;
+                    self.resolve_launch(request.id, &upgrade_launch(session.as_ref()))?;
                 // Refusals ("already on the current toolset", "not live")
                 // are caller-actionable, not node malfunctions.
                 value(

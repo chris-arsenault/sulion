@@ -420,14 +420,30 @@ impl NodeControl {
     pub(crate) fn identity(&self) -> Option<&ControlIdentity> {
         self.identity.get()
     }
+}
 
+impl NodeControl {
     pub(crate) async fn receive_envelope(
-        &self,
+        self: &Arc<Self>,
         connection_id: Uuid,
         envelope: WireEnvelope,
     ) -> Result<(), NodeProtocolError> {
         self.validate_active(connection_id, &envelope).await?;
         match envelope.message_kind.as_str() {
+            "project.request" => {
+                let request = serde_json::from_value(envelope.payload)?;
+                let mut reply =
+                    WireEnvelope::new(envelope.node_id, envelope.boot_id, "project.result");
+                reply.request_id = Some(envelope.message_id);
+                // Keep reading the socket while the controller awaits SessionCreate on it.
+                let control = self.clone();
+                tokio::spawn(async move {
+                    let result =
+                        crate::project::dispatch(&control.store.pool, &control, request).await;
+                    reply.payload = json!(crate::correlate::ControlResponse::from(result));
+                    let _ = control.send_envelope(reply.node_id, reply).await;
+                });
+            }
             "node.heartbeat" => {
                 let payload: HeartbeatPayload = serde_json::from_value(envelope.payload)?;
                 let current = self

@@ -53,3 +53,4 @@ real alternative gets a sentence in the topic doc instead.
 | [0036](0036-autonomous-maintenance-bots.md) | Autonomous maintenance bots with mechanical push gate and Sulion notifications | Accepted | 2026-12-11 |
 | [0037](0037-session-topics.md) | Session topics for retrieval | Accepted | 2026-12-15 |
 | [0038](0038-controller-sessions-and-ownership.md) | Controller launches and session ownership | Accepted, amends 0035–0037 | 2026-12-16 |
+| [0039](0039-project-sessions.md) | Project sessions and role messages | Accepted, amends 0038 | 2026-12-16 |

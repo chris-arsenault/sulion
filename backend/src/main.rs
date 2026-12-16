@@ -72,9 +72,16 @@ async fn main() -> anyhow::Result<()> {
 
     if cfg.standalone_node.is_some() {
         let correlate_pool = pool.clone();
+        let controller = state.node_control.clone();
         let correlate_sock = cfg.correlate_sock_path.clone();
         tokio::spawn(async move {
-            if let Err(err) = sulion::correlate::run(correlate_pool, correlate_sock).await {
+            if let Err(err) = sulion::correlate::run_with_projects(
+                correlate_pool,
+                correlate_sock,
+                sulion::project::Link::Local(controller),
+            )
+            .await
+            {
                 tracing::error!(%err, "correlate socket exited");
             }
         });
@@ -242,6 +249,8 @@ async fn dispatch_cli(argv: &[std::ffi::OsString]) -> anyhow::Result<Option<i32>
         "workspace" => sulion::worktree::run_cli(args).await?,
         "retrieve" => sulion::retrieval_cli::run(args).await?,
         "code" => sulion::code_cli::run(args).await?,
+        "message" => sulion::message::cli(args).await?,
+        "project" => sulion::project::cli(args).await?,
         "plan" => sulion::plan_cli::run_plan(args).await?,
         "maintenance" => sulion::maintenance::report::run_cli(args).await?,
         "brain" => sulion::brain_cli::run(args).await?,
@@ -280,7 +289,7 @@ async fn dispatch_cli(argv: &[std::ffi::OsString]) -> anyhow::Result<Option<i32>
             .unwrap_or(1),
         "upload" => sulion::uploads::cli::run(args)?,
         "help" | "--help" | "-h" => {
-            println!("Sulion commands: plan, brain, maintenance, dataset, artifact, profile, debug, job, ci, conflict, upload, workspace, retrieve, code, activity, name, archive, postgres\nUse sulion dataset help for repository-owned requirements and design inventories.");
+            println!("Sulion commands: plan, project, message, brain, maintenance, dataset, artifact, profile, debug, job, ci, conflict, upload, workspace, retrieve, code, activity, name, archive, postgres\nUse sulion dataset help for repository-owned requirements and design inventories.");
             0
         }
         "activity" => sulion::plan_cli::run_activity(args).await?,

@@ -44,6 +44,9 @@ const RUNTIME_UPDATE_MAX_ATTEMPTS: usize = 20;
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum SocketMsg {
+    Project {
+        project: Box<crate::project::Request>,
+    },
     Control(Box<ControlMsg>),
     Runtime(RuntimeMsg),
     Correlate(CorrelateMsg),
@@ -78,6 +81,7 @@ pub struct ControlMsg {
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum ControlRequest {
+    Message(crate::message::Request),
     PlanStart {
         title: String,
         summary: String,
@@ -202,6 +206,31 @@ pub struct ControlResponse {
     pub error: Option<String>,
 }
 
+impl From<anyhow::Result<Value>> for ControlResponse {
+    fn from(result: anyhow::Result<Value>) -> Self {
+        match result {
+            Ok(data) => Self {
+                ok: true,
+                data: Some(data),
+                error: None,
+            },
+            Err(err) => Self {
+                ok: false,
+                data: None,
+                error: Some(err.to_string()),
+            },
+        }
+    }
+}
+
+impl ControlResponse {
+    fn line(&self) -> serde_json::Result<Vec<u8>> {
+        let mut encoded = serde_json::to_vec(self)?;
+        encoded.push(b'\n');
+        Ok(encoded)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeEvent {
@@ -231,6 +260,14 @@ fn transcript_agent(display_agent: &str) -> &str {
 /// Bind the socket and run an accept loop. The socket file is removed
 /// if it already exists (stale from a crashed prior instance).
 pub async fn run(pool: Pool, sock_path: PathBuf) -> anyhow::Result<()> {
+    run_with_projects(pool, sock_path, crate::project::Link::Unavailable).await
+}
+
+pub async fn run_with_projects(
+    pool: Pool,
+    sock_path: PathBuf,
+    projects: crate::project::Link,
+) -> anyhow::Result<()> {
     if sock_path.exists() {
         let _ = std::fs::remove_file(&sock_path);
     }
@@ -245,8 +282,9 @@ pub async fn run(pool: Pool, sock_path: PathBuf) -> anyhow::Result<()> {
         match listener.accept().await {
             Ok((stream, _)) => {
                 let pool = pool.clone();
+                let projects = projects.clone();
                 tokio::spawn(async move {
-                    if let Err(err) = handle_conn(&pool, stream).await {
+                    if let Err(err) = handle_conn(&pool, stream, projects).await {
                         tracing::warn!(%err, "correlate: handle_conn error");
                     }
                 });
@@ -259,7 +297,11 @@ pub async fn run(pool: Pool, sock_path: PathBuf) -> anyhow::Result<()> {
     }
 }
 
-async fn handle_conn(pool: &Pool, stream: UnixStream) -> anyhow::Result<()> {
+async fn handle_conn(
+    pool: &Pool,
+    stream: UnixStream,
+    projects: crate::project::Link,
+) -> anyhow::Result<()> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     let bytes_read = tokio::time::timeout(CORRELATE_IO_TIMEOUT, reader.read_line(&mut line))
@@ -283,22 +325,9 @@ async fn handle_conn(pool: &Pool, stream: UnixStream) -> anyhow::Result<()> {
             b"ok\n".to_vec()
         }
         SocketMsg::Control(msg) => {
-            let response = match dispatch_control(pool, *msg).await {
-                Ok(data) => ControlResponse {
-                    ok: true,
-                    data: Some(data),
-                    error: None,
-                },
-                Err(err) => ControlResponse {
-                    ok: false,
-                    data: None,
-                    error: Some(err.to_string()),
-                },
-            };
-            let mut encoded = serde_json::to_vec(&response)?;
-            encoded.push(b'\n');
-            encoded
+            ControlResponse::from(dispatch_control(pool, *msg).await).line()?
         }
+        SocketMsg::Project { project } => projects.call(pool, *project).await.line()?,
     };
 
     let _ = tokio::time::timeout(CORRELATE_IO_TIMEOUT, reader.get_mut().write_all(&response)).await;
@@ -444,6 +473,9 @@ async fn dispatch_pty_control(pool: &Pool, msg: ControlMsg) -> anyhow::Result<Va
             crate::activity::clear(pool, msg.pty_id).await?;
             Ok(serde_json::json!({ "cleared": true }))
         }
+        ControlRequest::Message(request) => {
+            crate::message::dispatch(pool, msg.pty_id, &repo_name, request).await
+        }
         ControlRequest::ActivityGet => {
             let activity: Option<crate::activity::ActivityRecord> = sqlx::query_as(
                 "SELECT pty_session_id, state, summary, reason, source, confidence, updated_at \
@@ -463,8 +495,6 @@ async fn dispatch_pty_control(pool: &Pool, msg: ControlMsg) -> anyhow::Result<Va
         ControlRequest::Brain(request) => {
             crate::brain::control::dispatch(pool, msg.pty_id, &repo_name, *request).await
         }
-        // Every remaining variant is an archive command; the helper refuses
-        // anything else, so a new non-archive variant cannot fall through.
         archive => dispatch_archive(pool, msg.pty_id, archive).await,
     }
 }
@@ -715,14 +745,17 @@ pub async fn send_agent_runtime(
     }
 }
 
+pub(crate) fn socket_path() -> PathBuf {
+    std::env::var_os("SULION_CORRELATE_SOCK")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/run/sulion/correlate.sock"))
+}
+
 pub(crate) async fn call(control: ControlRequest) -> anyhow::Result<ControlResponse> {
     let pty_id = std::env::var("SULION_PTY_ID")
         .map_err(|_| anyhow::anyhow!("SULION_PTY_ID is required inside a Sulion PTY"))?;
     let pty_id = Uuid::parse_str(&pty_id).map_err(|_| anyhow::anyhow!("invalid SULION_PTY_ID"))?;
-    let socket = std::env::var_os("SULION_CORRELATE_SOCK")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/run/sulion/correlate.sock"));
-    send_control(&socket, pty_id, control)
+    send_control(&socket_path(), pty_id, control)
         .await
         .map_err(Into::into)
 }
@@ -732,15 +765,28 @@ pub async fn send_control(
     pty_id: Uuid,
     control: ControlRequest,
 ) -> std::io::Result<ControlResponse> {
+    send_payload(
+        sock,
+        &ControlMsg {
+            pty_id,
+            control,
+            tenant: crate::tenant::selected(),
+        },
+        CONTROL_IO_TIMEOUT,
+    )
+    .await
+}
+
+pub(crate) async fn send_payload(
+    sock: &Path,
+    msg: &impl Serialize,
+    timeout: Duration,
+) -> io::Result<ControlResponse> {
     let mut stream = tokio::time::timeout(CONTROL_IO_TIMEOUT, UnixStream::connect(sock))
         .await
         .map_err(|_| control_timeout_error("connecting to control socket"))??;
-    let payload = serde_json::to_vec(&ControlMsg {
-        pty_id,
-        control,
-        tenant: crate::tenant::selected(),
-    })
-    .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+    let payload =
+        serde_json::to_vec(msg).map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
     tokio::time::timeout(CONTROL_IO_TIMEOUT, stream.write_all(&payload))
         .await
         .map_err(|_| control_timeout_error("writing control payload"))??;
@@ -749,7 +795,7 @@ pub async fn send_control(
         .map_err(|_| control_timeout_error("terminating control payload"))??;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    let read = tokio::time::timeout(CONTROL_IO_TIMEOUT, reader.read_line(&mut line))
+    let read = tokio::time::timeout(timeout, reader.read_line(&mut line))
         .await
         .map_err(|_| control_timeout_error("waiting for control response"))??;
     if read == 0 {
@@ -825,74 +871,4 @@ fn unexpected_ack_eof() -> io::Error {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fugu_binds_its_transcript_row_as_codex() {
-        // The PTY badge reads `fugu`, but the on-disk rollout is Codex-format,
-        // so the transcript row stays `codex` and never flaps against the
-        // ingester.
-        assert_eq!(transcript_agent("fugu"), "codex");
-        assert_eq!(transcript_agent("codex"), "codex");
-        assert_eq!(transcript_agent("claude-code"), "claude-code");
-    }
-
-    #[test]
-    /// The shape `hooks/session-start.sh` sends.
-    fn parse_correlate_msg() {
-        let pty = Uuid::new_v4();
-        let session = Uuid::new_v4();
-        let json =
-            format!(r#"{{"pty_id":"{pty}","session_uuid":"{session}","agent":"claude-code"}}"#);
-        let parsed: CorrelateMsg = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.pty_id, pty);
-        assert_eq!(parsed.session_uuid, session);
-        assert_eq!(parsed.agent, "claude-code");
-    }
-
-    #[test]
-    /// The shape a hook from before the rename sends. A node releases on its own
-    /// timer, so this has to keep parsing until no old hook can still be running.
-    fn parse_correlate_msg_from_a_pre_rename_hook() {
-        let pty = Uuid::new_v4();
-        let session = Uuid::new_v4();
-        let json = format!(r#"{{"pty_id":"{pty}","claude_session_uuid":"{session}"}}"#);
-        let parsed: CorrelateMsg = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.pty_id, pty);
-        assert_eq!(parsed.session_uuid, session);
-        assert_eq!(parsed.agent, "claude-code");
-    }
-
-    #[test]
-    fn parse_runtime_msg() {
-        let pty = Uuid::new_v4();
-        let json = format!(r#"{{"pty_id":"{pty}","agent":"codex","event":"running"}}"#);
-        let parsed: SocketMsg = serde_json::from_str(&json).unwrap();
-        match parsed {
-            SocketMsg::Runtime(msg) => {
-                assert_eq!(msg.pty_id, pty);
-                assert_eq!(msg.agent, "codex");
-                assert!(matches!(msg.event, RuntimeEvent::Running));
-                assert_eq!(msg.exit_code, None);
-            }
-            SocketMsg::Correlate(_) => panic!("parsed runtime as correlate"),
-            SocketMsg::Control(_) => panic!("parsed runtime as control"),
-        }
-    }
-
-    #[test]
-    fn parse_control_msg() {
-        let raw = r#"{"pty_id":"00000000-0000-0000-0000-000000000001","control":{"command":"activity_set","state":"working","summary":"schema","reason":null}}"#;
-        let msg: SocketMsg = serde_json::from_str(raw).unwrap();
-        assert!(matches!(
-            msg,
-            SocketMsg::Control(msg) if matches!(msg.control,
-                ControlRequest::ActivitySet {
-                    state: crate::activity::ActivityState::Working,
-                    ..
-                }
-            )
-        ));
-    }
-}
+mod tests;

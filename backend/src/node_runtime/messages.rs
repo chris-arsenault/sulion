@@ -17,6 +17,9 @@ pub enum SessionLaunch {
         agent: String,
         resume_session_uuid: Option<Uuid>,
     },
+    Project {
+        assignment: Box<crate::project::Assignment>,
+    },
     Background {
         job: Box<crate::background::Job>,
     },

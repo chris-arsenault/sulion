@@ -10,7 +10,7 @@ use crate::db::Pool;
 
 #[derive(Clone)]
 pub(crate) struct NodeStore {
-    pool: Pool,
+    pub(super) pool: Pool,
     heartbeat_timeout_seconds: i64,
 }
 

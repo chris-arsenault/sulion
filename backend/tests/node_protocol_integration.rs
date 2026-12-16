@@ -1274,3 +1274,6 @@ async fn http_clients_pin_the_control_certificate_including_the_deployed_ca_flag
         "a mismatched pin must refuse the connection"
     );
 }
+
+#[path = "node_protocol_integration/project.rs"]
+mod project;

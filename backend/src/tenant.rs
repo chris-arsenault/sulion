@@ -103,6 +103,7 @@ pub(crate) async fn control_scope(
             | PlanDiagramList
             | ArchiveList { .. }
             | ArchiveStatus
+            | Message(crate::message::Request::List { .. })
             | Brain(_) => {}
             _ => anyhow::bail!("tenant overrides are for reads only"),
         }

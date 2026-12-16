@@ -405,7 +405,8 @@ impl NodeRuntime {
             }
             None => workspace.path.clone(),
         };
-        let (shell, args, initial_agent) = self.resolve_launch(&request.launch)?;
+        let (shell, args, initial_agent) =
+            self.resolve_launch(request.session_id, &request.launch)?;
         let meta_repo = request.meta_repo.map(|group| PtyMetaRepoMetadata {
             id: group.id,
             name: group.name,
@@ -436,9 +437,28 @@ impl NodeRuntime {
 
     fn resolve_launch(
         &self,
+        id: Uuid,
         launch: &SessionLaunch,
     ) -> Result<(PathBuf, Vec<String>, Option<String>), RuntimeError> {
         match launch {
+            SessionLaunch::Project { assignment } => {
+                let (agent, command) = project_command(id, assignment);
+                #[cfg(feature = "integration-tests")]
+                let command = {
+                    let dir = shell_quote(&self.repos_root);
+                    let cmd = command.replacen(
+                        &shell_quote(&crate::agent::binary_path()),
+                        &format!("{dir}/sulion"),
+                        1,
+                    );
+                    format!("export SULION_REAL_CLAUDE={dir}/fixture SULION_REAL_CODEX={dir}/fixture SULION_CODEX_SESSIONS={dir}/sessions SULION_CORRELATE_SOCK={dir}/fixture.sock SULION_RETRIEVAL_URL=http://127.0.0.1:1\n{cmd} 2>{dir}/{id}.err")
+                };
+                Ok((
+                    "/bin/bash".into(),
+                    vec!["-c".into(), command],
+                    Some(agent.as_str().into()),
+                ))
+            }
             SessionLaunch::Background { .. } => {
                 unreachable!("finite launch handled by run_background")
             }
@@ -564,6 +584,38 @@ fn upgrade_launch(session: Option<&PtyMetadata>) -> SessionLaunch {
         agent: agent.as_str().into(),
         resume_session_uuid,
     }
+}
+
+fn project_command(id: Uuid, task: &crate::project::Assignment) -> (AgentType, String) {
+    use crate::project::Harness;
+    let instructions = format!("Role: {}\n{}", task.role, task.instructions);
+    let session = id.to_string();
+    let prompt = format!("{instructions}\n\nAssignment:\n{}", task.assignment);
+    let (agent, args) = match task.agent {
+        Harness::Claude => (
+            AgentType::Claude,
+            vec![
+                "--print",
+                "--model",
+                "sonnet",
+                "--dangerously-skip-permissions",
+                "--session-id",
+                &session,
+                "--append-system-prompt",
+                &instructions,
+                "--",
+                &task.assignment,
+            ],
+        ),
+        Harness::Codex => (
+            AgentType::Codex,
+            vec!["--yolo", "exec", "--model", "gpt-6-astra", "--", &prompt],
+        ),
+    };
+    (
+        agent,
+        format!("exec {} </dev/null", launcher_command(agent, &args)),
+    )
 }
 
 fn agent_launch_command(
