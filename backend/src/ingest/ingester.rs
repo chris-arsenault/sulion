@@ -219,15 +219,8 @@ impl Ingester {
 
     async fn ingest_loop(&self, pool: &Pool, cfg: &IngesterConfig) {
         let mut last_heartbeat = Instant::now();
-        let mut registration = Instant::now();
 
         loop {
-            if Instant::now() >= registration {
-                registration = Instant::now() + Duration::from_secs(10);
-                if let Err(err)=sqlx::query("INSERT INTO tenant_ingest_heartbeat(checked_at) VALUES(now()) ON CONFLICT(singleton) DO UPDATE SET checked_at=now()").execute(pool).await {
-                    tracing::warn!(%err,"cannot advertise tenant ingestion");
-                }
-            }
             self.last_tick_started_at_unix
                 .store(Utc::now().timestamp(), Ordering::Relaxed);
             let mut backlogged = false;

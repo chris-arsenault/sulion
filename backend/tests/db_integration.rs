@@ -128,8 +128,7 @@ async fn tenant_visibility_survives_normal_ingest_and_replay() -> anyhow::Result
     reset_schema(&storage).await;
     db::run_migrations(&storage).await?;
     sqlx::raw_sql("INSERT INTO tenants VALUES ('team'),('resident');
-        INSERT INTO tenant_members(tenant_id,member,controller) VALUES ('team','pm',true),('team','engine',false),('resident','eve',true);
-        INSERT INTO tenant_ingest_heartbeat(checked_at) VALUES(now())").execute(&storage).await?;
+        INSERT INTO tenant_members(tenant_id,member,controller) VALUES ('team','pm',true),('team','engine',false),('resident','eve',true)").execute(&storage).await?;
     let human = db::scoped(&storage, "personal").await?;
     let team = db::scoped(&storage, "team").await?;
     let resident = db::scoped(&storage, "resident").await?;
@@ -143,6 +142,8 @@ async fn tenant_visibility_survives_normal_ingest_and_replay() -> anyhow::Result
     let pm = key("pm").await?;
     let engine = key("engine").await?;
     let eve = key("eve").await?;
+    let added = tenant::dispatch(&human, pm, json!({"op":"add","member":"engine"})).await?;
+    assert_eq!(added["identity"], json!(engine));
     let run = tenant::dispatch(
         &human,
         pm,
@@ -164,16 +165,22 @@ async fn tenant_visibility_survives_normal_ingest_and_replay() -> anyhow::Result
     assert!(tenant::dispatch(
         &human,
         pm,
-        json!({"op":"finish","id":parallel["id"],"status":"aborted","output":""})
+        json!({"op":"finish","id":parallel["id"],"status":"aborted"})
     )
     .await
     .is_err());
     tenant::dispatch(
         &human,
         eve,
-        json!({"op":"finish","id":parallel["id"],"status":"completed","output":""}),
+        json!({"op":"finish","id":parallel["id"],"status":"completed"}),
     )
     .await?;
+    // Neither a failed cross-tenant request nor a successful one can change
+    // the personal pool's visibility after the transaction ends.
+    let visible: i64 = sqlx::query_scalar("SELECT count(*) FROM tenant_runs")
+        .fetch_one(&human)
+        .await?;
+    assert_eq!(visible, 0);
     let files = tempfile::tempdir()?;
     let base = files.path();
     let root = Uuid::new_v4();
@@ -215,6 +222,22 @@ async fn tenant_visibility_survives_normal_ingest_and_replay() -> anyhow::Result
     assert!(tenant::dispatch(&human, eve, bind.clone()).await.is_err());
     tenant::dispatch(&human, pm, bind.clone()).await?;
     tenant::dispatch(&human, pm, bind).await?;
+    assert!(sulion::correlate::apply(
+        &human,
+        &sulion::correlate::CorrelateMsg {
+            pty_id: pty,
+            session_uuid: root,
+            agent: "codex".into(),
+        },
+    )
+    .await
+    .is_err());
+    let current: Uuid =
+        sqlx::query_scalar("SELECT current_session_uuid FROM pty_sessions WHERE id=$1")
+            .bind(pty)
+            .fetch_one(&human)
+            .await?;
+    assert_eq!(current, ordinary);
     let claude = Uuid::new_v4();
     let unbound = Uuid::new_v4();
     let dir = base.join("no-claude/example");
@@ -232,7 +255,7 @@ async fn tenant_visibility_survives_normal_ingest_and_replay() -> anyhow::Result
     tenant::dispatch(
         &human,
         pm,
-        json!({"op":"finish","id":run["id"],"status":"interrupted","output":""}),
+        json!({"op":"finish","id":run["id"],"status":"interrupted"}),
     )
     .await?;
     assert!(tenant::dispatch(

@@ -42,6 +42,8 @@ export function stopGroup({pid,stamp}) {
 }
 
 export async function launch(owner,{member,model,cwd,prompt,onStart,onLine}) {
+  // A personal SessionStart hook could claim the UUID before the run binds it.
+  if(process.env.SULION_PTY_ID)throw Error('Run autonomous dispatch outside a personal Sulion terminal')
   cwd=realpathSync(cwd)
   const agent=model.startsWith('gpt-')?'codex':'claude'
   const args=agent==='codex'?['exec','--json','--model',model,'-']:
@@ -83,6 +85,7 @@ export async function launch(owner,{member,model,cwd,prompt,onStart,onLine}) {
     return output
   } finally {
     if(task)stopGroup(task)
-    await request(owner,'finish',{id,status,output})
+    // Older control servers require this field. Keep the log with the caller.
+    await request(owner,'finish',{id,status,output:''})
   }
 }

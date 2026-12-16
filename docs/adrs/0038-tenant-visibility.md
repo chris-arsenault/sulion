@@ -4,14 +4,18 @@ Accepted 2026-12-16
 
 A project or an individual agent can own a tenant. Existing sessions belong
 to personal. The normal application connects with the personal search path.
-Each tenant service connection pins its tenant and uses the same PostgreSQL
-views. Direct reads of derived data resolve through the owning session.
+Plans use a connection pool pinned to their tenant. Mail and run requests
+set the tenant for one transaction and use the same scoped PostgreSQL views.
+Direct reads of derived data resolve through the owning session.
 Migrations and the ingester work across the underlying tables. Add a scoped
 view for every new data table and update affected views on column changes.
 These application visibility rules assume trusted SQL.
 
 Register a run on the local control socket before starting the ordinary
-signed-in CLI. After the first registered run, a newly ingested Claude or
+signed-in CLI. Dispatch runs outside personal terminals because an inherited
+SessionStart hook could claim the UUID first.
+
+After the first registered run, a newly ingested Claude or
 Codex transcript starts with null ownership unless Sulion already knows
 its owner. The existing terminal correlation, registered run or parent
 session supplies that owner. A delayed bind can resolve an ended run.
