@@ -283,6 +283,7 @@ async fn run_reflect(mut args: Vec<String>, json: bool) -> anyhow::Result<i32> {
     if let Some(db_url) = db_url {
         let pool = crate::db::connect(&db_url).await?;
         crate::db::run_migrations(&pool).await?;
+        let pool = crate::db::scoped(&pool, "personal").await?;
         let runner = Reflection::from_env()?;
         let summary = runner.run_now(&pool, options).await?;
         display::print_formatted("reflect", &serde_json::to_value(summary)?, json)?;

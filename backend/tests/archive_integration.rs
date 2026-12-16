@@ -812,7 +812,64 @@ async fn durable_dump_uploads_when_a_matching_pg_dump_is_available() {
         );
         return;
     }
+    sqlx::raw_sql("INSERT INTO tenants VALUES ('test_export');
+        INSERT INTO tenant_members (tenant_id,member) VALUES('test_export','example');
+        INSERT INTO tenant_messages(id,thread,sender_tenant,sender,recipient_tenant,recipient,body)
+        VALUES(gen_random_uuid(),gen_random_uuid(),'test_export','example','test_export','example','private-mail-marker');
+        INSERT INTO claude_sessions(session_uuid,tenant_id,agent,project_hash)
+        VALUES(gen_random_uuid(),'test_export','claude','private-project-marker')")
+        .execute(&pool).await.unwrap();
     let dump = archive::dump::dump_durable_tables(&fx.store(), &test_db_url().unwrap())
+        .await
+        .unwrap();
+    let local = tempfile::NamedTempFile::new().unwrap();
+    fx.store()
+        .get_to_file(&dump.key, local.path())
+        .await
+        .unwrap();
+    let data = zstd::decode_all(std::fs::File::open(local.path()).unwrap()).unwrap();
+    let sql = String::from_utf8(data).unwrap();
+    assert!(sql.contains("COPY public.claude_sessions"));
+    assert!(!sql.contains("private-project-marker") && !sql.contains("private-mail-marker"));
+    // Exercise the same restore path documented for an empty instance.
+    let url = test_db_url().unwrap();
+    let (prefix, _) = url.rsplit_once('/').unwrap();
+    sqlx::query("CREATE DATABASE restored_personal")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let destination = format!("{prefix}/restored_personal");
+    let restore = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(restore.path(), sql).unwrap();
+    let result = std::process::Command::new("psql")
+        .args([
+            "-X",
+            "-q",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-d",
+            &destination,
+            "-f",
+        ])
+        .arg(restore.path())
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let restored = db::connect(&destination).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM tenants")
+            .fetch_one(&restored)
+            .await
+            .unwrap(),
+        1
+    );
+    restored.close().await;
+    sqlx::query("DROP DATABASE restored_personal")
+        .execute(&pool)
         .await
         .unwrap();
     assert!(dump.key.starts_with("db/sulion-durable-"));

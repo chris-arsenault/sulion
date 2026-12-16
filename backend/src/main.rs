@@ -32,8 +32,9 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("jwt auth explicitly disabled for development/test role");
     }
 
-    let pool = db::connect(&cfg.db_url).await?;
-    db::run_migrations(&pool).await?;
+    let storage = db::connect(&cfg.db_url).await?;
+    db::run_migrations(&storage).await?;
+    let pool = db::scoped(&storage, "personal").await?;
     tracing::info!("migrations applied");
 
     let ingester = std::sync::Arc::new(Ingester::new());
@@ -79,7 +80,7 @@ async fn main() -> anyhow::Result<()> {
         });
         tokio::spawn(run_ingester_supervisor(
             ingester.clone(),
-            pool.clone(),
+            storage,
             ingester_cfg,
         ));
     }

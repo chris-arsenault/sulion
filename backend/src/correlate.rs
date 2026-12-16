@@ -76,6 +76,9 @@ pub struct ControlMsg {
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum ControlRequest {
+    Tenant {
+        request: Value,
+    },
     PlanStart {
         title: String,
         summary: String,
@@ -300,6 +303,9 @@ async fn handle_conn(pool: &Pool, stream: UnixStream) -> anyhow::Result<()> {
 }
 
 async fn dispatch_control(pool: &Pool, msg: ControlMsg) -> anyhow::Result<Value> {
+    if let ControlRequest::Tenant { request } = &msg.control {
+        return crate::tenant::dispatch(pool, msg.pty_id, request.clone()).await;
+    }
     if let ControlRequest::AntigravityStatus {
         session_uuid,
         activity,
@@ -524,6 +530,17 @@ async fn dispatch_archive(
 /// Apply a correlation to the database. Idempotent and race-tolerant:
 /// the ingester or the hook might arrive first; both upsert.
 pub async fn apply(pool: &Pool, msg: &CorrelateMsg) -> anyhow::Result<()> {
+    // A human SessionStart may arrive after an unclaimed transcript was read.
+    // Resolve it only for a real PTY visible in this service pool.
+    sqlx::query(
+        "UPDATE public.claude_sessions SET tenant_id=sulion_tenant()
+       WHERE session_uuid=$1 AND tenant_id IS NULL AND parent_session_uuid IS NULL
+       AND EXISTS(SELECT FROM pty_sessions WHERE id=$2 AND state='live')",
+    )
+    .bind(msg.session_uuid)
+    .bind(msg.pty_id)
+    .execute(pool)
+    .await?;
     // Upsert agent session with the pty linkage.
     sqlx::query(
         "INSERT INTO claude_sessions (session_uuid, agent, pty_session_id) \
