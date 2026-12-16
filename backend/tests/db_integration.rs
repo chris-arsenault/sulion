@@ -118,7 +118,7 @@ async fn tenant_visibility_survives_normal_ingest_and_replay() -> anyhow::Result
     use serde_json::json;
     use sulion::{
         ingest::{Ingester, IngesterConfig},
-        tenant,
+        plans,
     };
     use uuid::Uuid;
     let Some(url) = test_db_url() else {
@@ -127,60 +127,23 @@ async fn tenant_visibility_survives_normal_ingest_and_replay() -> anyhow::Result
     let storage = db::connect(&url).await?;
     reset_schema(&storage).await;
     db::run_migrations(&storage).await?;
-    sqlx::raw_sql("INSERT INTO tenants VALUES ('team'),('resident');
-        INSERT INTO tenant_members(tenant_id,member,controller) VALUES ('team','pm',true),('team','engine',false),('resident','eve',true)").execute(&storage).await?;
+    // Existing runs must stay isolated after the old socket protocol is removed.
+    sqlx::raw_sql(
+        "INSERT INTO tenants VALUES ('team'),('resident');
+         INSERT INTO tenant_members(tenant_id,member) VALUES ('team','engine')",
+    )
+    .execute(&storage)
+    .await?;
+    let run: Uuid = sqlx::query_scalar(
+        "INSERT INTO tenant_runs(id,tenant_id,member,cwd,model,ended_at)
+         VALUES(gen_random_uuid(),'team','engine','/example/work','astra',now()) RETURNING id",
+    )
+    .fetch_one(&storage)
+    .await?;
     let human = db::scoped(&storage, "personal").await?;
     let team = db::scoped(&storage, "team").await?;
     let resident = db::scoped(&storage, "resident").await?;
     assert!(db::scoped(&storage, "unknown").await.is_err());
-    let key = |name: &'static str| async {
-        sqlx::query_scalar::<_, Uuid>("SELECT identity FROM public.tenant_members WHERE member=$1")
-            .bind(name.to_owned())
-            .fetch_one(&storage)
-            .await
-    };
-    let pm = key("pm").await?;
-    let engine = key("engine").await?;
-    let eve = key("eve").await?;
-    let added = tenant::dispatch(&human, pm, json!({"op":"add","member":"engine"})).await?;
-    assert_eq!(added["identity"], json!(engine));
-    let run = tenant::dispatch(
-        &human,
-        pm,
-        json!({"op":"begin","member":"engine","cwd":"/example/work","model":"astra"}),
-    )
-    .await?;
-    assert!(
-        tenant::dispatch(&human, eve, json!({"op":"observe","id":run["id"]}))
-            .await
-            .is_err()
-    );
-    // The directory isn't an ownership key or a scheduling restriction.
-    let parallel = tenant::dispatch(
-        &human,
-        eve,
-        json!({"op":"begin","member":"eve","cwd":"/example/work","model":"sonnet"}),
-    )
-    .await?;
-    assert!(tenant::dispatch(
-        &human,
-        pm,
-        json!({"op":"finish","id":parallel["id"],"status":"aborted"})
-    )
-    .await
-    .is_err());
-    tenant::dispatch(
-        &human,
-        eve,
-        json!({"op":"finish","id":parallel["id"],"status":"completed"}),
-    )
-    .await?;
-    // Neither a failed cross-tenant request nor a successful one can change
-    // the personal pool's visibility after the transaction ends.
-    let visible: i64 = sqlx::query_scalar("SELECT count(*) FROM tenant_runs")
-        .fetch_one(&human)
-        .await?;
-    assert_eq!(visible, 0);
     let files = tempfile::tempdir()?;
     let base = files.path();
     let root = Uuid::new_v4();
@@ -218,10 +181,11 @@ async fn tenant_visibility_survives_normal_ingest_and_replay() -> anyhow::Result
         },
     )
     .await?;
-    let bind = json!({"op":"bind","agent":"codex","session":root,"id":run["id"]});
-    assert!(tenant::dispatch(&human, eve, bind.clone()).await.is_err());
-    tenant::dispatch(&human, pm, bind.clone()).await?;
-    tenant::dispatch(&human, pm, bind).await?;
+    sqlx::query("UPDATE claude_sessions SET tenant_run_id=$1 WHERE session_uuid=$2")
+        .bind(run)
+        .bind(root)
+        .execute(&storage)
+        .await?;
     assert!(sulion::correlate::apply(
         &human,
         &sulion::correlate::CorrelateMsg {
@@ -246,25 +210,13 @@ async fn tenant_visibility_survives_normal_ingest_and_replay() -> anyhow::Result
         let line = json!({"sessionId":session,"type":"user","cwd":"/a/different/directory","timestamp":"2000-01-01T00:00:00Z","uuid":Uuid::new_v4(),"message":{"role":"user","content":"tenant-only"}});
         std::fs::write(dir.join(format!("{session}.jsonl")), format!("{line}\n"))?;
     }
-    tenant::dispatch(
-        &human,
-        pm,
-        json!({"op":"bind","agent":"claude","session":claude,"id":run["id"]}),
+    sqlx::query(
+        "INSERT INTO claude_sessions(session_uuid,agent,tenant_run_id) VALUES($1,'claude',$2)",
     )
+    .bind(claude)
+    .bind(run)
+    .execute(&storage)
     .await?;
-    tenant::dispatch(
-        &human,
-        pm,
-        json!({"op":"finish","id":run["id"],"status":"interrupted"}),
-    )
-    .await?;
-    assert!(tenant::dispatch(
-        &human,
-        run["id"].as_str().unwrap().parse()?,
-        json!({"op":"who"})
-    )
-    .await
-    .is_err());
     for _ in 0..2 {
         Ingester::new().tick(&storage, &cfg).await?;
     }
@@ -318,52 +270,12 @@ async fn tenant_visibility_survives_normal_ingest_and_replay() -> anyhow::Result
             assert_eq!(hits, expected);
         }
     }
-    assert!(
-        tenant::dispatch(&human, Uuid::new_v4(), json!({"op":"messages"}))
-            .await
-            .is_err()
-    );
-    let msg =
-        tenant::dispatch(&human, pm, json!({"op":"send","to":"engine","body":"test"})).await?;
-    let restarted = db::scoped(&storage, "personal").await?;
-    let inbox =
-        tenant::dispatch(&restarted, engine, json!({"op":"messages","unread":true})).await?;
-    assert_eq!(inbox[0]["id"], msg["id"]);
-    let reply = tenant::dispatch(
-        &human,
-        engine,
-        json!({"op":"send","to":"pm","reply":msg["id"],"body":"ok"}),
-    )
-    .await?;
-    assert_eq!(reply["thread"], msg["thread"]);
-    assert!(
-        tenant::dispatch(&human, eve, json!({"op":"read","id":msg["id"]}))
-            .await
-            .is_err()
-    );
-    let send = json!({"op":"send","tenant":"resident","to":"eve","body":"a sound"});
-    assert!(tenant::dispatch(&human, pm, send.clone()).await.is_err());
-    tenant::dispatch(
-        &human,
-        eve,
-        json!({"op":"allow","fromTenant":"team","from":"pm","to":"eve"}),
-    )
-    .await?;
-    tenant::dispatch(&human, pm, send).await?;
-    assert_eq!(
-        tenant::dispatch(&human, eve, json!({"op":"messages"}))
-            .await?
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    let plan=tenant::dispatch(&human,pm,json!({"op":"createPlan","plan":{"repo_name":"example","title":"goal","phases":[{"title":"work"}]}})).await?;
-    assert!(
-        tenant::dispatch(&human, eve, json!({"op":"plan","id":plan["id"]}))
-            .await
-            .is_err()
-    );
-    assert!(sulion::plans::list_open_summaries(&human).await?.is_empty());
+    let input = serde_json::from_value(json!({
+        "repo_name":"example", "title":"goal", "phases":[{"title":"work"}],
+        "attach_current_pty":false
+    }))?;
+    let plan = plans::create(&team, input, &plans::PlanActor::user()).await?;
+    assert!(plans::get(&resident, plan.id).await.is_err());
+    assert!(plans::list_open_summaries(&human).await?.is_empty());
     Ok(())
 }

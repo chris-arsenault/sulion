@@ -22,7 +22,7 @@ use tokio::net::TcpListener;
 use tokio::process::Command;
 use uuid::Uuid;
 
-use crate::agent::subscription::{ClaudeCode, PrintInput, BOT_MODEL_ARGS};
+use crate::agent::subscription::{register_bot_session, ClaudeCode, PrintInput, BOT_MODEL_ARGS};
 use crate::db::Pool;
 use crate::devenv::launcher::container_name_for;
 use crate::devenv::link::DEFAULT_IDENT;
@@ -369,7 +369,7 @@ async fn execute_investigation(
         )
         .await?,
     );
-    let session_uuid = crate::tenant::register_bot_session(pool, job.id(), "investigation").await?;
+    let session_uuid = register_bot_session(pool, job.id(), "investigation").await?;
     let _ = inquiries::update(
         pool,
         inquiry.id,
@@ -487,7 +487,7 @@ async fn run_mcp_only_job(
     extra_tools: &[&str],
 ) -> anyhow::Result<()> {
     let job = Arc::new(jobs::start(pool, job_name, job_title, "items", None).await?);
-    let session_uuid = crate::tenant::register_bot_session(pool, job.id(), cognition_kind).await?;
+    let session_uuid = register_bot_session(pool, job.id(), cognition_kind).await?;
 
     let mcp = BrainMcp::new(pool.clone(), actor)
         .with_job_handle(job.clone())

@@ -34,7 +34,7 @@ use tokio::net::TcpListener;
 use tokio::process::Command;
 use uuid::Uuid;
 
-use crate::agent::subscription::BOT_MODEL_ARGS;
+use crate::agent::subscription::{register_bot_session, BOT_MODEL_ARGS};
 use crate::db::Pool;
 use crate::devenv::launcher::container_name_for;
 use crate::devenv::link::DEFAULT_IDENT;
@@ -213,8 +213,7 @@ impl MaintenanceRunner {
             Some(1),
         )
         .await?;
-        let session_uuid =
-            crate::tenant::register_bot_session(&self.pool, job.id(), "maintenance").await?;
+        let session_uuid = register_bot_session(&self.pool, job.id(), "maintenance").await?;
 
         sqlx::query(
             "INSERT INTO maintenance_runs (

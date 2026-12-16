@@ -18,7 +18,7 @@ use super::activity::{self, BackfillStatus, BACKFILL_SLICE_DAYS, DAILY_WINDOW_DA
 use super::mcp::{BrainMcp, RetrievalEndpoint};
 
 mod claude;
-use crate::agent::subscription::ClaudeCode;
+use crate::agent::subscription::{register_bot_session, ClaudeCode};
 
 const JOB_NAME: &str = "brain-reflection";
 static REFLECTION_LOCK: LazyLock<PgAdvisoryLock> =
@@ -129,8 +129,7 @@ impl Reflection {
         let job =
             Arc::new(jobs::start(&pool, JOB_NAME, "Brain daily reflection", "items", None).await?);
         let job_id = job.id();
-        let cognition_session_uuid =
-            crate::tenant::register_bot_session(&pool, job_id, "reflection").await?;
+        let cognition_session_uuid = register_bot_session(&pool, job_id, "reflection").await?;
         tokio::spawn(async move {
             let outcome = self
                 .execute_job(&pool, job.clone(), cognition_session_uuid, &options)
@@ -158,8 +157,7 @@ impl Reflection {
         self.agent.verify_subscription().await?;
         let job =
             Arc::new(jobs::start(pool, JOB_NAME, "Brain daily reflection", "items", None).await?);
-        let cognition_session_uuid =
-            crate::tenant::register_bot_session(pool, job.id(), "reflection").await?;
+        let cognition_session_uuid = register_bot_session(pool, job.id(), "reflection").await?;
         let outcome = self
             .execute_job(pool, job.clone(), cognition_session_uuid, &options)
             .await;

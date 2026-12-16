@@ -52,7 +52,6 @@ pub mod secret_pty;
 pub mod service;
 pub mod session_topics;
 pub mod submitted_prompts;
-pub mod tenant;
 pub mod uploads;
 pub mod workspace;
 pub mod worktree;
