@@ -411,23 +411,31 @@ impl NodeRuntime {
             id: group.id,
             name: group.name,
         });
+        let phase = match &request.launch {
+            SessionLaunch::Project { assignment } => assignment.phase_id,
+            _ => None,
+        };
         let metadata = self
             .pty
-            .spawn(SpawnParams {
-                id: Some(request.session_id),
-                node_id: Some(self.node_id),
-                node_boot_id: Some(self.boot_id),
-                repo: request.repo,
-                working_dir,
-                workspace: Some(pty_workspace_metadata(&workspace)),
-                meta_repo,
-                additional_repo_roots,
-                shell,
-                args,
-                cols: request.cols,
-                rows: request.rows,
-                initial_agent_runtime_agent: initial_agent,
-            })
+            .spawn_with_options(
+                SpawnParams {
+                    id: Some(request.session_id),
+                    node_id: Some(self.node_id),
+                    node_boot_id: Some(self.boot_id),
+                    repo: request.repo,
+                    working_dir,
+                    workspace: Some(pty_workspace_metadata(&workspace)),
+                    meta_repo,
+                    additional_repo_roots,
+                    shell,
+                    args,
+                    cols: request.cols,
+                    rows: request.rows,
+                    initial_agent_runtime_agent: initial_agent,
+                },
+                true,
+                phase,
+            )
             .await?;
         self.workspace_state
             .bind_created_session(workspace.id, metadata.id)

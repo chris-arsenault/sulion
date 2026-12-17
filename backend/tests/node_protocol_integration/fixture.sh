@@ -15,9 +15,12 @@ pty = os.environ["SULION_PTY_ID"]
 s.sendall(json.dumps(dict(pty_id=pty,session_uuid=pty,agent="claude-code")).encode()+b"\n")
 assert s.recv(10) == b"ok\n"
 PY
+    "$root/sulion" plan start "Fixture work" --phase "Check the game"
+    "$root/sulion" plan phase assign 1 engine
     "$root/sulion" message send engine handoff
 else
     [[ "$*" == *"exec --model gpt-6-astra"* ]]
+    "$root/sulion" plan --json current > "$root/attached.json"
     exec 4>>"$root/sessions/rollout-2026-12-16T01-53-43-$SULION_PTY_ID.jsonl"
     exec sleep 20
 fi

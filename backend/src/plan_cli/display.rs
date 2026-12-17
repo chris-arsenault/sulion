@@ -16,6 +16,10 @@ pub(super) fn plan_confirmation(request: &ControlRequest) -> Option<String> {
             ..
         } => match input.status.as_deref() {
             Some(status) => format!("Set phase {phase_reference} to {status}"),
+            None if input.assigned_role.is_some() => format!(
+                "Assigned phase {phase_reference} to {}",
+                input.assigned_role.as_deref().unwrap_or_default()
+            ),
             None => format!("Updated phase {phase_reference}"),
         },
         ControlRequest::PlanUpdate { input, .. } => match input.status.as_deref() {
@@ -149,6 +153,9 @@ pub(crate) fn print_plan_data(data: &Value, full_guidance: bool) {
                     .map(|note| format!(" — {note}"))
                     .unwrap_or_default()
             );
+            if let Some(role) = phase["assigned_role"].as_str() {
+                println!("     Assigned to {role}");
+            }
             let phase_id = phase["id"].as_str().unwrap_or("");
             if full_guidance {
                 if let Some(url) = phase["url"].as_str() {

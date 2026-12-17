@@ -464,6 +464,21 @@ fn parse_phase_request(args: &mut Vec<String>) -> anyhow::Result<ControlRequest>
                 },
             })
         }
+        "assign" => {
+            let plan_id = take_uuid_option(args, "--plan")?;
+            let phase_reference =
+                take_positional(args).ok_or_else(|| anyhow!("phase id or position is required"))?;
+            let role = take_positional(args).ok_or_else(|| anyhow!("role is required"))?;
+            reject_unknown_options(args)?;
+            Ok(ControlRequest::PlanUpdatePhase {
+                plan_id,
+                phase_reference,
+                input: UpdatePhaseInput {
+                    assigned_role: Some(role),
+                    ..Default::default()
+                },
+            })
+        }
         "set" | "update" => {
             let status_option = take_option(args, "--status")?;
             let plan_id = take_uuid_option(args, "--plan")?;
@@ -486,6 +501,7 @@ fn parse_phase_request(args: &mut Vec<String>) -> anyhow::Result<ControlRequest>
                 plan_id,
                 phase_reference,
                 input: UpdatePhaseInput {
+                    assigned_role: None,
                     authoring_revision,
                     title,
                     description,

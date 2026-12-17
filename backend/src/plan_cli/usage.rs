@@ -49,7 +49,7 @@ Start with `sulion plan current`. Writes default to the attached plan.");
         ("diagram", "attach", 2) => ("diagram attach <title or room URL> [--link <phase=object URL>]... [--plan <title>]", r#"diagram attach "City design" --link "2=https://arconis.ahara.io/#room=…&item=roads""#, "Set the complete collection of phase links. Omit --link to attach just the diagram."),
         ("diagram", "detach", 2) => ("diagram detach <title or room URL> [--plan <title>]", r#"diagram detach "City design""#, "Remove the diagram from the selected plan. It stays registered in the repo."),
         ("phase", "", 1) => {
-            println!("Usage: sulion plan phase <add|set|edit|move|retire|evidence> ...\n\n\
+            println!("Usage: sulion plan phase <add|assign|set|edit|move|retire|evidence> ...\n\n\
 Use a phase number from `plan current`, as displayed.\n\
   set   change status and add a progress note\n\
   edit  change the title, description, or implementation details\n\
@@ -92,6 +92,7 @@ Use `sulion plan help entry add` to see entry kinds and fields.");
         ("return", "", 1) => ("return [--completed|--canceled] [--skip-remaining] [--note <text>]", "return", "Complete the branch and reattach its parent. Use --canceled to abandon the branch."),
         ("attach", "", 1) => ("attach <title>", r#"attach "Improve plan editing""#, "Use a plan title from plan list."),
         ("detach", "", 1) => ("detach [title]", "detach", "Detach the selected or current plan from this terminal."),
+        ("phase", "assign", 2) => ("phase assign <number> <role> [--plan <title>]", "phase assign 2 engine", "Queue an open phase for this role. Reassign an unfinished phase to retry it."),
         ("phase", "add", 2) => ("phase add <title> [--description <text>] [--status <status>] [--size <s|m|l>]", r#"phase add "Verify CI""#, "Use --plan to select another plan."),
         ("phase", "set" | "update", 2) => (
             "phase set <number> [status] [--note <text>]",

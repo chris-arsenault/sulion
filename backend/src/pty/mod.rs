@@ -436,13 +436,14 @@ impl PtyManager {
     /// an exit event that finds no row would leave a live record for a dead
     /// process.
     pub async fn spawn(self: &Arc<Self>, params: SpawnParams) -> anyhow::Result<PtyMetadata> {
-        self.spawn_with_broker(params, true).await
+        self.spawn_with_options(params, true, None).await
     }
 
-    pub(crate) async fn spawn_with_broker(
+    pub(crate) async fn spawn_with_options(
         self: &Arc<Self>,
         params: SpawnParams,
         broker: bool,
+        phase: Option<Uuid>,
     ) -> anyhow::Result<PtyMetadata> {
         let id = params.id.unwrap_or_else(Uuid::new_v4);
         if self.sessions.read().await.contains_key(&id) {
@@ -495,6 +496,12 @@ impl PtyManager {
         };
 
         persist_spawn(&self.pool, &meta, &params).await?;
+        if let Some(phase) = phase {
+            if let Err(error) = crate::plans::claim_assignment(&self.pool, id, phase).await {
+                self.abandon_unspawned_row(id).await;
+                return Err(error);
+            }
+        }
 
         let devenv_ident = match link
             .spawn(HostSpawnSpec {

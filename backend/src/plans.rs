@@ -28,6 +28,7 @@ pub use model::{
 pub use patch::{
     apply as apply_patch, apply_commands, apply_direct, AuthoringConflict, PlanCommands,
 };
+pub(crate) use phases::claim_assignment;
 pub use phases::{add_phase, update_phase, PhaseReference};
 use phases::{skip_remaining_phases, validate_new_phases, validate_phase_size, CheckedPhase};
 
@@ -525,7 +526,7 @@ pub async fn resolve_plan_id(
 
 async fn hydrate(connection: &mut PgConnection, row: PlanRow) -> anyhow::Result<PlanView> {
     let phases = sqlx::query_as(
-        "SELECT id, plan_id, position, title, description, status, status_note, size, \
+        "SELECT id, plan_id, position, title, description, status, status_note, size, assigned_role, \
                 started_at, completed_at, retired_at, created_at, updated_at \
            FROM plan_phases WHERE plan_id = $1 ORDER BY position",
     )

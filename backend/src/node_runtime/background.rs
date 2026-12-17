@@ -95,7 +95,7 @@ impl NodeRuntime {
             {
                 let _guard = self.repo_lifecycle_gate.read().await;
                 self.pty
-                    .spawn_with_broker(params, job.role == "maintenance")
+                    .spawn_with_options(params, job.role == "maintenance", None)
                     .await?;
             }
             // The maintenance runner already waits under its advisory lock and

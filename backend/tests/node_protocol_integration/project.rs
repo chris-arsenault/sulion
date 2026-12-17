@@ -132,7 +132,24 @@ async fn controller_project_sessions_and_role_handoffs_over_paired_node() {
     assert_eq!(messages[0]["sender_role"], "designer");
     assert_eq!(messages[0]["sender_id"], id);
     assert_eq!(messages[0]["tenant"], "testament");
-    let second = project(root, "launch", "game", task("codex", "engine")).await;
+    let before = project(root, "list", "game", Value::Null).await;
+    assert_eq!(before["sessions"][0]["id"], id);
+    assert_eq!(before["assignments"][0]["role"], "engine");
+    assert_eq!(before["assignments"][0]["status"], "pending");
+    assert_eq!(
+        cli(root, None, &["project", "list", "game"], Value::Null)
+            .await
+            .unwrap(),
+        json!({"sessions":[],"assignments":[]})
+    );
+    let phase = &before["assignments"][0]["phase_id"];
+    let mut assigned = task("codex", "engine");
+    assigned["phase_id"] = phase.clone();
+    let mut wrong_role = assigned.clone();
+    wrong_role["role"] = json!("designer");
+    let launch = ["project", "--tenant", "testament", "launch", "game"];
+    assert!(cli(root, None, &launch, wrong_role).await.is_err());
+    let second = project(root, "launch", "game", assigned.clone()).await;
     let id = second["id"].as_str().unwrap();
     let status = wait_for(root, id, false).await;
     assert_eq!(
@@ -142,6 +159,29 @@ async fn controller_project_sessions_and_role_handoffs_over_paired_node() {
         std::fs::read_to_string(root.join(format!("{id}.err")))
     );
     assert!(status["session_uuid"].is_string());
+    assert_eq!(&status["phase_id"], phase);
+    let attached: Value =
+        serde_json::from_slice(&std::fs::read(root.join("attached.json")).unwrap()).unwrap();
+    assert_eq!(&attached["phases"][0]["id"], phase);
+    assert_eq!(attached["phases"][0]["status"], "in_progress");
+    assert_eq!(attached["phases"][0]["assigned_role"], "engine");
+    assert!(cli(root, None, &launch, assigned).await.is_err());
+    assert!(cli(
+        root,
+        Some(id),
+        &["plan", "phase", "assign", "1", "designer", "--json"],
+        Value::Null
+    )
+    .await
+    .is_err());
+    let session: Uuid = status["session_uuid"].as_str().unwrap().parse().unwrap();
+    sqlx::query("INSERT INTO timeline_turns(session_uuid,turn_id,turn_ord,preview,start_timestamp,end_timestamp,duration_ms,event_count,operation_count,thinking_count,markdown)
+        VALUES($1,1,1,'test',now(),now(),0,1,1,0,'')").bind(session).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO timeline_operations(session_uuid,turn_id,operation_ord,pair_id,name,input,is_error)
+        VALUES($1,1,1,'sample','bash',$2,true)").bind(session).bind(json!({"cmd":"npm test"})).execute(&pool).await.unwrap();
+    let details = project(root, "status", id, Value::Null).await;
+    assert_eq!(details["operations"][0]["command"], "npm test");
+    assert_eq!(details["operations"][0]["failed"], true);
     let inbox = cli(root, Some(id), &["message", "inbox"], Value::Null)
         .await
         .unwrap();
@@ -211,6 +251,9 @@ async fn controller_project_sessions_and_role_handoffs_over_paired_node() {
     assert!(!root.join("game/injected").exists());
     project(root, "interrupt", id, Value::Null).await;
     assert_eq!(wait_for(root, id, true).await["state"], "dead");
+    let after = project(root, "list", "game", Value::Null).await;
+    assert_eq!(&after["sessions"][0]["phase_id"], phase);
+    assert_eq!(after["assignments"][0]["status"], "in_progress");
     server.abort();
     client.abort();
 }

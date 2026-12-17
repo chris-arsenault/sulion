@@ -54,3 +54,4 @@ real alternative gets a sentence in the topic doc instead.
 | [0037](0037-session-topics.md) | Session topics for retrieval | Accepted | 2026-12-15 |
 | [0038](0038-controller-sessions-and-ownership.md) | Controller launches and session ownership | Accepted, amends 0035–0037 | 2026-12-16 |
 | [0039](0039-project-sessions.md) | Project sessions and role messages | Accepted, amends 0038 | 2026-12-16 |
+| [0040](0040-project-phase-assignments.md) | Project assignments on plan phases | Accepted, amends 0039 | 2026-12-17 |

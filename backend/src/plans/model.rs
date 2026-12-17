@@ -112,8 +112,9 @@ pub struct UpdatePlanInput {
     pub require_branch: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct UpdatePhaseInput {
+    pub assigned_role: Option<String>,
     pub authoring_revision: Option<i64>,
     pub title: Option<String>,
     pub description: Option<String>,
@@ -125,6 +126,8 @@ pub struct UpdatePhaseInput {
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct PlanPhaseView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assigned_role: Option<String>,
     pub id: Uuid,
     pub plan_id: Uuid,
     pub position: i32,

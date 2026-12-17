@@ -13,6 +13,63 @@ use super::{
 };
 use crate::db::Pool;
 
+/// The terminal is registered but its shell cannot run until this commits.
+pub(crate) async fn claim_assignment(pool: &Pool, id: Uuid, phase: Uuid) -> anyhow::Result<()> {
+    let (scope, role): (String, String) =
+        sqlx::query_as("SELECT tenant_id, project_role FROM session_owners WHERE id=$1")
+            .bind(id)
+            .fetch_one(pool)
+            .await?;
+    let actor = PlanActor {
+        kind: "system".into(),
+        pty_session_id: Some(id),
+        agent_session_uuid: None,
+    };
+    let mut tx = pool.begin().await?;
+    let plan: Uuid = sqlx::query_scalar(
+        "SELECT p.id FROM plans p JOIN plan_phases f ON f.plan_id=p.id
+         WHERE f.id=$1 AND p.status='active' AND f.status='pending'
+         AND f.retired_at IS NULL AND f.assigned_role=$2
+         AND owner_visible(coalesce(p.created_by_pty_id,tenant_root('personal')),$3)
+         FOR UPDATE OF p, f",
+    )
+    .bind(phase)
+    .bind(role)
+    .bind(&scope)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| anyhow::anyhow!("no pending assignment for this role"))?;
+    crate::tenant::SCOPE
+        .scope(scope, super::attach_in_tx(&mut tx, plan, id, &actor, true))
+        .await?;
+    sqlx::query(
+        "UPDATE plan_attachments SET phase_id=$1 WHERE pty_session_id=$2 AND detached_at IS NULL",
+    )
+    .bind(phase)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE plan_phases SET status='in_progress',started_at=now(),updated_at=now() WHERE id=$1",
+    )
+    .bind(phase)
+    .execute(&mut *tx)
+    .await?;
+    insert_event(
+        &mut tx,
+        plan,
+        Some(phase),
+        "phase_status_changed",
+        &actor,
+        Some("pending"),
+        Some("in_progress"),
+        None,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 pub async fn add_phase(
     pool: &Pool,
     plan_id: Uuid,
@@ -117,7 +174,7 @@ pub async fn update_phase(
         }
     }
     let current: PlanPhaseView = sqlx::query_as(
-        "SELECT id, plan_id, position, title, description, status, status_note, size, \
+        "SELECT id, plan_id, position, title, description, status, status_note, size, assigned_role, \
                 started_at, completed_at, retired_at, created_at, updated_at \
            FROM plan_phases WHERE id = $1 AND plan_id = $2 FOR UPDATE",
     )
@@ -138,8 +195,27 @@ pub async fn update_phase(
         Some(value) => limited_text(value, "phase description", MAX_DESCRIPTION_CHARS)?,
         None => current.description,
     };
-    let status = input.status.as_deref().unwrap_or(&current.status);
+    let assignment = input
+        .assigned_role
+        .as_deref()
+        .map(|role| required_text(role, "role", 80))
+        .transpose()?;
+    let status = if assignment.is_some() {
+        anyhow::ensure!(
+            matches!(
+                current.status.as_str(),
+                "pending" | "in_progress" | "blocked"
+            ),
+            "cannot assign a finished phase"
+        );
+        "pending"
+    } else {
+        input.status.as_deref().unwrap_or(&current.status)
+    };
     validate_phase_status(status)?;
+    if status == "pending" && (input.status.is_some() || assignment.is_some()) {
+        ensure_idle(&mut tx, phase_id).await?;
+    }
     let status_note = match input.status_note.as_deref() {
         Some(value) => clean_note(Some(value))?,
         None => current.status_note,
@@ -153,7 +229,7 @@ pub async fn update_phase(
     }
     sqlx::query(
         "UPDATE plan_phases \
-            SET title = $3, description = $4, status = $5, status_note = $6, size = $7, \
+            SET title = $3, description = $4, status = $5, status_note = $6, size = $7, assigned_role = COALESCE($8,assigned_role), \
                 started_at = CASE \
                     WHEN $5 IN ('in_progress', 'blocked') THEN COALESCE(started_at, NOW()) \
                     WHEN $5 = 'pending' THEN NULL ELSE started_at END, \
@@ -168,6 +244,7 @@ pub async fn update_phase(
     .bind(status)
     .bind(status_note.as_deref())
     .bind(size.as_deref())
+    .bind(&assignment)
     .execute(&mut *tx)
     .await?;
     if let Some(before) = before {
@@ -192,12 +269,27 @@ pub async fn update_phase(
         actor,
         Some(&current.status),
         Some(status),
-        status_note.as_deref(),
+        assignment
+            .map(|role| format!("Assigned to {role}"))
+            .as_deref()
+            .or(status_note.as_deref()),
         Rename::between(&current.title, &title),
     )
     .await?;
     tx.commit().await?;
     get(pool, plan_id).await
+}
+
+async fn ensure_idle(tx: &mut Transaction<'_, Postgres>, phase_id: Uuid) -> anyhow::Result<()> {
+    let running: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM plan_attachments a JOIN pty_sessions p ON p.id=a.pty_session_id
+         WHERE a.phase_id=$1 AND p.state='live')",
+    )
+    .bind(phase_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    anyhow::ensure!(!running, "phase already has a live session");
+    Ok(())
 }
 
 async fn bump_authored_phase_revision(

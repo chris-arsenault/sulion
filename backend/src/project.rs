@@ -26,6 +26,8 @@ pub struct Assignment {
     pub role: String,
     pub instructions: String,
     pub assignment: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -42,6 +44,7 @@ enum Action {
         repo: String,
         assignment: Assignment,
     },
+    List(String),
     Status(Uuid),
     Messages {
         repo: String,
@@ -92,18 +95,26 @@ pub(crate) async fn dispatch(
     match request.action {
         Action::Launch { repo, assignment } => {
             ensure!(
-                [&repo, &assignment.role, &assignment.instructions, &assignment.assignment]
-                    .iter().all(|s| !s.trim().is_empty()),
+                [
+                    &repo,
+                    &assignment.role,
+                    &assignment.instructions,
+                    &assignment.assignment
+                ]
+                .iter()
+                .all(|s| !s.trim().is_empty()),
                 "repo, role, instructions and assignment are required"
             );
             let node = control.first_available_node().await?;
             let id = Uuid::new_v4();
-            sqlx::query("INSERT INTO session_owners(id, tenant_id, project_role) VALUES ($1,$2,$3)")
-                .bind(id)
-                .bind(&tenant)
-                .bind(assignment.role.trim())
-                .execute(pool)
-                .await?;
+            sqlx::query(
+                "INSERT INTO session_owners(id, tenant_id, project_role) VALUES ($1,$2,$3)",
+            )
+            .bind(id)
+            .bind(&tenant)
+            .bind(assignment.role.trim())
+            .execute(pool)
+            .await?;
             let session = SessionCreateRequest {
                 session_id: id,
                 allocated_workspace_id: Uuid::new_v4(),
@@ -113,38 +124,55 @@ pub(crate) async fn dispatch(
                 workspace_mode: "main".into(),
                 cols: 120,
                 rows: 32,
-                launch: SessionLaunch::Project { assignment: Box::new(assignment) },
+                launch: SessionLaunch::Project {
+                    assignment: Box::new(assignment),
+                },
                 meta_repo: None,
                 additional_repos: vec![],
             };
-            control.request(node, NodeRequestKind::SessionCreate, serde_json::to_value(session)?)
+            control
+                .request(
+                    node,
+                    NodeRequestKind::SessionCreate,
+                    serde_json::to_value(session)?,
+                )
                 .await?;
             Ok(json!({"id":id}))
         }
         Action::Messages { repo, after } => {
             crate::message::list(pool, &tenant, &repo, None, after).await
         }
-        Action::Status(id) => {
-            sqlx::query_scalar(
-                "SELECT jsonb_build_object(
+        Action::List(repo) => list(pool, &tenant, &repo).await,
+        Action::Status(id) => sqlx::query_scalar(
+            "SELECT jsonb_build_object(
                 'id', p.id, 'repo', p.repo, 'role', o.project_role, 'agent', p.agent_runtime_agent,
                 'state', p.state, 'exit_code', p.exit_code, 'started_at', p.created_at,
-                'ended_at', p.ended_at, 'session_uuid', p.current_session_uuid, 'activity', to_jsonb(a),
+                'ended_at', p.ended_at, 'session_uuid', p.current_session_uuid,
+                'phase_id', pa.phase_id, 'activity', CASE WHEN p.state='live' THEN to_jsonb(a) END,
+                'operations', (SELECT coalesce(jsonb_agg(recent),'[]') FROM (
+                    SELECT op.turn_id, op.operation_ord, op.name, op.operation_category,
+                        left(coalesce(op.input->>'cmd',op.input->>'command'),1024) AS command,
+                        op.is_pending, (op.is_error OR op.result_is_error) AS failed
+                    FROM timeline_operations op JOIN claude_sessions s USING(session_uuid)
+                    JOIN timeline_turns t USING(session_uuid, turn_id)
+                    WHERE op.session_uuid=p.current_session_uuid AND s.owner_id=o.id
+                    ORDER BY t.turn_ord DESC, op.operation_ord DESC LIMIT 24
+                ) recent),
                 'latest_turn', (SELECT jsonb_build_object('id', t.turn_id, 'preview', t.preview,
                     'updated_at', t.end_timestamp, 'operations', t.operation_count)
                     FROM timeline_turns t JOIN claude_sessions s USING(session_uuid)
                     WHERE t.session_uuid=p.current_session_uuid AND s.owner_id=o.id
                     ORDER BY t.end_timestamp DESC LIMIT 1))
                 FROM pty_sessions p JOIN session_owners o ON o.id=p.id
+                LEFT JOIN plan_attachments pa ON pa.pty_session_id=p.id AND pa.phase_id IS NOT NULL
                 LEFT JOIN session_activity_state a ON a.pty_session_id=p.id
                 WHERE p.id=$1 AND owner_visible(p.id,$2) AND o.project_role IS NOT NULL",
-            )
-            .bind(id)
-            .bind(tenant)
-            .fetch_optional(pool)
-            .await?
-            .context("unknown project session")
-        }
+        )
+        .bind(id)
+        .bind(tenant)
+        .fetch_optional(pool)
+        .await?
+        .context("unknown project session"),
         Action::Interrupt(id) => {
             let node = sqlx::query_scalar(
                 "SELECT node_id FROM pty_sessions p JOIN session_owners o ON o.id=p.id
@@ -157,11 +185,51 @@ pub(crate) async fn dispatch(
             .context("unknown live project session")?;
             // Print/exec processes run in the foreground. Escape only works in a TUI.
             let input = SessionInputRequest::from_bytes(id, b"\x03");
-            control.request(node, NodeRequestKind::SessionInput, serde_json::to_value(input)?)
+            control
+                .request(
+                    node,
+                    NodeRequestKind::SessionInput,
+                    serde_json::to_value(input)?,
+                )
                 .await?;
             Ok(json!({"id":id, "interrupt_sent":true}))
         }
     }
+}
+
+/// One snapshot for the headless scheduler. Include every live session even
+/// when many later short sessions have ended.
+async fn list(pool: &Pool, tenant: &str, repo: &str) -> anyhow::Result<Value> {
+    sqlx::query_scalar(
+        "WITH sessions AS (
+             SELECT p.id, o.tenant_id AS tenant, o.project_role AS role, pa.phase_id,
+                    p.agent_runtime_agent AS agent, p.created_at AS started_at, p.ended_at,
+                    p.state, p.exit_code, p.current_session_uuid AS session_uuid
+               FROM session_owners o JOIN pty_sessions p ON p.id=o.id
+               LEFT JOIN plan_attachments pa ON pa.pty_session_id=p.id AND pa.phase_id IS NOT NULL
+              WHERE p.repo=$1 AND o.project_role IS NOT NULL AND p.state <> 'deleted'
+                AND owner_visible(p.id,$2)
+         ), recent AS (
+             SELECT * FROM sessions WHERE state='live'
+             UNION ALL
+             (SELECT * FROM sessions WHERE state <> 'live' ORDER BY started_at DESC LIMIT 50)
+         ), assignments AS (
+             SELECT f.id AS phase_id, f.plan_id, p.title AS plan, f.position, f.title,
+                    f.description, f.status, f.status_note, f.assigned_role AS role, f.updated_at
+               FROM visible_plans($2) p JOIN plan_phases f ON p.id=f.plan_id
+              WHERE p.repo_name=$1 AND p.status='active' AND f.retired_at IS NULL
+                AND f.assigned_role IS NOT NULL AND f.status IN ('pending','in_progress')
+         )
+         SELECT jsonb_build_object(
+             'sessions', coalesce((SELECT jsonb_agg(r ORDER BY started_at DESC) FROM recent r),'[]'),
+             'assignments', coalesce((SELECT jsonb_agg(a ORDER BY updated_at, position) FROM assignments a),'[]')
+         )",
+    )
+    .bind(repo)
+    .bind(tenant)
+    .fetch_one(pool)
+    .await
+    .map_err(Into::into)
 }
 
 pub async fn cli(args: &[OsString]) -> anyhow::Result<i32> {
@@ -171,6 +239,7 @@ pub async fn cli(args: &[OsString]) -> anyhow::Result<i32> {
         .collect();
     let tenant = crate::tenant::take_scope(&mut args)?;
     let action = match args.as_slice() {
+        [op, repo] if op == "list" => Action::List(repo.clone()),
         [op, repo] if op == "launch" => Action::Launch {
             repo: repo.clone(),
             assignment: serde_json::from_reader(std::io::stdin().lock())?,
@@ -182,7 +251,8 @@ pub async fn cli(args: &[OsString]) -> anyhow::Result<i32> {
         [op, id] if op == "status" => Action::Status(id.parse()?),
         [op, id] if op == "interrupt" => Action::Interrupt(id.parse()?),
         _ => {
-            println!("sulion project --tenant testament launch REPO  (stdin JSON with agent [claude|codex], role, instructions, assignment)
+            println!("sulion project --tenant testament launch REPO  (stdin JSON with agent [claude|codex], role, instructions, assignment and optional phase_id)
+sulion project --tenant testament list REPO
 sulion project --tenant testament status|interrupt PTY_UUID
 sulion project --tenant testament messages REPO [--after ID]");
             return Ok(
