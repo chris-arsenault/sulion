@@ -45,6 +45,7 @@ enum Action {
         assignment: Assignment,
     },
     List(String),
+    Velocity(String),
     Status(Uuid),
     Messages {
         repo: String,
@@ -142,7 +143,8 @@ pub(crate) async fn dispatch(
         Action::Messages { repo, after } => {
             crate::message::list(pool, &tenant, &repo, None, after).await
         }
-        Action::List(repo) => list(pool, &tenant, &repo).await,
+        Action::List(repo) => snapshot(pool, &tenant, &repo, LIST).await,
+        Action::Velocity(repo) => snapshot(pool, &tenant, &repo, VELOCITY).await,
         Action::Status(id) => sqlx::query_scalar(
             "SELECT jsonb_build_object(
                 'id', p.id, 'repo', p.repo, 'role', o.project_role, 'agent', p.agent_runtime_agent,
@@ -197,10 +199,40 @@ pub(crate) async fn dispatch(
     }
 }
 
-/// One snapshot for the headless scheduler. Include every live session even
-/// when many later short sessions have ended.
-async fn list(pool: &Pool, tenant: &str, repo: &str) -> anyhow::Result<Value> {
-    sqlx::query_scalar(
+const LIST: &str = "SELECT jsonb_build_object(
+    'sessions', coalesce((SELECT jsonb_agg(r ORDER BY started_at DESC) FROM recent r),'[]'),
+    'assignments', coalesce((SELECT jsonb_agg(a ORDER BY updated_at, position) FROM assignments a),'[]')
+)";
+
+// Charge every attempt to its role. Only the last attempt can earn the
+// completion, even if a phase was reassigned to another role.
+const VELOCITY: &str = ", attempts AS (
+    SELECT role, phase_id, state, ended_at, started_at,
+           row_number() OVER (PARTITION BY phase_id ORDER BY started_at DESC, id DESC) AS attempt
+      FROM recent WHERE phase_id IS NOT NULL
+), work AS (
+    SELECT a.role, sum(extract(epoch FROM a.ended_at - a.started_at)) AS seconds,
+           count(*) FILTER (WHERE a.attempt=1 AND f.status='completed') AS done
+      FROM attempts a JOIN plan_phases f ON f.id=a.phase_id
+      JOIN visible_plans($2) p ON p.id=f.plan_id
+     WHERE p.repo_name=$1 AND a.state<>'live' AND a.ended_at IS NOT NULL
+     GROUP BY a.role
+), ready AS (
+    SELECT role, count(*) AS pending FROM assignments WHERE status='pending' GROUP BY role
+)
+SELECT coalesce(jsonb_object_agg(role, jsonb_build_object(
+    'completed', coalesce(done,0), 'busy_seconds', coalesce(round(seconds,3),0),
+    'completed_per_busy_hour', round(3600.0*done/nullif(seconds,0),2),
+    'ready', coalesce(pending,0)
+)), '{}') FROM work FULL JOIN ready USING (role)";
+
+async fn snapshot(
+    pool: &Pool,
+    tenant: &str,
+    repo: &str,
+    query: &'static str,
+) -> anyhow::Result<Value> {
+    sqlx::query_scalar(&format!(
         "WITH sessions AS (
              SELECT p.id, o.tenant_id AS tenant, o.project_role AS role, pa.phase_id,
                     p.agent_runtime_agent AS agent, p.created_at AS started_at, p.ended_at,
@@ -220,11 +252,8 @@ async fn list(pool: &Pool, tenant: &str, repo: &str) -> anyhow::Result<Value> {
               WHERE p.repo_name=$1 AND p.status='active' AND f.retired_at IS NULL
                 AND f.assigned_role IS NOT NULL AND f.status IN ('pending','in_progress')
          )
-         SELECT jsonb_build_object(
-             'sessions', coalesce((SELECT jsonb_agg(r ORDER BY started_at DESC) FROM recent r),'[]'),
-             'assignments', coalesce((SELECT jsonb_agg(a ORDER BY updated_at, position) FROM assignments a),'[]')
-         )",
-    )
+         {query}"
+    ))
     .bind(repo)
     .bind(tenant)
     .fetch_one(pool)
@@ -240,6 +269,7 @@ pub async fn cli(args: &[OsString]) -> anyhow::Result<i32> {
     let tenant = crate::tenant::take_scope(&mut args)?;
     let action = match args.as_slice() {
         [op, repo] if op == "list" => Action::List(repo.clone()),
+        [op, repo] if op == "velocity" => Action::Velocity(repo.clone()),
         [op, repo] if op == "launch" => Action::Launch {
             repo: repo.clone(),
             assignment: serde_json::from_reader(std::io::stdin().lock())?,
@@ -253,6 +283,7 @@ pub async fn cli(args: &[OsString]) -> anyhow::Result<i32> {
         _ => {
             println!("sulion project --tenant testament launch REPO  (stdin JSON with agent [claude|codex], role, instructions, assignment and optional phase_id)
 sulion project --tenant testament list REPO
+sulion project velocity REPO  (per role, last 50 ended sessions and current ready counts)
 sulion project --tenant testament status|interrupt PTY_UUID
 sulion project --tenant testament messages REPO [--after ID]");
             return Ok(

@@ -22,3 +22,11 @@ After an interrupted run, another session can explicitly reassign the phase.
 
 Project status includes up to 24 recent operations, newest first. The
 calling project decides when to launch or interrupt a worker.
+
+`sulion project velocity REPO` uses the same tenant and repository scope
+and session window as `project list`. It returns JSON keyed by role with
+`completed`, `busy_seconds`, `completed_per_busy_hour` and `ready`.
+Only ended sessions with a phase contribute time. All attempts count
+toward time spent, and only the latest attempt receives credit for a
+completed phase. A role with pending work but no measured time has a null
+rate. The caller sets staffing, planning horizons and backlog targets.

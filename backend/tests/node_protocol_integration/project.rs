@@ -136,6 +136,11 @@ async fn controller_project_sessions_and_role_handoffs_over_paired_node() {
     assert_eq!(before["sessions"][0]["id"], id);
     assert_eq!(before["assignments"][0]["role"], "engine");
     assert_eq!(before["assignments"][0]["status"], "pending");
+    let pace = project(root, "velocity", "game", Value::Null).await;
+    assert_eq!(pace["engine"]["ready"], 1);
+    assert_eq!(pace["engine"]["completed"], 0);
+    assert!(pace["engine"]["completed_per_busy_hour"].is_null());
+    assert!(pace.get("designer").is_none());
     assert_eq!(
         cli(root, None, &["project", "list", "game"], Value::Null)
             .await
@@ -254,6 +259,59 @@ async fn controller_project_sessions_and_role_handoffs_over_paired_node() {
     let after = project(root, "list", "game", Value::Null).await;
     assert_eq!(&after["sessions"][0]["phase_id"], phase);
     assert_eq!(after["assignments"][0]["status"], "in_progress");
+    let velocity = ["project", "velocity", "game"];
+    let pace = cli(root, Some(id), &velocity, Value::Null).await.unwrap();
+    assert_eq!(pace["engine"]["ready"], 0);
+    assert_eq!(pace["engine"]["completed"], 0);
+    assert_eq!(
+        cli(root, None, &velocity, Value::Null).await.unwrap(),
+        json!({})
+    );
+    assert_eq!(
+        project(root, "velocity", "other", Value::Null).await,
+        json!({})
+    );
+
+    // Both fixture shells have exited. Seed a pending retry for another role.
+    sqlx::query("UPDATE plan_phases SET status='pending',assigned_role='designer' WHERE id=$1")
+        .bind(Uuid::parse_str(phase.as_str().unwrap()).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut retry = task("codex", "designer");
+    retry["phase_id"] = phase.clone();
+    let retried = project(root, "launch", "game", retry).await;
+    let retry_id = retried["id"].as_str().unwrap();
+    wait_for(root, retry_id, false).await;
+    cli(
+        root,
+        Some(retry_id),
+        &["plan", "phase", "set", "1", "completed", "--json"],
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    let live = project(root, "velocity", "game", Value::Null).await;
+    assert_eq!(live["engine"]["completed"], 0);
+    assert!(live.get("designer").is_none());
+    project(root, "interrupt", retry_id, Value::Null).await;
+    wait_for(root, retry_id, true).await;
+    sqlx::query(
+        "UPDATE pty_sessions SET ended_at=created_at+interval '10 minutes' WHERE id IN ($1,$2)",
+    )
+    .bind(Uuid::parse_str(id).unwrap())
+    .bind(Uuid::parse_str(retry_id).unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let pace = project(root, "velocity", "game", Value::Null).await;
+    assert_eq!(pace["engine"]["completed"], 0);
+    assert_eq!(pace["engine"]["busy_seconds"].as_f64(), Some(600.0));
+    assert_eq!(pace["designer"]["completed"], 1);
+    assert_eq!(
+        pace["designer"]["completed_per_busy_hour"].as_f64(),
+        Some(6.0)
+    );
     server.abort();
     client.abort();
 }
