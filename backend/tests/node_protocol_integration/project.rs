@@ -23,7 +23,13 @@ async fn cli(root: &Path, pty: Option<&str>, args: &[&str], input: Value) -> Res
             .stdin
             .take()
             .unwrap()
-            .write_all(input.to_string().as_bytes())
+            .write_all(
+                input
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| input.to_string())
+                    .as_bytes(),
+            )
             .await
             .unwrap();
     }
@@ -128,6 +134,7 @@ async fn controller_project_sessions_and_role_handoffs_over_paired_node() {
         std::fs::read_to_string(root.join(format!("{id}.err")))
     );
     assert_eq!(status["role"], "designer");
+    check_vision(root, id).await;
     let messages = project(root, "messages", "game", Value::Null).await;
     assert_eq!(messages[0]["sender_role"], "designer");
     assert_eq!(messages[0]["sender_id"], id);
@@ -141,6 +148,7 @@ async fn controller_project_sessions_and_role_handoffs_over_paired_node() {
     assert_eq!(before["assignments"][0]["status"], "pending");
     let pace = project(root, "velocity", "game", Value::Null).await;
     assert_eq!(pace["engine"]["ready"], 1);
+    assert!(pace["engine"].get("session_seconds").is_none());
     assert_eq!(pace["engine"]["completed"], 0);
     assert!(pace["engine"]["completed_per_busy_hour"].is_null());
     assert!(pace.get("designer").is_none());
@@ -168,6 +176,22 @@ async fn controller_project_sessions_and_role_handoffs_over_paired_node() {
     );
     assert!(status["session_uuid"].is_string());
     assert_eq!(&status["phase_id"], phase);
+    let shared = cli(root, Some(id), &["project", "vision", "game"], Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(shared["revision"], 4);
+    assert_eq!(shared["author_role"], "designer");
+    let window = cli(
+        root,
+        Some(id),
+        &["project", "velocity", "game", "--hours", "8"],
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    assert!(window["engine"]["session_seconds"].as_f64().unwrap() > 0.0);
+    assert_eq!(window["engine"]["busy_seconds"], 0.0);
+    assert!(window["designer"]["session_seconds"].as_f64().unwrap() > 0.0);
     let err = cli(
         root,
         Some(id),
@@ -324,6 +348,151 @@ async fn controller_project_sessions_and_role_handoffs_over_paired_node() {
         pace["designer"]["completed_per_busy_hour"].as_f64(),
         Some(6.0)
     );
+    check_window(&pool, root, id).await;
     server.abort();
     client.abort();
+}
+
+async fn check_vision(root: &Path, id: &str) {
+    let run = |args, input| cli(root, Some(id), args, input);
+    let read = ["project", "vision", "game"];
+    let initial = run(&read, Value::Null).await.unwrap();
+    assert_eq!(initial["revision"], 0);
+    assert!(initial["body"].is_null());
+    let create = ["project", "vision", "game", "set", "--revision", "0"];
+    assert!(run(&create, json!("   ")).await.is_err());
+    assert!(run(
+        &["project", "vision", "game", "review", "--revision", "0"],
+        json!("Keep")
+    )
+    .await
+    .is_err());
+    let first = "# Direction\nChoose a route.\n";
+    assert_eq!(run(&create, json!(first)).await.unwrap()["revision"], 1);
+    let current = project(root, "vision", "game", Value::Null).await;
+    assert_eq!(current["author_id"], id);
+    assert_eq!(current["body"], first);
+    assert!(current["last_review_at"].is_null());
+    assert!(run(&create, json!("Stale"))
+        .await
+        .unwrap_err()
+        .contains("stale vision revision"));
+    let review = ["project", "vision", "game", "review", "--revision", "1"];
+    let (a, b) = tokio::join!(run(&review, json!("Hold A")), run(&review, json!("Hold B")));
+    assert_ne!(a.is_ok(), b.is_ok());
+    let kept = run(&read, Value::Null).await.unwrap();
+    assert_eq!(kept["revision"], 2);
+    assert_eq!(kept["body"], first);
+    assert!(kept["last_review_at"].is_string());
+    run(
+        &[
+            "project",
+            "vision",
+            "game",
+            "set",
+            "--revision",
+            "2",
+            "--review",
+            "Change after play",
+        ],
+        json!("New direction"),
+    )
+    .await
+    .unwrap();
+    run(
+        &["project", "vision", "game", "set", "--revision", "3"],
+        json!("Clarified"),
+    )
+    .await
+    .unwrap();
+    let history = run(&["project", "vision", "game", "history"], Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(history.as_array().unwrap().len(), 4);
+    assert_eq!(history[0]["body"], "Clarified");
+    assert_eq!(history[0]["first_published_at"], history[3]["created_at"]);
+    assert_eq!(history[0]["last_review_at"], history[1]["created_at"]);
+    assert_eq!(history[1]["review"], "Change after play");
+    assert_eq!(history[3]["body"], first);
+    assert_eq!(
+        cli(root, None, &read, Value::Null).await.unwrap()["revision"],
+        0
+    );
+    assert_eq!(
+        project(root, "vision", "other", Value::Null).await["revision"],
+        0
+    );
+    assert_eq!(
+        cli(
+            root,
+            None,
+            &["project", "--all-tenants", "vision", "game"],
+            Value::Null
+        )
+        .await
+        .unwrap(),
+        json!([history[0]])
+    );
+    assert!(run(
+        &[
+            "project",
+            "--tenant",
+            "personal",
+            "vision",
+            "game",
+            "set",
+            "--revision",
+            "0"
+        ],
+        json!("Wrong tenant")
+    )
+    .await
+    .is_err());
+    assert!(run(
+        &["project", "vision", "other", "set", "--revision", "0"],
+        json!("Wrong repo")
+    )
+    .await
+    .is_err());
+    assert!(cli(root, None, &create, json!("No session")).await.is_err());
+}
+
+async fn check_window(pool: &sulion::db::Pool, root: &Path, id: &str) {
+    // The oldest attempt crosses the cutoff and falls outside the default 50.
+    sqlx::query(
+        "WITH seed AS (
+           SELECT gen_random_uuid() AS id, n FROM generate_series(0,52) n
+         ), owners AS (
+           INSERT INTO session_owners(id, tenant_id, project_role)
+           SELECT id,'testament','maintainer' FROM seed RETURNING id
+         )
+         INSERT INTO pty_sessions(id,repo,state,working_dir,created_at,ended_at)
+         SELECT id,'game','dead','/tmp',
+                now()-CASE n WHEN 0 THEN interval '9 hours' WHEN 1 THEN interval '10 hours'
+                      ELSE n*interval '1 minute' END,
+                now()-CASE n WHEN 0 THEN interval '7 hours' WHEN 1 THEN interval '9 hours'
+                      ELSE n*interval '1 minute'-interval '10 seconds' END
+         FROM seed JOIN owners USING(id)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let window = ["project", "velocity", "game", "--hours", "8"];
+    let data = cli(root, Some(id), &window, Value::Null).await.unwrap();
+    let seconds = data["maintainer"]["session_seconds"].as_f64().unwrap();
+    assert!((seconds - 4110.0).abs() < 5.0, "{seconds}");
+    assert_eq!(data["maintainer"]["completed"], 0);
+    assert_eq!(data["maintainer"]["busy_seconds"], 0.0);
+    assert_eq!(
+        cli(root, None, &window, Value::Null).await.unwrap(),
+        json!({})
+    );
+    assert!(cli(
+        root,
+        Some(id),
+        &["project", "velocity", "game", "--hours", "0"],
+        Value::Null
+    )
+    .await
+    .is_err());
 }

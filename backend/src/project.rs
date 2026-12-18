@@ -1,4 +1,6 @@
 //! One assignment per normal controller-created session. The caller owns scheduling.
+mod vision;
+
 use crate::{
     correlate::{self, ControlResponse},
     db::Pool,
@@ -46,6 +48,14 @@ enum Action {
     },
     List(String),
     Velocity(String),
+    VelocityWindow {
+        repo: String,
+        hours: i32,
+    },
+    Vision {
+        repo: String,
+        command: vision::Command,
+    },
     Status(Uuid),
     Messages {
         repo: String,
@@ -143,8 +153,15 @@ pub(crate) async fn dispatch(
         Action::Messages { repo, after } => {
             crate::message::list(pool, &tenant, &repo, None, after).await
         }
-        Action::List(repo) => snapshot(pool, &tenant, &repo, LIST).await,
-        Action::Velocity(repo) => snapshot(pool, &tenant, &repo, VELOCITY).await,
+        Action::Vision { repo, command } => {
+            vision::dispatch(pool, &tenant, request.pty_id, &repo, command).await
+        }
+        Action::List(repo) => snapshot(pool, &tenant, &repo, LIST, None).await,
+        Action::Velocity(repo) => snapshot(pool, &tenant, &repo, VELOCITY, None).await,
+        Action::VelocityWindow { repo, hours } => {
+            ensure!(hours > 0, "hours must be positive");
+            snapshot(pool, &tenant, &repo, VELOCITY, Some(hours)).await
+        }
         Action::Status(id) => sqlx::query_scalar(
             "SELECT jsonb_build_object(
                 'id', p.id, 'repo', p.repo, 'role', o.project_role, 'agent', p.agent_runtime_agent,
@@ -207,7 +224,7 @@ const LIST: &str = "SELECT jsonb_build_object(
 // Charge every attempt to its role. Only the last attempt can earn the
 // completion, even if a phase was reassigned to another role.
 const VELOCITY: &str = ", attempts AS (
-    SELECT role, phase_id, state, ended_at, started_at,
+    SELECT role, phase_id, state, ended_at, greatest(started_at,now()-make_interval(hours => $3)) AS started_at,
            row_number() OVER (PARTITION BY phase_id ORDER BY started_at DESC, id DESC) AS attempt
       FROM recent WHERE phase_id IS NOT NULL
 ), work AS (
@@ -217,22 +234,29 @@ const VELOCITY: &str = ", attempts AS (
       JOIN visible_plans($2) p ON p.id=f.plan_id
      WHERE p.repo_name=$1 AND a.state<>'live' AND a.ended_at IS NOT NULL
      GROUP BY a.role
+), elapsed AS (
+    SELECT role, sum(extract(epoch FROM
+           least(ended_at,now()) - greatest(started_at,now()-make_interval(hours => $3)))) AS seconds
+      FROM recent WHERE $3::integer IS NOT NULL GROUP BY role
 ), ready AS (
     SELECT role, count(*) AS pending FROM assignments WHERE status='pending' GROUP BY role
 )
 SELECT coalesce(jsonb_object_agg(role, jsonb_build_object(
-    'completed', coalesce(done,0), 'busy_seconds', coalesce(round(seconds,3),0),
-    'completed_per_busy_hour', round(3600.0*done/nullif(seconds,0),2),
+    'completed', coalesce(done,0), 'busy_seconds', coalesce(round(work.seconds,3),0),
+    'completed_per_busy_hour', round(3600.0*done/nullif(work.seconds,0),2),
     'ready', coalesce(pending,0)
-)), '{}') FROM work FULL JOIN ready USING (role)";
+) || CASE WHEN $3::integer IS NULL THEN '{}'::jsonb ELSE
+    jsonb_build_object('session_seconds', coalesce(round(elapsed.seconds,3),0)) END
+), '{}') FROM work FULL JOIN ready USING (role) FULL JOIN elapsed USING (role)";
 
 async fn snapshot(
     pool: &Pool,
     tenant: &str,
     repo: &str,
     query: &'static str,
+    hours: Option<i32>,
 ) -> anyhow::Result<Value> {
-    sqlx::query_scalar(&format!(
+    let sql = format!(
         "WITH sessions AS (
              SELECT p.id, o.tenant_id AS tenant, o.project_role AS role, pa.phase_id,
                     p.agent_runtime_agent AS agent, p.created_at AS started_at, p.ended_at,
@@ -241,10 +265,13 @@ async fn snapshot(
                LEFT JOIN plan_attachments pa ON pa.pty_session_id=p.id AND pa.phase_id IS NOT NULL
               WHERE p.repo=$1 AND o.project_role IS NOT NULL AND p.state <> 'deleted'
                 AND owner_visible(p.id,$2)
+                AND ($3::integer IS NULL OR (p.created_at < now() AND
+                     (p.state='live' OR p.ended_at > now()-make_interval(hours => $3))))
          ), recent AS (
              SELECT * FROM sessions WHERE state='live'
              UNION ALL
-             (SELECT * FROM sessions WHERE state <> 'live' ORDER BY started_at DESC LIMIT 50)
+             (SELECT * FROM sessions WHERE state <> 'live' ORDER BY started_at DESC
+              LIMIT CASE WHEN $3::integer IS NULL THEN 50 END)
          ), assignments AS (
              SELECT f.id AS phase_id, f.plan_id, p.title AS plan, f.position, f.title,
                     f.description, f.status, f.status_note, f.assigned_role AS role, f.updated_at
@@ -253,12 +280,13 @@ async fn snapshot(
                 AND f.assigned_role IS NOT NULL AND f.status IN ('pending','in_progress')
          )
          {query}"
-    ))
-    .bind(repo)
-    .bind(tenant)
-    .fetch_one(pool)
-    .await
-    .map_err(Into::into)
+    );
+    Ok(sqlx::query_scalar(&sql)
+        .bind(repo)
+        .bind(tenant)
+        .bind(hours)
+        .fetch_one(pool)
+        .await?)
 }
 
 pub async fn cli(args: &[OsString]) -> anyhow::Result<i32> {
@@ -270,6 +298,24 @@ pub async fn cli(args: &[OsString]) -> anyhow::Result<i32> {
     let action = match args.as_slice() {
         [op, repo] if op == "list" => Action::List(repo.clone()),
         [op, repo] if op == "velocity" => Action::Velocity(repo.clone()),
+        [op, repo, flag, hours] if op == "velocity" && flag == "--hours" => {
+            let hours = hours.parse().context("expected a whole number of hours")?;
+            ensure!(hours > 0, "hours must be positive");
+            Action::VelocityWindow {
+                repo: repo.clone(),
+                hours,
+            }
+        }
+        [op, repo, rest @ ..] if op == "vision" && !matches!(repo.as_str(), "help" | "--help") => {
+            Action::Vision {
+                repo: repo.clone(),
+                command: vision::parse(rest)?,
+            }
+        }
+        [op] | [op, _] if op == "vision" => {
+            println!("{}", vision::USAGE);
+            return Ok(0);
+        }
         [op, repo] if op == "launch" => Action::Launch {
             repo: repo.clone(),
             assignment: serde_json::from_reader(std::io::stdin().lock())?,
@@ -283,7 +329,8 @@ pub async fn cli(args: &[OsString]) -> anyhow::Result<i32> {
         _ => {
             println!("sulion project --tenant testament launch REPO  (stdin JSON with agent [claude|codex], role, instructions, assignment and optional phase_id)
 sulion project --tenant testament list REPO
-sulion project velocity REPO  (per role, last 50 ended sessions and current ready counts)
+sulion project velocity REPO [--hours N]  (last 50 ended sessions by default, add --hours for all role time in a window)
+sulion project vision REPO  (see sulion project vision --help)
 sulion project --tenant testament status|interrupt PTY_UUID
 sulion project --tenant testament messages REPO [--after ID]");
             return Ok(

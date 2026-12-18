@@ -350,6 +350,53 @@ first. Both plans record the transfer. Earlier events and session
 attachments stay with the original plan. Rollover leaves plan status
 and your terminal attachment unchanged.
 
+## Project vision across sprints
+
+A project can keep one shared document for its repository and tenant.
+Use the existing plan outcome for the goal of an individual sprint. The
+vision stays available through plan closure, rollover and session changes.
+Reading it leaves the current plan attachment alone.
+
+From a project session, read the current revision before publishing.
+An unpublished vision has revision 0 and a null body. These examples use
+a repository called `game` and assume no intervening edits.
+
+```sh
+sulion project vision game
+sulion project vision game set --revision 0 < vision.md
+sulion project vision game review --revision 1 < retrospective.md
+sulion project vision game set --revision 2 --review "Changed direction after the demo" < revised.md
+sulion project vision game history
+```
+
+Pass plain text or Markdown on stdin. A review alone records the decision
+and retains the body. Use `set --review` to change direction and record the
+decision together. Each successful write returns the new revision and time.
+If another session wrote first, reread the current version and reconcile
+the changes. History returns full revisions newest first, with the author
+session, role and review text. The current revision includes
+`first_published_at` and `last_review_at`. An ordinary edit leaves the
+review time intact. The project decides who leads reviews and when.
+
+The normal scope is the caller's tenant. A monitor outside the team can
+read with `sulion project --tenant testament vision game`. A read with
+`--all-tenants` returns an array with one current document per publishing
+tenant. Only a project session in the owning repository and tenant can write.
+
+### Measuring time by role
+
+`sulion project velocity game` reports ticket throughput over the last
+50 ended sessions and the current ready queue. Use
+`sulion project velocity game --hours 8` to cover every session overlapping
+the trailing eight hours. The windowed response adds `session_seconds` by
+role, including independent visits and live work. A session that began
+before the window contributes only the portion inside it. Concurrent roles
+each accrue their own time. Sum the relevant roles for a staffing budget.
+
+`busy_seconds` still measures ended attempts attached to a phase. Use it
+with `completed` and `completed_per_busy_hour` to forecast ticket throughput.
+Ready counts always reflect the current queue.
+
 ## Terminal activity
 
 Published plan progress and terminal activity are separate. Activity answers
