@@ -102,6 +102,11 @@ async fn run_scoped(mut args: Vec<String>) -> anyhow::Result<i32> {
 }
 
 async fn resolve_plan_title(command: &str, args: &mut [String]) -> anyhow::Result<()> {
+    if command == "rollover" {
+        if let Some(index) = args.iter().position(|arg| arg == "--to") {
+            resolve_title(args.get_mut(index + 1)).await?;
+        }
+    }
     let target = if let Some(index) = args.iter().position(|arg| arg == "--plan") {
         args.get_mut(index + 1)
     } else if matches!(
@@ -114,6 +119,10 @@ async fn resolve_plan_title(command: &str, args: &mut [String]) -> anyhow::Resul
     } else {
         None
     };
+    resolve_title(target).await
+}
+
+async fn resolve_title(target: Option<&mut String>) -> anyhow::Result<()> {
     if let Some(title) = target {
         if Uuid::parse_str(title).is_err() {
             let result = call(ControlRequest::PlanLookup {
@@ -265,6 +274,7 @@ pub(crate) fn parse_plan_request(
                 all_pending,
             })
         }
+        "rollover" => nested::rollover(args),
         "branch" | "return" => parse_branch_request(command, args),
         "tree" => {
             let plan_id = optional_plan_id(args)?;

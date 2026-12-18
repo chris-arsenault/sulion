@@ -356,7 +356,7 @@ pub(super) async fn record_change(
     Ok(())
 }
 
-async fn validate_document(
+pub(super) async fn validate_document(
     tx: &mut Transaction<'_, Postgres>,
     row: &PlanRow,
     document: &AuthoredPlan,
@@ -467,6 +467,7 @@ async fn apply_edit(
             }
             validate_evidence_ancestors(tx, row.id, &ancestors).await?;
             let evidence = PhaseEvidence {
+                observed_plan_id: None,
                 observation: required_text(&observation, "evidence observation", 20_000)?,
                 reference,
                 revision: observed,

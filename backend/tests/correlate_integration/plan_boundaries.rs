@@ -461,3 +461,223 @@ async fn cli_patches_full_plan_atomically_and_rejects_stale_edits() {
     );
     listener.abort();
 }
+
+#[tokio::test]
+async fn rollover_keeps_phase_identity_and_history_across_sprints_and_backlog() {
+    let pool = fresh_pool().await;
+    let pty = Uuid::new_v4();
+    sqlx::query("INSERT INTO pty_sessions (id, repo, working_dir, state) VALUES ($1, 'game', '/tmp', 'live')")
+        .bind(pty).execute(&pool).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("control.sock");
+    let path = sock.clone();
+    let db = pool.clone();
+    let listener = tokio::spawn(async move { correlate::run(db, path).await });
+    wait_for_socket(&sock).await;
+    let run = |args, code| cli(&sock, pty, args, code);
+    let as_json = |s: &str| serde_json::from_str::<Value>(s).unwrap();
+    run(
+        &["start", "Backlog", "--phase", "Ideas", "--all-pending"],
+        0,
+    )
+    .await;
+    run(&["status", "paused"], 0).await;
+    run(&["start", "Next sprint", "--phase", "New work"], 0).await;
+    let (out, _) = run(
+        &[
+            "--json",
+            "start",
+            "Old sprint",
+            "--all-pending",
+            "--phase",
+            "Demo",
+            "--phase",
+            "Test|Exact question|m",
+            "--phase",
+            "Done",
+            "--phase",
+            "Support",
+        ],
+        0,
+    )
+    .await;
+    let initial = as_json(&out);
+    let old = initial["id"].as_str().unwrap();
+    let test_id = initial["phases"][1]["id"].as_str().unwrap();
+    let support_id = initial["phases"][3]["id"].as_str().unwrap();
+    run(&["phase", "set", "3", "completed"], 0).await;
+    run(&["phase", "assign", "2", "play-tester"], 0).await;
+    run(
+        &["phase", "set", "4", "blocked", "--note", "Waiting on art"],
+        0,
+    )
+    .await;
+    run(
+        &[
+            "phase",
+            "edit",
+            "2",
+            "--implementation",
+            "Start here",
+            "--depends-on",
+            "4",
+        ],
+        0,
+    )
+    .await;
+    run(&["phase", "evidence", "2", "Observed before rollover"], 0).await;
+    let before = as_json(&run(&["--json", "current"], 0).await.0);
+    for (repo, tenant) in [("game", "testament"), ("other", "personal")] {
+        let other = Uuid::new_v4();
+        sqlx::query("INSERT INTO session_owners(id, tenant_id) VALUES ($1,$2)")
+            .bind(other)
+            .bind(tenant)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO pty_sessions (id, repo, working_dir, state) VALUES ($1,$2,'/tmp','live')",
+        )
+        .bind(other)
+        .bind(repo)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (out, _) = cli(
+            &sock,
+            other,
+            &["--json", "start", "Foreign", "--phase", "Existing"],
+            0,
+        )
+        .await;
+        let foreign = as_json(&out);
+        let (_, err) = cli(
+            &sock,
+            pty,
+            &[
+                "rollover",
+                "--to",
+                foreign["id"].as_str().unwrap(),
+                "--phases",
+                "1",
+            ],
+            66,
+        )
+        .await;
+        assert!(err.contains("repository and tenant"), "{err}");
+    }
+    for (selection, reason) in [
+        ("1,3", "completed"),
+        ("1,1", "twice"),
+        ("2", "linked"),
+        ("4", "linked"),
+        ("1,20", "not found"),
+    ] {
+        let (_, err) = cli(
+            &sock,
+            pty,
+            &["rollover", "--to", "Backlog", "--phases", selection],
+            66,
+        )
+        .await;
+        assert!(err.contains(reason), "{err}");
+    }
+    run(
+        &[
+            "rollover",
+            "--to",
+            "Backlog",
+            "--phases",
+            "1",
+            "--revision",
+            "0",
+        ],
+        66,
+    )
+    .await;
+    run(&["rollover", "--to", "Old sprint", "--phases", "1"], 66).await;
+    run(&["rollover", "--to", "Backlog"], 64).await;
+    run(&["rollover", "--to", "Backlog", "--phases", "0"], 64).await;
+    assert_eq!(before, as_json(&run(&["--json", "current"], 0).await.0));
+    let (out, _) = cli(
+        &sock,
+        pty,
+        &[
+            "--json",
+            "rollover",
+            "--to",
+            "Backlog",
+            "--phases",
+            &format!("4,{test_id}"),
+        ],
+        0,
+    )
+    .await;
+    let receipt = as_json(&out);
+    assert_eq!(receipt["status"], "paused");
+    assert_eq!(receipt["moved"][0]["id"], support_id);
+    assert_eq!(receipt["moved"][1]["id"], test_id);
+    assert_eq!(receipt["moved"][1]["position"], 3);
+    let source = as_json(&run(&["--json", "current"], 0).await.0);
+    assert_eq!(source["id"], old);
+    assert_eq!(source["phases"][1]["title"], "Done");
+    assert_eq!(source["phases"][1]["position"], 2);
+    assert!(source["authoring"]["phases"].get(test_id).is_none());
+    let (out, _) = run(
+        &[
+            "rollover",
+            "--plan",
+            "Backlog",
+            "--to",
+            "Next sprint",
+            "--phases",
+            "3,2",
+        ],
+        0,
+    )
+    .await;
+    assert!(
+        out.contains("3 → 2") && out.contains("play-tester"),
+        "{out}"
+    );
+    let target = as_json(&run(&["--json", "show", "Next sprint"], 0).await.0);
+    let test = &target["phases"][1];
+    assert_eq!(test["id"], test_id);
+    assert_eq!(test["assigned_role"], "play-tester");
+    assert_eq!(test["description"], "Exact question");
+    assert_eq!(test["size"], "m");
+    assert_eq!(target["phases"][2]["status"], "blocked");
+    assert_eq!(target["phases"][2]["status_note"], "Waiting on art");
+    let details = &target["authoring"]["phases"][test_id];
+    assert_eq!(details["depends_on"][0], support_id);
+    assert_eq!(details["implementation"], "Start here");
+    assert_eq!(details["evidence"][0]["observed_plan_id"], old);
+    assert_eq!(
+        details["evidence"][0]["observation"],
+        "Observed before rollover"
+    );
+    for title in ["Old sprint", "Backlog", "Next sprint"] {
+        let history = as_json(&cli(&sock, pty, &["--json", "history", title], 0).await.0);
+        assert!(history
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["authoring_change"]["changes"][0]["op"] == "rollover"));
+    }
+    run(&["phase", "set", "1", "completed"], 0).await;
+    run(&["close", "--completed"], 0).await;
+    run(
+        &[
+            "rollover",
+            "--plan",
+            "Next sprint",
+            "--to",
+            "Old sprint",
+            "--phases",
+            "1",
+        ],
+        66,
+    )
+    .await;
+    listener.abort();
+}

@@ -132,6 +132,9 @@ async fn controller_project_sessions_and_role_handoffs_over_paired_node() {
     assert_eq!(messages[0]["sender_role"], "designer");
     assert_eq!(messages[0]["sender_id"], id);
     assert_eq!(messages[0]["tenant"], "testament");
+    let deferred: Value =
+        serde_json::from_slice(&std::fs::read(root.join("deferred.json")).unwrap()).unwrap();
+    assert!(deferred.get("engine").is_none());
     let before = project(root, "list", "game", Value::Null).await;
     assert_eq!(before["sessions"][0]["id"], id);
     assert_eq!(before["assignments"][0]["role"], "engine");
@@ -165,6 +168,15 @@ async fn controller_project_sessions_and_role_handoffs_over_paired_node() {
     );
     assert!(status["session_uuid"].is_string());
     assert_eq!(&status["phase_id"], phase);
+    let err = cli(
+        root,
+        Some(id),
+        &["plan", "rollover", "--to", "Backlog", "--phases", "1"],
+        Value::Null,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("live session"), "{err}");
     let attached: Value =
         serde_json::from_slice(&std::fs::read(root.join("attached.json")).unwrap()).unwrap();
     assert_eq!(&attached["phases"][0]["id"], phase);

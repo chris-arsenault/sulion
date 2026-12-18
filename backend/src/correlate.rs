@@ -131,6 +131,12 @@ pub enum ControlRequest {
         plan_id: Option<Uuid>,
         input: crate::plans::PlanCommands,
     },
+    PlanRollover {
+        plan_id: Option<Uuid>,
+        to: Uuid,
+        phases: Vec<crate::plans::PhaseReference>,
+        revision: Option<i64>,
+    },
     PlanAddPhase {
         plan_id: Option<Uuid>,
         phase: crate::plans::NewPhase,
@@ -423,22 +429,11 @@ async fn dispatch_pty_control(pool: &Pool, msg: ControlMsg) -> anyhow::Result<Va
                     .await?,
             )?)
         }
-        ControlRequest::PlanAddPhase { plan_id, phase } => {
+        request @ (ControlRequest::PlanRollover { plan_id, .. }
+        | ControlRequest::PlanAddPhase { plan_id, .. }
+        | ControlRequest::PlanUpdatePhase { plan_id, .. }) => {
             let id = plans::resolve_plan_id(pool, msg.pty_id, plan_id, &repo_name).await?;
-            Ok(serde_json::to_value(
-                plans::add_phase(pool, id, phase, &actor).await?,
-            )?)
-        }
-        ControlRequest::PlanUpdatePhase {
-            plan_id,
-            phase_reference,
-            input,
-        } => {
-            let id = plans::resolve_plan_id(pool, msg.pty_id, plan_id, &repo_name).await?;
-            let phase = phase_reference.parse::<plans::PhaseReference>()?;
-            Ok(serde_json::to_value(
-                plans::update_phase(pool, id, phase, input, &actor, false).await?,
-            )?)
+            dispatch_phase(pool, &repo_name, id, &actor, request).await
         }
         ControlRequest::PlanAttach { plan_id } => Ok(serde_json::to_value(
             plans::attach(pool, plan_id, msg.pty_id, &actor).await?,
@@ -497,6 +492,36 @@ async fn dispatch_pty_control(pool: &Pool, msg: ControlMsg) -> anyhow::Result<Va
         }
         archive => dispatch_archive(pool, msg.pty_id, archive).await,
     }
+}
+
+async fn dispatch_phase(
+    pool: &Pool,
+    repo: &str,
+    id: Uuid,
+    actor: &plans::PlanActor,
+    request: ControlRequest,
+) -> anyhow::Result<Value> {
+    let plan = match request {
+        ControlRequest::PlanRollover {
+            to,
+            phases,
+            revision,
+            ..
+        } => return plans::rollover(pool, repo, id, to, &phases, revision, actor).await,
+        ControlRequest::PlanAddPhase { phase, .. } => {
+            plans::add_phase(pool, id, phase, actor).await?
+        }
+        ControlRequest::PlanUpdatePhase {
+            phase_reference,
+            input,
+            ..
+        } => {
+            let phase = phase_reference.parse::<plans::PhaseReference>()?;
+            plans::update_phase(pool, id, phase, input, actor, false).await?
+        }
+        _ => unreachable!("only phase commands are routed here"),
+    };
+    Ok(serde_json::to_value(plan)?)
 }
 
 async fn dispatch_session_name(

@@ -36,7 +36,7 @@ pub(super) fn print_plan_help(topic: &[String]) -> anyhow::Result<()> {
             println!("Sulion plans for the current repository\n\n\
 Usage: sulion plan [--tenant NAME | --all-tenants] [--json] <command> ...\n\n\
   Read:    current, list, show, review, tree, history\n\
-  Write:   start, update, phase, entry, patch, status, close\n\
+  Write:   start, update, phase, entry, patch, rollover, status, close\n\
   Context: attach, detach, branch, return\n\
   Design:  diagram (Arconis), sulion dataset (repository-owned tables)\n\n\
 Use `sulion plan help <command>` for syntax and an example.\n\
@@ -81,6 +81,11 @@ Use `sulion plan help entry add` to see entry kinds and fields.");
             "patch <edit> [-- <edit> ...] | patch -",
             r#"patch update --summary "Requirements in Git" -- phase edit 2 --acceptance "Review the diff""#,
             "Use ordinary update, entry and phase authoring commands. Separate edits with -- or supply one command per line on stdin. Quote multiword arguments on stdin. Numbers refer to the order at each edit. All edits commit together.",
+        ),
+        ("rollover", "", 1) => (
+            "rollover --to <plan> --phases <numbers> [--plan <source>] [--revision <source-revision>]",
+            r#"rollover --to "Sprint 9" --phases 2,5,8"#,
+            "Move unfinished phases together in the given order. The source defaults to the attached plan. Use an existing active plan for scheduled work or a paused plan for backlog. Roles and statuses stay intact. Phase IDs also work.",
         ),
         ("status", "", 1) => ("status <active|paused> [--note <text>]", r#"status paused --note "Waiting for a decision""#, "Use --plan to select another plan."),
         ("close", "", 1) => ("close <--completed|--canceled> [--skip-remaining] [--note <text>]", "close --completed", "Completing a plan with unfinished phases requires --skip-remaining."),

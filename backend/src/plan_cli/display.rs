@@ -78,7 +78,30 @@ pub(super) fn plan_confirmation(request: &ControlRequest) -> Option<String> {
     Some(message)
 }
 
+fn print_rollover(data: &Value, moved: &[Value]) {
+    println!(
+        "Moved {} to {} ({})",
+        moved.len(),
+        data["destination"].as_str().unwrap_or_default(),
+        data["status"].as_str().unwrap_or_default()
+    );
+    for phase in moved {
+        println!(
+            "  {} → {}  {}  [{} · {}]",
+            phase["from_position"],
+            phase["position"],
+            phase["title"].as_str().unwrap_or_default(),
+            phase["assigned_role"].as_str().unwrap_or("unassigned"),
+            phase["status"].as_str().unwrap_or_default()
+        );
+    }
+}
+
 pub(crate) fn print_plan_data(data: &Value, full_guidance: bool) {
+    if let Some(moved) = data.get("moved").and_then(Value::as_array) {
+        print_rollover(data, moved);
+        return;
+    }
     if let Some(walkthrough) = data.get("walkthrough").and_then(Value::as_array) {
         print_plan_data(&data["plan"], true);
         if let Some(phase) = data["focus_phase"].as_str() {

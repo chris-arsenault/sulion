@@ -321,6 +321,35 @@ Creating a plan requires at least one phase. By default the first phase starts
 pending. Completing a plan with unfinished phases is rejected unless
 `--skip-remaining` is explicit.
 
+### Carry unfinished work into another plan
+
+Use `rollover` to append selected phases to an existing plan in the order
+given. The source defaults to the attached plan. If you just started the
+next sprint, use `--plan` to name the previous one.
+
+```sh
+sulion plan rollover --plan "Sprint 8" --to "Sprint 9" --phases 2,5,8
+sulion plan show "Sprint 8"
+sulion plan rollover --plan "Sprint 8" --to "Backlog" --phases 3
+```
+
+The remaining phases are renumbered after each move. Reread the source
+before selecting by number again, or pass stable phase IDs in `--phases`.
+Use `--revision` to require a particular source authoring revision. The
+receipt maps old numbers to new ones. `--json` includes IDs and sizes.
+
+Both plans must be active or paused in the same repository and tenant.
+A paused plan works as a backlog. Its assignments stay out of project
+scheduling and ready counts. Roles and statuses travel with the work.
+Use `phase assign` to put an interrupted assignment back into the pending queue.
+
+The whole selection moves together or stays put. Completed, skipped,
+retired, branch-anchoring and live worker phases cannot move. Include
+linked phases together and resolve any remaining plan-local references
+first. Both plans record the transfer. Earlier events and session
+attachments stay with the original plan. Rollover leaves plan status
+and your terminal attachment unchanged.
+
 ## Terminal activity
 
 Published plan progress and terminal activity are separate. Activity answers

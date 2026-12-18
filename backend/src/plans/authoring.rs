@@ -117,6 +117,9 @@ pub struct PhaseDetails {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PhaseEvidence {
+    /// After rollover, revision still refers to the plan where the observation was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_plan_id: Option<Uuid>,
     pub observation: String,
     pub reference: Option<String>,
     pub revision: i64,

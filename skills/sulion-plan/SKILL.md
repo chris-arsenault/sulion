@@ -28,6 +28,8 @@ phases. Use the displayed phase and entry numbers.
 - Use `patch` for edits that must commit together. Separate ordinary edit
   commands with `--`, or use `patch -` with one shell-quoted edit per line.
   Numbers follow the order at each edit. Reread the plan after the batch.
+- Move unfinished phases with `rollover --to "Next sprint" --phases 2,5`.
+  Use a paused plan to defer work. Reread the source as numbers change.
 - If a blocked phase needs a prerequisite with its own phases, record the
   blocker and use `branch 'Prerequisite' --from 2 --phase 'Verify the fix'`.
   Repeat `--from` to cover a span. `tree` shows the hierarchy. `return

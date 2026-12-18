@@ -11,6 +11,7 @@ mod model;
 mod patch;
 mod phases;
 pub mod review;
+mod rollover;
 
 pub use authoring::{
     AuthoredPlanView, DirectEdit, EntryContent, EntryFields, EntryKind, HypothesisResult,
@@ -31,6 +32,7 @@ pub use patch::{
 pub(crate) use phases::claim_assignment;
 pub use phases::{add_phase, update_phase, PhaseReference};
 use phases::{skip_remaining_phases, validate_new_phases, validate_phase_size, CheckedPhase};
+pub(crate) use rollover::rollover;
 
 const MAX_TITLE_CHARS: usize = 160;
 const MAX_SUMMARY_CHARS: usize = 1_000;

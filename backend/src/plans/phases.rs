@@ -280,7 +280,10 @@ pub async fn update_phase(
     get(pool, plan_id).await
 }
 
-async fn ensure_idle(tx: &mut Transaction<'_, Postgres>, phase_id: Uuid) -> anyhow::Result<()> {
+pub(super) async fn ensure_idle(
+    tx: &mut Transaction<'_, Postgres>,
+    phase_id: Uuid,
+) -> anyhow::Result<()> {
     let running: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM plan_attachments a JOIN pty_sessions p ON p.id=a.pty_session_id
          WHERE a.phase_id=$1 AND p.state='live')",

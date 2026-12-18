@@ -77,6 +77,23 @@ pub(super) fn entry(
     Ok(request(plan_id, revision, reason, operation))
 }
 
+pub(super) fn rollover(args: &mut Vec<String>) -> anyhow::Result<ControlRequest> {
+    let plan_id = take_uuid_option(args, "--plan")?;
+    let to = take_uuid_option(args, "--to")?
+        .ok_or_else(|| anyhow!("specify a destination plan with --to"))?;
+    let revision = revision(args)?;
+    let phases = phase_refs(args, "--phases")?
+        .filter(|ids| !ids.is_empty())
+        .ok_or_else(|| anyhow!("choose phases with --phases 2,4"))?;
+    reject_unknown_options(args)?;
+    Ok(ControlRequest::PlanRollover {
+        plan_id,
+        to,
+        phases,
+        revision,
+    })
+}
+
 pub(super) fn phase(
     command: &str,
     args: &mut Vec<String>,
