@@ -106,7 +106,7 @@ impl Fixture {
     }
     fn claims(&self) -> Value {
         let now = chrono::Utc::now().timestamp();
-        json!({"iss": self.auth.config.issuer_url, "sub":"fixture-user", "client_id":"fixture-client", "token_use":"access", "iat":now, "auth_time":now, "exp":now+300})
+        json!({"iss": self.auth.config.issuer_url, "sub":"fixture-user", "client_id":"fixture-client", "token_use":"access", "ahara_apps":["sulion"], "iat":now, "auth_time":now, "exp":now+300})
     }
     fn token(&self, claims: &Value) -> String {
         self.token_with_kid(claims, "fixture")
@@ -284,6 +284,7 @@ async fn signed_claims_are_required_and_verified() {
         ("iss", json!("https://wrong")),
         ("client_id", json!("wrong")),
         ("token_use", json!("id")),
+        ("ahara_apps", json!(["pathiel"])),
         ("exp", json!(1)),
         ("sub", json!("")),
         ("auth_time", json!(i64::MAX)),
@@ -303,6 +304,7 @@ async fn signed_claims_are_required_and_verified() {
         "auth_time",
         "token_use",
         "client_id",
+        "ahara_apps",
     ] {
         let mut claims = good.clone();
         claims.as_object_mut().unwrap().remove(claim);

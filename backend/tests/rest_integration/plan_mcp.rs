@@ -71,7 +71,7 @@ async fn plan_connector_authenticates_and_shares_plans_across_repositories() {
         EncodingKey::from_rsa_pem(include_bytes!("../fixtures/auth-test-private.pem")).unwrap();
     let sign = |subject, username, client, audience: Option<&str>| {
         let now = chrono::Utc::now().timestamp();
-        let mut claims = json!({"sub": subject, "username": username, "client_id": client, "token_use": "access", "iss": issuer, "iat": now, "auth_time": now, "exp": now + 300});
+        let mut claims = json!({"sub": subject, "username": username, "client_id": client, "token_use": "access", "ahara_apps": ["sulion"], "iss": issuer, "iat": now, "auth_time": now, "exp": now + 300});
         if let Some(audience) = audience {
             claims["aud"] = json!(audience);
         }

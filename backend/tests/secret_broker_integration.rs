@@ -324,7 +324,7 @@ async fn repository_grants_persist_apply_to_future_sessions_and_revoke_independe
     header.kid = Some("fixture".into());
     let claims = json!({
         "iss":issuer,"sub":"browser-fixture","client_id":"test","token_use":"access",
-        "iat":now,"auth_time":now-10,"exp":now+300
+        "ahara_apps":["sulion"],"iat":now,"auth_time":now-10,"exp":now+300
     });
     let key =
         jsonwebtoken::EncodingKey::from_rsa_pem(include_bytes!("fixtures/auth-test-private.pem"))

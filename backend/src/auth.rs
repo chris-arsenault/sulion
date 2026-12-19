@@ -150,6 +150,10 @@ impl AuthState {
         if !matches_client {
             return Err(anyhow!("jwt client mismatch"));
         }
+        anyhow::ensure!(
+            claims.ahara_apps.iter().any(|app| app == SULION_APP_KEY),
+            "jwt missing sulion app grant"
+        );
         let now = chrono::Utc::now().timestamp();
         anyhow::ensure!(
             !claims.sub.is_empty()
@@ -312,6 +316,8 @@ struct JwkKey {
     e: String,
 }
 
+const SULION_APP_KEY: &str = "sulion";
+
 #[derive(Debug, Deserialize)]
 struct JwtClaims {
     sub: String,
@@ -321,6 +327,8 @@ struct JwtClaims {
     email: Option<String>,
     client_id: Option<String>,
     token_use: Option<String>,
+    #[serde(default)]
+    ahara_apps: Vec<String>,
     username: Option<String>,
     #[serde(rename = "cognito:username")]
     cognito_username: Option<String>,

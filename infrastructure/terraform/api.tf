@@ -21,7 +21,12 @@ resource "aws_lb_listener_rule" "browser_auth" {
       additional_claim {
         name   = "client_id"
         format = "single-string"
-        values = [aws_cognito_user_pool_client.sulion.id]
+        values = [local.web_client_id]
+      }
+      additional_claim {
+        name   = "ahara_apps"
+        format = "string-array"
+        values = ["sulion"]
       }
       additional_claim {
         name   = "token_use"
