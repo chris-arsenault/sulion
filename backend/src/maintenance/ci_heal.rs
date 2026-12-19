@@ -171,6 +171,8 @@ pub async fn reconcile_pending_push_outcomes(pool: &Pool) -> anyhow::Result<usiz
                     ),
                     details_json: json!({
                         "run_id": row.id,
+                        "bot_kind": BotKind::CiHeal.as_str(),
+                        "source_bot_kind": row.bot_kind,
                         "pushed_sha": row.pushed_sha,
                         "actions_run_url": failed.html_url,
                     }),
@@ -183,6 +185,18 @@ pub async fn reconcile_pending_push_outcomes(pool: &Pool) -> anyhow::Result<usiz
             let run_url = body.workflow_runs.first().map(|r| r.html_url.as_str());
             mark_push_outcome(pool, row.id, "succeeded", run_url).await?;
             reconcile_canary_for_run(pool, row.id, true, run_url).await?;
+            let _ = sqlx::query(
+                "UPDATE notifications
+                    SET state = 'resolved',
+                        updated_at = NOW(),
+                        resolved_at = NOW()
+                  WHERE repo_name = $1
+                    AND kind IN ('ci_regression', 'maintenance_ci_regression')
+                    AND state IN ('open', 'acknowledged')",
+            )
+            .bind(&row.repo_name)
+            .execute(pool)
+            .await;
             updated += 1;
         }
     }
@@ -425,9 +439,14 @@ fn build_ci_heal_brief(repo_name: &str, run_url: &str, run_id: Option<&str>) -> 
               bug: reproduce it locally in this worktree, apply the minimal root-cause fix, and \
               NEVER weaken tests, lints, auth, or IAM guardrails.\n\
          4. Commit your fix cleanly (`fix(ci): ...`), run the repo's local CI/test commands against \
-            the committed HEAD, call sulion maintenance report-validation with the 40-char \
-            `git rev-parse HEAD` SHA and `passed: true`, and call sulion maintenance record-summary. Sulion's push \
-            gate will push to `main` and watch the resulting CI & deployment run."
+            the committed HEAD, call `sulion maintenance report-validation` with the 40-char \
+            `git rev-parse HEAD` SHA and `passed: true`, and push with `sulion maintenance push`.\n\
+         5. Watch the remote GitHub Actions CI run for your pushed commit (`with-cred -- gh run \
+            list --commit <sha> --limit 5` and `with-cred -- gh run watch <id> --exit-status`). \
+            If CI fails, inspect `with-cred -- gh run view <id> --log-failed`, fix the failure in \
+            this worktree, commit, validate, and run `sulion maintenance push` again (up to 3 \
+            pushes total). Once CI is green, call `sulion maintenance record-summary` and exit; if \
+            blocked or still red after 3 pushes, call `sulion maintenance request-attention`."
     )
 }
 

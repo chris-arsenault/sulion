@@ -36,6 +36,7 @@ function isRetryableNotification(item: NotificationView): boolean {
     item.kind.startsWith("ci_heal") ||
     item.kind.startsWith("package_update") ||
     item.kind.startsWith("ecosystem_port") ||
+    item.kind === "ci_regression" ||
     item.kind === "maintenance_ci_regression"
   );
 }

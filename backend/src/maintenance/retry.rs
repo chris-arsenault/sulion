@@ -115,7 +115,8 @@ pub fn infer_retry_bot_kind(notification: &NotificationView) -> Option<String> {
         }
     }
     let kind = notification.kind.as_str();
-    if kind.starts_with("ci_heal") || kind == "maintenance_ci_regression" {
+    if kind.starts_with("ci_heal") || kind == "ci_regression" || kind == "maintenance_ci_regression"
+    {
         return Some("ci_heal".to_owned());
     }
     if kind.starts_with("package_update") {

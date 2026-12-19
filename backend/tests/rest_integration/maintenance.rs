@@ -531,3 +531,183 @@ async fn maintenance_cli_only_records_reports_for_its_running_session() {
         .success());
     server.abort();
 }
+
+#[tokio::test]
+async fn maintenance_cli_push_supports_iterative_ci_fixes_up_to_cap() {
+    use serde_json::Value;
+
+    let harness = Harness::new().await;
+    let pool = &harness.state.pool;
+    let root = tempfile::tempdir().unwrap();
+    let sock = root.path().join("control.sock");
+    let server = tokio::spawn(sulion::correlate::run(pool.clone(), sock.clone()));
+
+    let bare = root.path().join("origin.git");
+    let work = root.path().join("work");
+    let run_git = |cwd: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    assert!(std::process::Command::new("git")
+        .args(["init", "--bare", "-b", "main"])
+        .arg(&bare)
+        .status()
+        .unwrap()
+        .success());
+    assert!(std::process::Command::new("git")
+        .args(["clone"])
+        .arg(&bare)
+        .arg(&work)
+        .status()
+        .unwrap()
+        .success());
+    run_git(&work, &["config", "user.name", "Sulion Bot"]);
+    run_git(&work, &["config", "user.email", "bot@sulion.local"]);
+    std::fs::write(work.join("app.txt"), "v0\n").unwrap();
+    run_git(&work, &["add", "."]);
+    run_git(&work, &["commit", "-m", "initial"]);
+    run_git(&work, &["push", "origin", "main"]);
+    let base_sha = run_git(&work, &["rev-parse", "HEAD"]);
+
+    let bot = Uuid::new_v4();
+    sqlx::query("INSERT INTO session_owners VALUES ($1,'sulion')")
+        .bind(bot)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO pty_sessions(id,repo,working_dir,state) VALUES($1,'fixture',$2,'live')",
+    )
+    .bind(bot)
+    .bind(work.to_string_lossy().as_ref())
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO claude_sessions(session_uuid,agent,owner_id) VALUES($1,'claude-code',$1)",
+    )
+    .bind(bot)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO maintenance_runs(id,bot_kind,repo_name,trigger_reason,trigger_key,cognition_session_uuid,status,base_sha)
+         VALUES(gen_random_uuid(),'ci_heal','fixture','fixture','fixture:push',$1,'running',$2)",
+    )
+    .bind(bot)
+    .bind(&base_sha)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let run_cli = |args: Vec<String>| {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_sulion"));
+        cmd.env_clear()
+            .env("SULION_PTY_ID", bot.to_string())
+            .env("SULION_CORRELATE_SOCK", &sock)
+            .arg("maintenance")
+            .args(args);
+        async move { cmd.output().await.unwrap() }
+    };
+
+    // Commit 1 without validation -> push is blocked, session stays live.
+    std::fs::write(work.join("app.txt"), "v1\n").unwrap();
+    run_git(&work, &["add", "."]);
+    run_git(&work, &["commit", "-m", "fix 1"]);
+    let sha1 = run_git(&work, &["rev-parse", "HEAD"]);
+    let blocked = run_cli(vec!["push".to_owned()]).await;
+    assert!(!blocked.status.success());
+    assert!(
+        String::from_utf8_lossy(&blocked.stderr).contains("no passing validation"),
+        "stderr: {}",
+        String::from_utf8_lossy(&blocked.stderr)
+    );
+
+    // Push 1, 2, 3 succeed after recording validation for each commit.
+    let mut last_sha = sha1;
+    for attempt in 1..=3 {
+        if attempt > 1 {
+            std::fs::write(work.join("app.txt"), format!("v{attempt}\n")).unwrap();
+            run_git(&work, &["add", "."]);
+            run_git(&work, &["commit", "-m", &format!("fix {attempt}")]);
+            last_sha = run_git(&work, &["rev-parse", "HEAD"]);
+        }
+        let val = run_cli(vec![
+            "report-validation".to_owned(),
+            json!({"passed": true, "commit_sha": last_sha, "command": "cargo test"}).to_string(),
+        ])
+        .await;
+        assert!(
+            val.status.success(),
+            "{}",
+            String::from_utf8_lossy(&val.stderr)
+        );
+
+        let pushed = run_cli(vec!["push".to_owned()]).await;
+        assert!(
+            pushed.status.success(),
+            "push {attempt} failed: {}",
+            String::from_utf8_lossy(&pushed.stderr)
+        );
+        let body: Value = serde_json::from_slice(&pushed.stdout).unwrap();
+        assert_eq!(body["pushed"], true);
+        assert_eq!(body["pushed_sha"], last_sha);
+        assert_eq!(body["pushes_used"], attempt);
+        assert_eq!(run_git(&bare, &["rev-parse", "refs/heads/main"]), last_sha);
+    }
+
+    // Commit 4 exceeds the 3-push cap per run.
+    std::fs::write(work.join("app.txt"), "v4\n").unwrap();
+    run_git(&work, &["add", "."]);
+    run_git(&work, &["commit", "-m", "fix 4"]);
+    let sha4 = run_git(&work, &["rev-parse", "HEAD"]);
+    let val4 = run_cli(vec![
+        "report-validation".to_owned(),
+        json!({"passed": true, "commit_sha": sha4, "command": "cargo test"}).to_string(),
+    ])
+    .await;
+    assert!(val4.status.success());
+    let capped = run_cli(vec!["push".to_owned()]).await;
+    assert!(!capped.status.success());
+    assert!(
+        String::from_utf8_lossy(&capped.stderr).contains("push limit reached"),
+        "stderr: {}",
+        String::from_utf8_lossy(&capped.stderr)
+    );
+    assert_eq!(run_git(&bare, &["rev-parse", "refs/heads/main"]), last_sha);
+
+    // ci_regression notifications are recognized as retryable ci_heal runs.
+    let reg_notif = notifications::create_or_update(
+        pool,
+        CreateNotification {
+            kind: "ci_regression".to_owned(),
+            severity: NotificationSeverity::ActionRequired,
+            repo_name: Some("fixture".to_owned()),
+            workspace_id: None,
+            session_uuid: None,
+            run_url: Some("https://github.com/chris-arsenault/fixture/actions/runs/555".to_owned()),
+            brain_memory_id: None,
+            title: "CI regression".to_owned(),
+            summary: "Failed CI".to_owned(),
+            details_json: json!({}),
+            dedupe_key: Some("maint:regression:fixture:test".to_owned()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        sulion::maintenance::retry::infer_retry_bot_kind(&reg_notif).as_deref(),
+        Some("ci_heal")
+    );
+
+    server.abort();
+}

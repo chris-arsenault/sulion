@@ -528,9 +528,13 @@ fn build_port_brief(rollout: &ActiveRolloutRow, target_repo: &str, is_canary: bo
             sulion maintenance record-rollout-decision(outcome='not_applicable', note=...) and sulion maintenance record-summary, and exit.\n\
          3. Otherwise adapt the change cleanly, commit (`chore: ...`), run the repo's real local \
             validation commands (`cargo clippy`, `cargo test`, `pnpm test`, `Makefile` targets), \
-            call sulion maintenance report-validation with the exact 40-char `git rev-parse HEAD` \
-            SHA and `passed: true`, call sulion maintenance record-rollout-decision(outcome='adopted', note=...), \
-            and call sulion maintenance record-summary.\n\
+            call `sulion maintenance report-validation` with the exact 40-char `git rev-parse HEAD` \
+            SHA and `passed: true`, and push with `sulion maintenance push`. Watch the remote \
+            GitHub Actions CI run for your pushed commit (`with-cred -- gh run list --commit <sha> \
+            --limit 5` and `with-cred -- gh run watch <id> --exit-status`); if CI fails, inspect \
+            `with-cred -- gh run view <id> --log-failed` and fix it in-session (up to 3 pushes \
+            total). Once CI passes, call `sulion maintenance record-rollout-decision(outcome='adopted', note=...)` \
+            and `sulion maintenance record-summary`.\n\
          4. If adapting causes test failures or conflicts that need a human decision, call \
             sulion maintenance request-attention (kind: `ecosystem_port_blocked`) and \
             sulion maintenance record-rollout-decision(outcome='blocked', note=...) instead of forcing a broken commit.",

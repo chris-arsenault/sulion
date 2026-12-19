@@ -175,8 +175,15 @@ pub fn build_package_update_brief(repo_name: &str, eco: &RepoEcosystems) -> Stri
             update is blocked call sulion maintenance request-attention (kind: \
             `package_update_blocked`) with exact package names, old->new versions, and what broke.\n\
          5. For verified updates: commit cleanly (`chore(deps): ...`), run the repo's validation \
-            commands against the committed HEAD, call sulion maintenance report-validation with \
-            the 40-char `git rev-parse HEAD` SHA and `passed: true`, and call sulion maintenance record-summary."
+            commands against the committed HEAD, call `sulion maintenance report-validation` with \
+            the 40-char `git rev-parse HEAD` SHA and `passed: true`, and push with `sulion \
+            maintenance push`.\n\
+         6. Watch the remote GitHub Actions CI run for your pushed commit (`with-cred -- gh run \
+            list --commit <sha> --limit 5` and `with-cred -- gh run watch <id> --exit-status`). \
+            If CI fails, inspect `with-cred -- gh run view <id> --log-failed`, fix the failure in \
+            this worktree, commit, validate, and push again (up to 3 pushes total). Call `sulion \
+            maintenance record-summary` once CI passes, or `sulion maintenance request-attention` \
+            if blocked."
             .to_owned(),
     );
     parts.join("\n")

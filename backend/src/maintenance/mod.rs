@@ -42,6 +42,16 @@ impl BotKind {
             Self::EcosystemPort => "ecosystem_port",
         }
     }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "package_updates" => Some(Self::PackageUpdates),
+            "ci_heal" => Some(Self::CiHeal),
+            "stale_deploy" => Some(Self::StaleDeploy),
+            "ecosystem_port" => Some(Self::EcosystemPort),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]

@@ -30,29 +30,34 @@ use super::BotKind;
 static MAINTENANCE_LOCK: LazyLock<PgAdvisoryLock> =
     LazyLock::new(|| PgAdvisoryLock::new("sulion/maintenance/worker"));
 
-const BOT_TIMEOUT: Duration = Duration::from_secs(25 * 60);
+const BOT_TIMEOUT: Duration = Duration::from_secs(40 * 60);
 
 pub(super) const BOT_SYSTEM_PROMPT: &str = concat!(
     "You are an autonomous Sulion maintenance bot operating inside an isolated Git worktree ",
     "branched cleanly from origin/main.\n\n",
-    "Use sulion maintenance help for the JSON report formats.\nRules:\n",
-    "1. Call sulion brain recall --tenant personal for this repository first so you respect ",
+    "Use `sulion maintenance help` for the CLI report formats.\nRules:\n",
+    "1. Call `sulion brain recall --tenant personal` for this repository first so you respect ",
     "project conventions and documented exceptions.\n",
     "2. Make minimal, clean, well-verified edits only for the requested maintenance task.\n",
     "3. NEVER weaken tests or lints (no #[ignore], no .skip, no `|| true`, no deleting tests), ",
     "NEVER modify database migrations, NEVER modify IAM/security/destroy Terraform blocks, and ",
     "NEVER commit secrets or .env files. Sulion's mechanical push gate will block any such diff.\n",
-    "4. Do NOT run `git push` — Sulion disables direct pushes and runs its own push gate after ",
-    "you exit.\n",
-    "5. After committing your final changes cleanly (clean `git status`), run the repository's ",
-    "real validation commands (e.g. `Makefile` targets, `cargo test`, `cargo clippy`, `pnpm test`, ",
-    "`pnpm typecheck`) and call `sulion maintenance report-validation` with the EXACT 40-char ",
-    "`git rev-parse HEAD` SHA and `passed: true`.\n",
+    "4. Do NOT run raw `git push` (direct pushes are disabled). After committing cleanly (clean ",
+    "`git status`), run the repository's real local validation commands (e.g. `Makefile` targets, ",
+    "`cargo test`, `cargo clippy`, `pnpm test`, `pnpm typecheck`), call `sulion maintenance ",
+    "report-validation` with the EXACT 40-char `git rev-parse HEAD` SHA and `passed: true`, and ",
+    "then run `sulion maintenance push` (up to 3 pushes per run).\n",
+    "5. After `sulion maintenance push` succeeds, monitor the remote GitHub Actions CI run for ",
+    "your pushed commit (`with-cred -- gh run list --commit <sha> --limit 5` and ",
+    "`with-cred -- gh run watch <id> --exit-status`). If CI fails, inspect the failure logs ",
+    "(`with-cred -- gh run view <id> --log-failed`), fix the root cause in this worktree, commit, ",
+    "validate, call `sulion maintenance push` again, and verify CI passes before finishing.\n",
     "6. Always call `sulion maintenance record-summary` before finishing.\n",
     "7. If a task requires a human product/architecture decision, a breaking major upgrade that ",
-    "cannot be safely migrated, missing logs, expired secrets/credentials, or infrastructure ",
-    "outages, do NOT force a hacky commit: call `sulion maintenance request-attention` with a ",
-    "clear, concise summary and exit cleanly so Sulion preserves the worktree and notifies the user."
+    "cannot be safely migrated, missing logs, expired secrets/credentials, infrastructure ",
+    "outages, or CI still fails after exhausting your 3 pushes, do NOT force a hacky commit: ",
+    "call `sulion maintenance request-attention` with a clear, concise summary and exit cleanly ",
+    "so Sulion preserves the worktree and notifies the user."
 );
 
 #[derive(Debug, Clone)]
@@ -325,13 +330,17 @@ impl MaintenanceRunner {
                 _ => tokio::time::sleep(Duration::from_secs(1)).await,
             }
         }
-        let telemetry = sqlx::query_scalar::<_, sqlx::types::Json<super::report::RunTelemetry>>(
-            "SELECT details_json FROM maintenance_runs WHERE id=$1",
-        )
-        .bind(run_id)
-        .fetch_one(&self.pool)
-        .await?
-        .0;
+        let (pushed_sha, sqlx::types::Json(telemetry)) =
+            sqlx::query_as::<
+                _,
+                (
+                    Option<String>,
+                    sqlx::types::Json<super::report::RunTelemetry>,
+                ),
+            >("SELECT pushed_sha, details_json FROM maintenance_runs WHERE id=$1")
+            .bind(run_id)
+            .fetch_one(&self.pool)
+            .await?;
         if let Some(attention) = telemetry.attention.clone() {
             return self
                 .finalize_attention(
@@ -346,11 +355,12 @@ impl MaintenanceRunner {
                 .await;
         }
 
-        let push = gate::evaluate_and_push(
+        let push = evaluate_exit_push(
             worktree_path,
             base_sha,
+            pushed_sha.as_deref(),
             spec.bot_kind,
-            &telemetry.validations,
+            &telemetry,
         )
         .await?;
         self.finalize_push_outcome(
@@ -490,10 +500,12 @@ impl MaintenanceRunner {
                     "non_lockfile_lines_changed": inspection.non_lockfile_lines_changed,
                     "changed_paths": inspection.changed_paths,
                     "validations": telemetry.validations,
+                    "push_count": telemetry.pushes.len().max(1),
                 }))
                 .execute(&self.pool)
                 .await?;
                 let _ = notifications::resolve_by_dedupe_key(&self.pool, &spec.dedupe_key).await;
+                let _ = super::ci_heal::reconcile_pending_push_outcomes(&self.pool).await;
                 self.cleanup_worktree(workspace_id).await;
                 Ok(RunOutcome {
                     run_id,
@@ -583,6 +595,70 @@ impl MaintenanceRunner {
         }
     }
 }
+async fn evaluate_exit_push(
+    worktree_path: &Path,
+    base_sha: &str,
+    pushed_sha: Option<&str>,
+    bot_kind: BotKind,
+    telemetry: &super::report::RunTelemetry,
+) -> anyhow::Result<PushOutcome> {
+    let expected_remote = pushed_sha.unwrap_or(base_sha);
+    let push = if telemetry.pushes.len() >= super::report::MAX_PUSHES_PER_RUN {
+        match gate::evaluate_worktree_from(
+            worktree_path,
+            base_sha,
+            expected_remote,
+            bot_kind,
+            &telemetry.validations,
+        )
+        .await?
+        {
+            gate::GateDecision::NoChanges => PushOutcome::NoChanges,
+            gate::GateDecision::Blocked {
+                reason,
+                head_sha,
+                inspection,
+            } => PushOutcome::Blocked {
+                reason,
+                head_sha,
+                inspection,
+            },
+            gate::GateDecision::ReadyToPush {
+                head_sha,
+                inspection,
+            } => PushOutcome::Blocked {
+                reason: format!(
+                    "push limit reached ({}/{}) with unpushed commit {}",
+                    telemetry.pushes.len(),
+                    super::report::MAX_PUSHES_PER_RUN,
+                    &head_sha[..head_sha.len().min(10)]
+                ),
+                head_sha,
+                inspection: Some(inspection),
+            },
+        }
+    } else {
+        gate::evaluate_and_push_from(
+            worktree_path,
+            base_sha,
+            expected_remote,
+            bot_kind,
+            &telemetry.validations,
+        )
+        .await?
+    };
+    Ok(match push {
+        PushOutcome::NoChanges => match telemetry.pushes.last().cloned() {
+            Some(last) => PushOutcome::Pushed {
+                pushed_sha: last.pushed_sha,
+                inspection: last.inspection,
+            },
+            None => PushOutcome::NoChanges,
+        },
+        other => other,
+    })
+}
+
 async fn fetch_origin_main(repo_path: &Path) -> anyhow::Result<()> {
     let output = Command::new("git")
         .current_dir(repo_path)

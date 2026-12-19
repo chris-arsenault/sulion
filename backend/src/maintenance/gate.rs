@@ -354,6 +354,19 @@ pub async fn evaluate_worktree(
     bot_kind: BotKind,
     validations: &[ValidationRecord],
 ) -> anyhow::Result<GateDecision> {
+    evaluate_worktree_from(worktree, base_sha, base_sha, bot_kind, validations).await
+}
+
+/// Evaluates all mechanical guardrails against an isolated worktree, checking
+/// fast-forward progress from `expected_remote_sha` while inspecting the full
+/// cumulative diff from `base_sha..HEAD`.
+pub async fn evaluate_worktree_from(
+    worktree: &Path,
+    base_sha: &str,
+    expected_remote_sha: &str,
+    bot_kind: BotKind,
+    validations: &[ValidationRecord],
+) -> anyhow::Result<GateDecision> {
     let status = git_output(worktree, &["status", "--porcelain"]).await?;
     let head_sha = git_output(worktree, &["rev-parse", "HEAD"])
         .await?
@@ -361,24 +374,26 @@ pub async fn evaluate_worktree(
         .to_owned();
     if !status.trim().is_empty() {
         return Ok(GateDecision::Blocked {
-            reason: "working tree has uncommitted changes after bot finished".to_owned(),
+            reason: "working tree has uncommitted changes".to_owned(),
             head_sha,
             inspection: None,
         });
     }
-    if head_sha == base_sha {
+    if head_sha == expected_remote_sha {
         return Ok(GateDecision::NoChanges);
     }
 
     let ancestor = Command::new("git")
         .current_dir(worktree)
-        .args(["merge-base", "--is-ancestor", base_sha, "HEAD"])
+        .args(["merge-base", "--is-ancestor", expected_remote_sha, "HEAD"])
         .status()
         .await
-        .context("check base_sha ancestry")?;
+        .context("check expected_remote_sha ancestry")?;
     if !ancestor.success() {
         return Ok(GateDecision::Blocked {
-            reason: format!("HEAD ({head_sha}) is not a fast-forward descendant of {base_sha}"),
+            reason: format!(
+                "HEAD ({head_sha}) is not a fast-forward descendant of {expected_remote_sha}"
+            ),
             head_sha,
             inspection: None,
         });
@@ -425,7 +440,28 @@ pub async fn evaluate_and_push(
     bot_kind: BotKind,
     validations: &[ValidationRecord],
 ) -> anyhow::Result<PushOutcome> {
-    match evaluate_worktree(worktree, base_sha, bot_kind, validations).await? {
+    evaluate_and_push_from(worktree, base_sha, base_sha, bot_kind, validations).await
+}
+
+/// Evaluates the worktree against cumulative `base_sha..HEAD` guardrails and—if
+/// `origin/main` is still at `expected_remote_sha`—pushes fast-forward to
+/// `origin/main`.
+pub async fn evaluate_and_push_from(
+    worktree: &Path,
+    base_sha: &str,
+    expected_remote_sha: &str,
+    bot_kind: BotKind,
+    validations: &[ValidationRecord],
+) -> anyhow::Result<PushOutcome> {
+    match evaluate_worktree_from(
+        worktree,
+        base_sha,
+        expected_remote_sha,
+        bot_kind,
+        validations,
+    )
+    .await?
+    {
         GateDecision::NoChanges => Ok(PushOutcome::NoChanges),
         GateDecision::Blocked {
             reason,
@@ -447,11 +483,11 @@ pub async fn evaluate_and_push(
                 .await?
                 .trim()
                 .to_owned();
-            if remote_sha != base_sha {
+            if remote_sha != expected_remote_sha {
                 return Ok(PushOutcome::Blocked {
                     reason: format!(
                         "origin/main moved from {} to {} while bot was running; skipping push",
-                        &base_sha[..base_sha.len().min(10)],
+                        &expected_remote_sha[..expected_remote_sha.len().min(10)],
                         &remote_sha[..remote_sha.len().min(10)]
                     ),
                     head_sha,
