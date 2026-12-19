@@ -605,7 +605,7 @@ fn project_command(id: Uuid, task: &crate::project::Assignment) -> (AgentType, S
             vec![
                 "--print",
                 "--model",
-                "sonnet",
+                "opus",
                 "--dangerously-skip-permissions",
                 "--session-id",
                 &session,
@@ -617,7 +617,7 @@ fn project_command(id: Uuid, task: &crate::project::Assignment) -> (AgentType, S
         ),
         Harness::Codex => (
             AgentType::Codex,
-            vec!["--yolo", "exec", "--model", "gpt-6-astra", "--", &prompt],
+            vec!["--yolo", "exec", "--model", "gpt-6.2-sol", "--", &prompt],
         ),
     };
     (

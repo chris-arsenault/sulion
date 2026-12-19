@@ -5,7 +5,7 @@ root=$(dirname "$0")
 [[ "$*" == *"single 'quoted' value"* ]]
 [[ "$*" == *'Read $(touch injected)'* ]]
 if [[ "$1" == --print ]]; then
-    [[ "$*" == *"--model sonnet"* ]]
+    [[ "$*" == *"--model opus"* ]]
     [[ "$*" == *"--session-id $SULION_PTY_ID"* ]]
     python3 - <<'PY'
 import json, os, socket
@@ -24,7 +24,7 @@ PY
     "$root/sulion" plan rollover --plan Backlog --to "Fixture work" --phases 2
     "$root/sulion" message send engine handoff
 else
-    [[ "$*" == *"exec --model gpt-6-astra"* ]]
+    [[ "$*" == *"exec --model gpt-6.2-sol"* ]]
     "$root/sulion" plan --json current > "$root/attached.json"
     exec 4>>"$root/sessions/rollout-2026-12-16T01-53-43-$SULION_PTY_ID.jsonl"
     exec sleep 20
