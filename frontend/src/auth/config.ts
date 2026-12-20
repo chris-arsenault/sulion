@@ -1,7 +1,7 @@
 export interface AuthRuntimeConfig {
   cognitoUserPoolId: string;
   cognitoClientId: string;
-  // Hostname of the pool's managed login pages; without it only password sign-in is offered.
+  // Hostname of the pool's managed login pages.
   cognitoDomain: string | null;
 }
 

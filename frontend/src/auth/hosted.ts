@@ -1,8 +1,7 @@
 // Sign-in on the shared Ahara pool's managed login pages, so one Ahara session
 // covers every Ahara app. The authorization code is exchanged here, and the
-// tokens are stored where amazon-cognito-identity-js keeps a signed-in user:
-// refresh, revocation and sign-out then work exactly as after a password
-// sign-in, which stays available as the fallback.
+// tokens are stored where amazon-cognito-identity-js keeps a signed-in user so
+// refresh, revocation, and sign-out work seamlessly.
 
 import { postOAuthTokenForm } from "../api/client";
 import { getAuthRuntimeConfig } from "./config";

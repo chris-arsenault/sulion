@@ -1,28 +1,16 @@
 import { createContext, useContext } from "react";
 
-import type {
-  SessionSnapshot,
-  SignInChallenge,
-} from "./cognito";
+import type { SessionSnapshot } from "./cognito";
 
 export type AuthState =
   | { kind: "loading" }
   | { kind: "recovering" }
   | { kind: "disabled" }
   | { kind: "anonymous"; error: string | null }
-  | {
-      kind: "mfa";
-      challenge: SignInChallenge;
-      error: string | null;
-      pending: boolean;
-    }
   | { kind: "authenticated"; session: SessionSnapshot };
 
 export interface AuthContextValue {
   state: AuthState;
-  login: (username: string, password: string) => Promise<void>;
-  submitMfaCode: (code: string) => Promise<void>;
-  cancelMfa: () => void;
   logout: () => void;
   logoutAllDevices: () => Promise<void>;
   logoutPending: boolean;

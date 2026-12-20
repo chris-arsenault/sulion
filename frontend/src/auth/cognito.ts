@@ -1,5 +1,4 @@
 import {
-  AuthenticationDetails,
   CognitoUser,
   CognitoUserPool,
   type CognitoUserSession,
@@ -133,87 +132,6 @@ export async function getSessionSnapshot(): Promise<SessionSnapshot | null> {
 export function signOut(): void {
   advanceAuthGeneration();
   getCurrentUser()?.signOut();
-}
-
-// The shared Ahara Cognito pool runs with software-token (TOTP) MFA required
-// (see ahara INTEGRATION.md "Required OTP/MFA handling"). Authenticator
-// enrollment (the Cognito MFA_SETUP challenge) is centralized in ahara-business
-// and intentionally NOT implemented here: this app only completes the
-// SOFTWARE_TOKEN_MFA login challenge for already-enrolled users, and sends
-// un-enrolled users to ahara-business to enroll.
-const ENROLL_VIA_AHARA_BUSINESS =
-  "Multi-factor authentication isn't set up for this account. Enroll an " +
-  "authenticator in the Ahara account portal (ahara-business), then sign in here.";
-
-export type SignInChallenge = {
-  // Cognito SOFTWARE_TOKEN_MFA: an enrolled user enters their current 6-digit code.
-  kind: "softwareTokenMfa";
-  submitCode: (code: string) => Promise<SignInResult>;
-};
-
-export type SignInResult =
-  | { kind: "authenticated"; session: SessionSnapshot }
-  | { kind: "challenge"; challenge: SignInChallenge };
-
-export function signIn(username: string, password: string): Promise<SignInResult> {
-  advanceAuthGeneration();
-  const pool = getPool();
-  if (!pool) return Promise.reject(new Error("Cognito auth is not configured"));
-
-  const user = new CognitoUser({ Username: username, Pool: pool });
-  const details = new AuthenticationDetails({ Username: username, Password: password });
-
-  return new Promise<SignInResult>((resolve, reject) => {
-    user.authenticateUser(details, buildAuthCallbacks(user, resolve, reject, getAuthGeneration()));
-  });
-}
-
-function buildAuthCallbacks(
-  user: CognitoUser,
-  resolve: (result: SignInResult) => void,
-  reject: (err: Error) => void,
-  generation: number,
-) {
-  const active = () => generation === getAuthGeneration();
-  return {
-    onSuccess: () => active() ? resolveAuthenticated(resolve, reject) : reject(new AuthenticationRequiredError()),
-    onFailure: (err: Error) => reject(err),
-    newPasswordRequired: () => reject(new Error("new password required")),
-    // Enrolled user: prompt for the current authenticator code.
-    totpRequired: () => {
-      if (!active()) { reject(new AuthenticationRequiredError()); return; }
-      resolve({
-        kind: "challenge",
-        challenge: {
-          kind: "softwareTokenMfa",
-          submitCode: (code: string) =>
-            new Promise<SignInResult>((res, rej) => {
-              if (!active()) { rej(new AuthenticationRequiredError()); return; }
-              user.sendMFACode(
-                code.trim(),
-                buildAuthCallbacks(user, res, rej, generation),
-                "SOFTWARE_TOKEN_MFA",
-              );
-            }),
-        },
-      });
-    },
-    // Not enrolled. Enrollment is centralized in ahara-business, so we do not run
-    // associateSoftwareToken/verifySoftwareToken here — direct the user there.
-    mfaSetup: () => reject(new Error(ENROLL_VIA_AHARA_BUSINESS)),
-  };
-}
-
-function resolveAuthenticated(
-  resolve: (result: SignInResult) => void,
-  reject: (err: Error) => void,
-): void {
-  getSessionSnapshot()
-    .then((snapshot) => {
-      if (!snapshot) throw new Error("session missing after login");
-      resolve({ kind: "authenticated", session: snapshot });
-    })
-    .catch((err) => reject(err instanceof Error ? err : new Error(String(err))));
 }
 
 function readString(value: unknown): string | null {

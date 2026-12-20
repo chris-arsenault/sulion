@@ -4,6 +4,7 @@ import { AuthGate, AuthProvider } from "./AuthProvider";
 import { authFetch } from "../api/client";
 import { getAccessToken, isAuthConfigured, signOut } from "./cognito";
 import * as cognito from "./cognito";
+import * as hosted from "./hosted";
 import { advanceAuthGeneration, AuthenticationRequiredError } from "./session";
 
 const session = { accessToken: "fixture", username: "test", email: null };
@@ -26,11 +27,13 @@ describe("authentication recovery and sign-out", () => {
     vi.spyOn(cognito, "getSessionSnapshot").mockResolvedValue(session);
     vi.spyOn(cognito, "getAccessToken").mockResolvedValue("fixture");
     vi.spyOn(cognito, "signOut").mockImplementation(advanceAuthGeneration);
-    vi.spyOn(cognito, "signIn").mockImplementation(async () => {
-      advanceAuthGeneration();
-      return { kind: "authenticated", session };
-    });
-    window.__APP_CONFIG__ = { cognitoUserPoolId: "fixture", cognitoClientId: "fixture" };
+    vi.spyOn(hosted, "beginHostedSignIn").mockResolvedValue(undefined);
+    vi.spyOn(hosted, "endHostedSession").mockImplementation(() => {});
+    window.__APP_CONFIG__ = {
+      cognitoUserPoolId: "fixture",
+      cognitoClientId: "fixture",
+      cognitoDomain: "auth.example.test",
+    };
   });
 
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers(); });
@@ -41,7 +44,7 @@ describe("authentication recovery and sign-out", () => {
     render(<AuthProvider><AuthGate><div>{PRIVATE_CONTENT}</div></AuthGate></AuthProvider>);
     await act(async () => { await Promise.resolve(); });
     expect(screen.getByRole("status").textContent).toContain("Retrying");
-    expect(screen.queryByLabelText("Password")).toBeNull();
+    expect(screen.queryByRole("button", { name: "sign in with Ahara" })).toBeNull();
     expect(signOut).not.toHaveBeenCalled();
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     expect(screen.getByText(PRIVATE_CONTENT)).toBeTruthy();
@@ -256,20 +259,30 @@ describe("authentication recovery and sign-out", () => {
     let finish!: (response: Response) => void;
     const fetch = vi.fn().mockReturnValue(new Promise<Response>((resolve) => { finish = resolve; }));
     vi.stubGlobal("fetch", fetch);
-    await renderSession();
+    const { unmount } = render(<AuthProvider><AuthGate><div>{PRIVATE_CONTENT}</div></AuthGate></AuthProvider>);
+    await screen.findByText(PRIVATE_CONTENT);
     const oldRequest = authFetch(APP_STATE_URL);
     await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
     fireEvent.click(screen.getByRole("button", { name: "sign out (this device)" }));
-    fireEvent.change(screen.getByLabelText("Username or email"), { target: { value: "test" } });
-    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "password" } });
-    fireEvent.click(screen.getByRole("button", { name: "sign in" }));
-    await screen.findByText(PRIVATE_CONTENT);
+    unmount();
+    advanceAuthGeneration();
+    await renderSession();
     await act(async () => {
       finish(new Response(null, { status: 401 }));
       await oldRequest;
     });
     expect(screen.getByText(PRIVATE_CONTENT)).toBeTruthy();
     expect(signOut).toHaveBeenCalledOnce();
+  });
+
+  it("offers only Ahara sign-in when signed out", async () => {
+    vi.mocked(cognito.getSessionSnapshot).mockResolvedValue(null);
+    render(<AuthProvider><AuthGate><div>{PRIVATE_CONTENT}</div></AuthGate></AuthProvider>);
+    const button = await screen.findByRole("button", { name: "sign in with Ahara" });
+    expect(screen.queryByLabelText("Username or email")).toBeNull();
+    expect(screen.queryByLabelText("Password")).toBeNull();
+    fireEvent.click(button);
+    expect(hosted.beginHostedSignIn).toHaveBeenCalledOnce();
   });
 
   it("does not send a request whose credentials resolved after sign-out", async () => {

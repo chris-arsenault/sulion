@@ -47,31 +47,6 @@
   line-height: var(--lh-prose);
 }
 
-.auth-card__field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: var(--t-ui);
-}
-
-.auth-card__field span {
-  color: var(--text-lo);
-}
-
-.auth-card__field input {
-  background: var(--canvas-1);
-  border: 1px solid var(--canvas-3);
-  color: var(--text);
-  border-radius: var(--r-1);
-  padding: 10px 12px;
-  font: inherit;
-}
-
-.auth-card__field input:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
 .auth-card__submit {
   margin-top: 4px;
   background: var(--accent-lo);
@@ -96,26 +71,6 @@
   border-radius: var(--r-1);
   padding: 10px 12px;
   font-size: var(--t-ui);
-}
-
-.auth-card__link {
-  align-self: flex-start;
-  color: var(--accent-hi);
-  font-size: var(--t-ui);
-  text-decoration: none;
-}
-
-.auth-card__link--button {
-  background: transparent;
-  border: none;
-  padding: 0;
-  font: inherit;
-  cursor: pointer;
-}
-
-.auth-card__link--button:disabled {
-  cursor: default;
-  opacity: 0.55;
 }
 
 .auth-app {
