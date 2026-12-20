@@ -72,7 +72,7 @@ test("Chromium discovers standalone installation metadata and decodes the app ic
   }
 });
 
-test("CSP rejects inline scripts and permits PUTs only to the derived upload origin", async ({ page }) => {
+test("CSP rejects inline scripts and permits connects only to derived upload and auth origins", async ({ page }) => {
   await gotoApp(page);
   const directive = await page.evaluate(() => new Promise<string>((resolve) => {
     document.addEventListener("securitypolicyviolation", (event) => resolve(event.effectiveDirective), { once: true });
@@ -83,8 +83,8 @@ test("CSP rejects inline scripts and permits PUTs only to the derived upload ori
   expect(directive).toBe("script-src-elem");
   expect(await page.locator("body").getAttribute("data-inline-executed")).toBeNull();
 
-  // Only the remote storage response is a fixture. Chromium still enforces
-  // the nginx policy before allowing the request to reach this route.
+  // Only the remote storage and OAuth token responses are fixtures. Chromium
+  // still enforces the nginx policy before allowing requests to reach these routes.
   const storage = "https://sulion-e2e-uploads.s3.us-east-1.amazonaws.com/fixture";
   let uploaded = "";
   await page.route(storage, async (route) => {
@@ -94,6 +94,17 @@ test("CSP rejects inline scripts and permits PUTs only to the derived upload ori
   // eslint-disable-next-line local/no-direct-fetch -- exercise Chromium's CSP, not the application request wrapper
   expect(await page.evaluate(async (url) => (await window.fetch(url, { method: "PUT", body: "fixture" })).ok, storage)).toBe(true);
   expect(uploaded).toBe("fixture");
+
+  const tokenEndpoint = "https://auth.e2e.test/oauth2/token";
+  let tokenBody = "";
+  await page.route(tokenEndpoint, async (route) => {
+    tokenBody = route.request().postData() ?? "";
+    await route.fulfill({ status: 200, headers: { "access-control-allow-origin": "*" }, body: "{}" });
+  });
+  // eslint-disable-next-line local/no-direct-fetch -- exercise Chromium's CSP for the hosted login token exchange
+  expect(await page.evaluate(async (url) => (await window.fetch(url, { method: "POST", body: "grant_type=authorization_code" })).ok, tokenEndpoint)).toBe(true);
+  expect(tokenBody).toBe("grant_type=authorization_code");
+
   let unrelatedRequested = false;
   await page.route("https://unrelated-bucket.s3.us-east-1.amazonaws.com/fixture", async (route) => {
     unrelatedRequested = true;

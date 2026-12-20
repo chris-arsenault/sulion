@@ -301,6 +301,7 @@ function startFrontendContainer() {
     "-e", `SULION_BACKEND_UPSTREAM=${backendContainerName}:8080`,
     "-e", `SULION_BROKER_UPSTREAM=${brokerContainerName}:8081`,
     "-e", "SULION_UPLOAD_BUCKET=sulion-e2e-uploads",
+    "-e", "SULION_COGNITO_DOMAIN=auth.e2e.test",
     "-e", "AWS_REGION=us-east-1",
     image,
   ], { cwd: REPO_ROOT });

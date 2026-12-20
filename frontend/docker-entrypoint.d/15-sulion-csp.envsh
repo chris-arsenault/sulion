@@ -22,3 +22,10 @@ if [ -n "${SULION_COGNITO_USER_POOL_ID:-}" ]; then
     export SULION_COGNITO_CONNECT_ORIGIN="https://cognito-idp.${sulion_cognito_region}.amazonaws.com"
     unset sulion_cognito_region
 fi
+
+if [ -n "${SULION_COGNITO_DOMAIN:-}" ]; then
+    case "$SULION_COGNITO_DOMAIN" in
+        *[!a-zA-Z0-9.-]*) echo "Invalid Cognito domain" >&2; exit 1 ;;
+    esac
+    export SULION_COGNITO_CONNECT_ORIGIN="${SULION_COGNITO_CONNECT_ORIGIN:+${SULION_COGNITO_CONNECT_ORIGIN} }https://${SULION_COGNITO_DOMAIN}"
+fi
