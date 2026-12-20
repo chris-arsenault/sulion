@@ -178,7 +178,7 @@ async fn authenticate(
             };
         }
     };
-    if user.username.as_deref() != Some(connector.owner.as_str()) {
+    if user.sub != connector.owner && user.username.as_deref() != Some(connector.owner.as_str()) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Err(error) = user.check_authority().await {
