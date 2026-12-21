@@ -126,9 +126,11 @@ struct AppSessionView {
     last_event_at: Option<DateTime<Utc>>,
     timeline_revision: i64,
     label: Option<String>,
-    /// Agent-chosen task name (`sulion name`). Used as the primary name
-    /// without a user label, otherwise secondary in the sidebar and Overview.
+    /// Agent-chosen session focus (`sulion name`). Used as the primary name
+    /// without a user label.
     agent_label: Option<String>,
+    /// Agent's current task, shown beneath the primary name.
+    agent_task: Option<String>,
     pinned: bool,
     color: Option<String>,
     agent_runtime: AppAgentRuntimeView,
@@ -268,6 +270,7 @@ struct AppSessionRow {
     timeline_revision: i64,
     label: Option<String>,
     agent_label: Option<String>,
+    agent_task: Option<String>,
     pinned: bool,
     color: Option<String>,
     agent_runtime_agent: Option<String>,
@@ -353,6 +356,7 @@ impl From<AppSessionRow> for AppSessionView {
             timeline_revision: row.timeline_revision,
             label: row.label,
             agent_label: row.agent_label,
+            agent_task: row.agent_task,
             pinned: row.pinned,
             color: row.color,
             agent_runtime: AppAgentRuntimeView {
@@ -606,7 +610,7 @@ async fn load_sessions(pool: &crate::db::Pool) -> ApiResult<Vec<AppSessionView>>
                 tss.latest_event_at AS last_event_at, \
                 (COALESCE(tss.revision, 0) + COALESCE(crev.revision, 0))::BIGINT \
                     AS timeline_revision, \
-                ps.label, ps.agent_label, ps.pinned, ps.color, \
+                ps.label, ps.agent_label, ps.agent_task, ps.pinned, ps.color, \
                 ps.agent_runtime_agent, ps.agent_runtime_state, ps.agent_runtime_started_at, \
                 ps.agent_runtime_ended_at, ps.agent_runtime_exit_code, \
                 asm.agent AS metadata_agent, asm.model AS metadata_model, \

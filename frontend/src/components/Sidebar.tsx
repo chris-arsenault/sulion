@@ -173,6 +173,22 @@ export function Sidebar() {
         .sort(sessionCompare),
     [filteredSessions],
   );
+  const openGroups = useMemo(
+    () => groupOpenSessions(openSessions),
+    [openSessions],
+  );
+  const [collapsedOpenGroups, setCollapsedOpenGroups] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const toggleOpenGroup = useCallback(
+    (key: string) =>
+      setCollapsedOpenGroups((current) => {
+        const next = new Set(current);
+        if (!next.delete(key)) next.add(key);
+        return next;
+      }),
+    [],
+  );
 
   const grouped = useMemo(
     () =>
@@ -266,13 +282,18 @@ export function Sidebar() {
       .map((group) => group.name);
   }, [expandedByRepo, grouped]);
   const collapseButtonLabel = useMemo(() => {
+    if (view === "open") return "Collapse all repos";
     const hasExpandedEmptyRepo = grouped.some(
       (group) => group.sessions.length === 0 && expandedByRepo[group.name],
     );
     return hasExpandedEmptyRepo
       ? "Collapse repos without sessions"
       : "Collapse all repos";
-  }, [expandedByRepo, grouped]);
+  }, [expandedByRepo, grouped, view]);
+  const collapseDisabled =
+    view === "open"
+      ? openGroups.every((group) => collapsedOpenGroups.has(group.key))
+      : collapseTargetRepos.length === 0;
   const [newRepoOpen, setNewRepoOpen] = useState(false);
   const [metaRepoEditorId, setMetaRepoEditorId] = useState<
     "new" | string | null
@@ -369,10 +390,16 @@ export function Sidebar() {
       setRepoExpanded(name, !currentlyExpanded),
     [setRepoExpanded],
   );
-  const collapseRepoGroups = useCallback(
-    () => collapseRepos(collapseTargetRepos),
-    [collapseRepos, collapseTargetRepos],
-  );
+  const collapseRepoGroups = useCallback(() => {
+    if (view === "open") {
+      setCollapsedOpenGroups(
+        (current) =>
+          new Set([...current, ...openGroups.map((group) => group.key)]),
+      );
+      return;
+    }
+    collapseRepos(collapseTargetRepos);
+  }, [collapseRepos, collapseTargetRepos, openGroups, view]);
 
   const onCreateRepo = useCallback(
     async (form: { name: string; git_url: string }) => {
@@ -660,43 +687,37 @@ export function Sidebar() {
       <div className="sidebar__header">
         <span className="sidebar__logo">sulion</span>
         <div className="sidebar__header-actions">
-          {view !== "open" && (
-            <Tooltip label={collapseButtonLabel}>
-              <button
-                type="button"
-                className="sidebar__icon-button"
-                onClick={collapseRepoGroups}
-                aria-label={collapseButtonLabel}
-                disabled={collapseTargetRepos.length === 0}
-              >
-                <Icon name="panel-left-close" size={14} />
-              </button>
-            </Tooltip>
-          )}
-          {!compact && (
-            <>
-              <Tooltip label="New repo">
-                <button
-                  type="button"
-                  className="sidebar__icon-button"
-                  onClick={toggleNewRepoOpen}
-                  aria-label="New repo"
-                >
-                  <Icon name="plus" size={14} />
-                </button>
-              </Tooltip>
-              <Tooltip label="New meta-repository">
-                <button
-                  type="button"
-                  className="sidebar__icon-button"
-                  onClick={openNewMetaRepo}
-                  aria-label="New meta-repository"
-                >
-                  <Icon name="layers" size={14} />
-                </button>
-              </Tooltip>
-            </>
-          )}
+          <Tooltip label={collapseButtonLabel}>
+            <button
+              type="button"
+              className="sidebar__icon-button"
+              onClick={collapseRepoGroups}
+              aria-label={collapseButtonLabel}
+              disabled={collapseDisabled}
+            >
+              <Icon name="panel-left-close" size={14} />
+            </button>
+          </Tooltip>
+          <Tooltip label="New repo">
+            <button
+              type="button"
+              className="sidebar__icon-button"
+              onClick={toggleNewRepoOpen}
+              aria-label="New repo"
+            >
+              <Icon name="plus" size={14} />
+            </button>
+          </Tooltip>
+          <Tooltip label="New meta-repository">
+            <button
+              type="button"
+              className="sidebar__icon-button"
+              onClick={openNewMetaRepo}
+              aria-label="New meta-repository"
+            >
+              <Icon name="layers" size={14} />
+            </button>
+          </Tooltip>
         </div>
       </div>
 
@@ -779,17 +800,17 @@ export function Sidebar() {
       <div className="sidebar__scroll">
         {view === "open" ? (
           <>
-            {openSessions.map((session) => (
-              <SessionRow
-                key={session.id}
-                session={session}
-                selected={session.id === selectedSessionId}
-                unread={isUnread(session.id, session.last_event_at)}
-                onSelect={openSessionTabs}
-                onDelete={requestDelete}
-                onUpdate={onUpdateSession}
-                compact
-                showScope
+            {openGroups.map((group) => (
+              <OpenSessionGroup
+                key={group.key}
+                group={group}
+                expanded={
+                  query.trim() !== "" || !collapsedOpenGroups.has(group.key)
+                }
+                onToggle={toggleOpenGroup}
+                selection={repoGroupSelection}
+                sessionOps={repoGroupSessionOps}
+                isUnread={isUnread}
               />
             ))}
             {openSessions.length === 0 && (
@@ -1093,6 +1114,39 @@ function groupByRepo(
   );
 }
 
+interface OpenSessionGroupData {
+  key: string;
+  name: string;
+  collection: boolean;
+  sessions: SessionView[];
+}
+
+/** Groups running sessions by meta-repo or repo, collections first, in name
+ * order so activity never moves a group. Session order is preserved. */
+function groupOpenSessions(sessions: SessionView[]): OpenSessionGroupData[] {
+  const groups = new Map<string, OpenSessionGroupData>();
+  for (const session of sessions) {
+    const meta = session.meta_repo;
+    const key = meta ? `meta:${meta.id}` : `repo:${session.repo}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        key,
+        name: meta?.name ?? session.repo,
+        collection: Boolean(meta),
+        sessions: [],
+      };
+      groups.set(key, group);
+    }
+    group.sessions.push(session);
+  }
+  return Array.from(groups.values()).sort(
+    (a, b) =>
+      Number(b.collection) - Number(a.collection) ||
+      a.name.localeCompare(b.name),
+  );
+}
+
 function defaultRepoExpanded(group: RepoGroupData): boolean {
   return (
     group.sessions.length > 0 ||
@@ -1120,6 +1174,7 @@ function matchesSession(
   const text = [
     session.label,
     session.agent_label,
+    session.agent_task,
     session.repo,
     session.meta_repo?.name,
     parentName,
@@ -1304,6 +1359,60 @@ function MetaRepoGroup({
         </div>
       )}
     </li>
+  );
+}
+
+function OpenSessionGroup({
+  group,
+  expanded,
+  onToggle,
+  selection,
+  sessionOps,
+  isUnread,
+}: {
+  group: OpenSessionGroupData;
+  expanded: boolean;
+  onToggle: (key: string) => void;
+  selection: RepoGroupSelection;
+  sessionOps: RepoGroupSessionOps;
+  isUnread: (sessionId: string, lastEventAt: string | null) => boolean;
+}) {
+  const toggle = useCallback(() => onToggle(group.key), [group.key, onToggle]);
+  return (
+    <section data-open-group={group.name} aria-label={group.name}>
+      <button
+        type="button"
+        className="sidebar__open-header"
+        onClick={toggle}
+        aria-expanded={expanded}
+      >
+        <span
+          className={
+            expanded
+              ? "sidebar__chevron sidebar__chevron--open"
+              : "sidebar__chevron"
+          }
+        >
+          <Icon name="chevron-right" size={12} />
+        </span>
+        {group.collection && <Icon name="layers" size={12} />}
+        <span className="sidebar__open-name">{group.name}</span>
+        <span className="sidebar__group-count">{group.sessions.length}</span>
+      </button>
+      {expanded &&
+        group.sessions.map((session) => (
+          <SessionRow
+            key={session.id}
+            session={session}
+            compact
+            selected={session.id === selection.selectedSessionId}
+            unread={isUnread(session.id, session.last_event_at)}
+            onSelect={selection.onSelectSession}
+            onDelete={sessionOps.onRequestDelete}
+            onUpdate={sessionOps.onUpdateSession}
+          />
+        ))}
+    </section>
   );
 }
 
@@ -2590,7 +2699,6 @@ function buildSessionMenuItems({
 
 interface SessionRowProps {
   compact?: boolean;
-  showScope?: boolean;
   session: SessionView;
   selected: boolean;
   unread: boolean;
@@ -2608,7 +2716,6 @@ interface SessionRowProps {
 
 function SessionRow({
   compact = false,
-  showScope = false,
   session: s,
   selected,
   unread,
@@ -2733,7 +2840,7 @@ function SessionRow({
     return `${agent} ${s.current_session_uuid.slice(0, 6)}`;
   })();
 
-  const { primary: displayName, secondary: agentName } = sessionIdentity(s);
+  const { primary: displayName, secondary: agentTask } = sessionIdentity(s);
 
   // Session working_dir relative to the repo root — displayed on the
   // row so you can tell "this session runs in src/" vs "this one at
@@ -2816,18 +2923,17 @@ function SessionRow({
                   </span>
                 )}
                 <span className="sidebar__session-name">{displayName}</span>
-                {agentName && (
-                  <span className="sidebar__session-agent-label">
-                    {agentName}
-                  </span>
-                )}
               </span>
+              {agentTask && (
+                <span className="sidebar__session-agent-label">
+                  {agentTask}
+                </span>
+              )}
               <span className="sidebar__session-meta tabular">
                 {compact ? (
                   <>
                     <CompactSessionSummary
                       session={s}
-                      showScope={showScope}
                       fallback={sessionLabel}
                     />
                   </>
@@ -2892,11 +2998,9 @@ function SessionRow({
 
 function CompactSessionSummary({
   session,
-  showScope,
   fallback,
 }: {
   session: SessionView;
-  showScope: boolean;
   fallback: string;
 }) {
   const state = session.state === "live" ? session.activity?.state : undefined;
@@ -2917,7 +3021,6 @@ function CompactSessionSummary({
   const agent = session.agent_runtime?.agent ?? session.current_session_agent;
   return (
     <>
-      {showScope && <>{session.meta_repo?.name ?? session.repo} · </>}
       {agent && <>{agent} · </>}
       <span
         className={

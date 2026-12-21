@@ -17,13 +17,16 @@ pub(crate) use batch::{authored_command, split_edits};
 mod diagrams;
 mod display;
 mod guidance;
+mod name;
 mod nested;
 mod reminder;
 mod usage;
+
 pub(crate) use display::print_plan_data;
 
 pub use archive::run_archive;
-use usage::{print_activity_usage, print_name_usage, print_plan_help};
+pub use name::run_name;
+use usage::{print_activity_usage, print_plan_help};
 
 pub async fn run_plan(args: &[OsString]) -> anyhow::Result<i32> {
     let mut args = utf8_args(args, "plan")?;
@@ -164,44 +167,6 @@ pub async fn run_activity(args: &[OsString]) -> anyhow::Result<i32> {
         Err(err) => return Ok(usage_failure(ResponseKind::Activity, &err)),
     };
     run_control(request, json, ResponseKind::Activity).await
-}
-
-pub async fn run_name(args: &[OsString]) -> anyhow::Result<i32> {
-    let mut args = utf8_args(args, "name")?;
-    let json = take_flag(&mut args, "--json");
-    if args.is_empty() {
-        print_name_usage();
-        return Ok(64);
-    }
-    if matches!(args[0].as_str(), "help" | "-h" | "--help") {
-        print_name_usage();
-        return Ok(0);
-    }
-    let request = match parse_name_request(&mut args) {
-        Ok(request) => request,
-        Err(err) => return Ok(usage_failure(ResponseKind::Name, &err)),
-    };
-    run_control(request, json, ResponseKind::Name).await
-}
-
-fn parse_name_request(args: &mut Vec<String>) -> anyhow::Result<ControlRequest> {
-    match args[0].as_str() {
-        "show" => {
-            args.remove(0);
-            reject_unknown_options(args)?;
-            Ok(ControlRequest::SessionNameGet)
-        }
-        "clear" => {
-            args.remove(0);
-            reject_unknown_options(args)?;
-            Ok(ControlRequest::SessionNameSet { name: None })
-        }
-        // Everything else is the name itself; multiple words join so
-        // quoting is optional.
-        _ => Ok(ControlRequest::SessionNameSet {
-            name: Some(args.join(" ")),
-        }),
-    }
 }
 
 fn parse_activity_request(command: &str, args: &mut Vec<String>) -> anyhow::Result<ControlRequest> {
@@ -597,17 +562,10 @@ async fn run_control(
     match kind {
         ResponseKind::Plan => print_plan_data(&data, true),
         ResponseKind::Activity => print_activity_data(&data),
-        ResponseKind::Name => print_name_data(&data),
+        ResponseKind::Name => name::print_name_data(&data),
         ResponseKind::Archive => archive::print_archive_data(&data),
     }
     Ok(0)
-}
-
-fn print_name_data(data: &Value) {
-    match data.get("agent_label").and_then(Value::as_str) {
-        Some(name) => println!("{name}"),
-        None => println!("No agent name set."),
-    }
 }
 
 fn print_activity_data(data: &Value) {
@@ -793,6 +751,8 @@ mod tests {
 
     #[test]
     fn name_command_parses_set_show_and_clear() {
+        use super::name::parse_name_request;
+
         let mut args = vec![
             "ingest".to_string(),
             "batcher".to_string(),
@@ -802,9 +762,20 @@ mod tests {
         assert_eq!(
             request,
             ControlRequest::SessionNameSet {
-                name: Some("ingest batcher refactor".to_string())
+                name: Some("ingest batcher refactor".to_string()),
+                focus: false,
             }
         );
+
+        let mut args = vec!["--focus".to_string(), "new purpose".to_string()];
+        assert_eq!(
+            parse_name_request(&mut args).unwrap(),
+            ControlRequest::SessionNameSet {
+                name: Some("new purpose".to_string()),
+                focus: true,
+            }
+        );
+        assert!(parse_name_request(&mut vec!["--focus".to_string()]).is_err());
 
         let mut args = vec!["show".to_string()];
         assert_eq!(
@@ -815,7 +786,10 @@ mod tests {
         let mut args = vec!["clear".to_string()];
         assert_eq!(
             parse_name_request(&mut args).unwrap(),
-            ControlRequest::SessionNameSet { name: None }
+            ControlRequest::SessionNameSet {
+                name: None,
+                focus: false,
+            }
         );
     }
 

@@ -57,3 +57,4 @@ real alternative gets a sentence in the topic doc instead.
 | [0040](0040-project-phase-assignments.md) | Project assignments on plan phases | Accepted, amends 0039 | 2026-12-17 |
 | [0041](0041-plan-rollover.md) | Carry unfinished phases between plans | Accepted, extends 0040 | 2026-12-18 |
 | [0042](0042-project-vision.md) | Project direction across plans | Accepted, extends 0039 and 0040 | 2026-12-18 |
+| [0043](0043-session-focus-and-task.md) | Session focus and current task | Accepted | 2026-12-20 |

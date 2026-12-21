@@ -102,11 +102,15 @@ and their branches for merge/fast-forward work.
 
 ## Session names
 
-In a managed PTY, run `sulion name "<short task description>"` once the task
-is clear, before substantial investigation or implementation. Update it when
-the task changes. Name the work, not the model or session ID. Do this for small
-tasks too, even when the user supplied a label; it does not require permission
-or a published plan. The agent name never overwrites the user label.
+In a managed PTY, run `sulion name "<what this session is for>"` once the
+purpose is clear, before substantial investigation or implementation. The first
+name in a conversation is the session focus. Every later `sulion name` sets the
+current task shown beneath it, so update it freely as work moves on. Run
+`sulion name --focus "<new purpose>"` only when the session's purpose changes;
+committing, testing, and fixing CI are tasks. Name the work, not the model or
+session ID. Do this for small tasks too, even when the user supplied a label;
+it does not require permission or a published plan. A new conversation in the
+same terminal starts unnamed. Agent names never overwrite the user label.
 
 ## Published plans and activity
 

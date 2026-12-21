@@ -154,11 +154,12 @@ working and awaiting transitions automatically. An agent narrows that with
 `blocked` holds until the next explicit transition rather than being cleared by
 an automatic turn-complete signal.
 
-Agents run `sulion name "<short task description>"` once the task is clear,
-before substantial investigation or implementation, and update it when the
-task changes. The user name is primary when set; otherwise the agent name is
-primary. The session ID is the fallback when both are absent. When both names
-differ, the agent name is secondary in the sidebar and Overview.
+Agents run `sulion name "<what this session is for>"` once the purpose is clear,
+before substantial investigation or implementation. That first name is the
+session focus. Later `sulion name` calls set the current task, and
+`sulion name --focus` replaces the focus when the purpose changes. The user
+label is primary when set, then the focus, then the session ID. The current
+task appears beneath it in the sidebar and Overview.
 
 ## Presents the whole fleet on one screen
 

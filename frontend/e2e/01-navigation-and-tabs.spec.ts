@@ -27,6 +27,10 @@ test("switches compact desktop views, searches sessions, and remembers the view"
   await page.screenshot({ path: testInfo.outputPath("desktop-sessions.png") });
   await views.getByRole("button", { name: "Open", exact: true }).click();
   await expect(page.locator("[data-repo-name]")).toHaveCount(0);
+  await expect(page.locator('[data-open-group="atlas"]')).toBeVisible();
+  for (const name of ["Collapse all repos", "New repo", "New meta-repository"])
+    await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("desktop-open.png") });
   await page
     .getByRole("searchbox", { name: "Search sessions" })
     .fill("Atlas Claude");

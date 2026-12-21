@@ -152,6 +152,7 @@
   .sidebar__text-button,
   .sidebar__target,
   .sidebar__meta-toggle,
+  .sidebar__open-header,
   .sidebar__sub-toggle,
   .sidebar__form input,
   .sidebar__form select,
@@ -349,6 +350,35 @@
   font-weight: var(--w-500);
   letter-spacing: 0.04em;
   text-transform: uppercase;
+}
+
+.sidebar__open-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  color: var(--text-lo);
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--hairline);
+  font: inherit;
+  font-size: var(--t-meta);
+  cursor: pointer;
+  text-align: left;
+}
+
+.sidebar__open-header:hover {
+  color: var(--text-hi);
+}
+
+.sidebar__open-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--w-600);
 }
 
 .sidebar__missing-repo {
@@ -924,7 +954,6 @@
 }
 
 .sidebar__session-agent-label {
-  max-width: 45%;
   min-width: 0;
   overflow: hidden;
   color: var(--text-lo);

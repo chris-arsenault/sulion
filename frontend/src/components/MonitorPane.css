@@ -343,11 +343,9 @@
   color: var(--accent-hi);
 }
 
-/* Agent-chosen terminal name — quieter than the user's label, capped so
- * the identity keeps priority in the head row. */
+/* Agent's current task — its own line, quieter than the identity above. */
 .monitor-card__agent-label {
-  max-width: 45%;
-  flex: none;
+  margin: 0;
   overflow: hidden;
   color: var(--text-lo);
   font-family: var(--font-mono);

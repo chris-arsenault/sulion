@@ -138,25 +138,32 @@ Use `sulion plan help entry add` to see entry kinds and fields.");
 pub(super) fn print_name_usage() {
     println!(
         "\
-Sulion terminal name — an agent-chosen name shown beside the user's label
+Sulion terminal name — what this session is for, and what it is doing now
 
 Usage:
-  sulion name [--json] <text> | show | clear
+  sulion name [--json] [--focus] <text> | show | clear
 
 Commands:
-  <text>   set this terminal's agent name (words join; quoting optional)
-  show     print the current agent name
-  clear    remove it
+  <text>          first in a conversation: set the session focus
+                  after that: set the current task shown beneath the focus
+  --focus <text>  replace the focus and drop the task
+  show            print the focus and task
+  clear           remove both
 
 Rules:
   complements the user's label; never overwrites it
-  keep it short (max 100 chars); name the task, not the model or session ID
-  set it once the task is clear, before substantial work — no permission needed
-  update it when the task changes; do this even when the user supplied a label
-  navigation uses the user's name, then the agent's name, then the session ID
+  keep it short (max 100 chars); name the work, not the model or session ID
+  set the focus once the purpose is clear, before substantial work — no
+    permission needed, even when the user supplied a label
+  name the outcome the session is for, not its first step
+  update the task freely; repeating the focus text clears the task
+  use --focus only when the session's purpose changes
+  a new conversation in the same terminal starts with neither
+  navigation uses the user's label, then the focus, then the session ID
 
 Start:
-  sulion name \"ingest batcher refactor\""
+  sulion name \"ingest batcher refactor\"
+  sulion name \"run integration tests\""
     );
 }
 

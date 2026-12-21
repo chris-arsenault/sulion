@@ -36,17 +36,21 @@ All notable user-visible changes to Sulion are recorded here.
   prompts, tool calls, and replies. Metrics use the model and token counts
   reported by the CLI.
 - Added **Open**, **Sessions**, and **Full** sidebar views. Open lists live
-  sessions with repo context, Sessions groups every session by repo and
-  meta-repo, and Full keeps the complete repository tools. Mobile defaults to
-  Open and desktop to Sessions, with separate saved preferences.
+  sessions under thin, collapsible headers for repos and meta-repos with
+  running sessions, Sessions groups every session by repo and meta-repo, and
+  Full keeps the complete repository tools. Collapse, **New repo**, and **New
+  meta-repository** are available in every view. Mobile defaults to Open and
+  desktop to Sessions, with separate saved preferences.
 - Added session search, agent activity, unread and queued-prompt indicators,
   session actions, and a searchable repository picker for new sessions to the
   compact views. Mobile has a wider drawer and larger touch controls, and
   Library folds into one button.
-- Changed session names to use the user label, then the agent task name, then
-  the ID. When both names differ, the sidebar and Overview show the user name
-  as primary and the agent name as secondary; tabs, the palette, and session
-  dialogs follow the same priority.
+- Changed session names to use the user label, then the agent's session focus,
+  then the ID, in the sidebar, Overview, tabs, the palette, and session dialogs.
+- Split the agent's name into a session focus and a current task. The first
+  `sulion name` in a conversation sets the focus, later ones set the task shown
+  beneath it, and `sulion name --focus` changes the focus. Both follow a resumed
+  conversation and reset for a new one.
 - Added **Go to repo** and **Open latest CI run** to the repo context menu.
   GitHub repos show the latest Actions run on the checked-out branch with its
   age beside the branch badge. With an every-terminal `GH_TOKEN`, private

@@ -93,9 +93,12 @@ export interface SessionView {
   timeline_revision?: number;
   /** User-facing name; takes priority over the agent name and ID. */
   label: string | null;
-  /** Agent-chosen task name (`sulion name`). Primary when no user name
-   * is set; otherwise secondary in the sidebar and Overview. */
+  /** Agent-chosen session focus (`sulion name`). Primary when no user
+   * name is set. */
   agent_label?: string | null;
+  /** Agent's current task, shown beneath the primary name in the sidebar
+   * and Overview. */
+  agent_task?: string | null;
   /** Pinned sessions float to the top of their repo group. */
   pinned: boolean;
   /** Palette-constrained colour tag name. */

@@ -1122,6 +1122,7 @@ async fn control_socket_sets_and_clears_the_agent_terminal_name() {
         pty_id,
         ControlRequest::SessionNameSet {
             name: Some("  ingest batcher refactor  ".to_string()),
+            focus: false,
         },
     )
     .await
@@ -1151,6 +1152,7 @@ async fn control_socket_sets_and_clears_the_agent_terminal_name() {
         pty_id,
         ControlRequest::SessionNameSet {
             name: Some("x".repeat(101)),
+            focus: false,
         },
     )
     .await
@@ -1158,10 +1160,16 @@ async fn control_socket_sets_and_clears_the_agent_terminal_name() {
     assert!(!too_long.ok);
 
     // Clear removes it.
-    let cleared =
-        correlate::send_control(&sock, pty_id, ControlRequest::SessionNameSet { name: None })
-            .await
-            .unwrap();
+    let cleared = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::SessionNameSet {
+            name: None,
+            focus: false,
+        },
+    )
+    .await
+    .unwrap();
     assert!(cleared.ok);
     let stored: Option<String> =
         sqlx::query_scalar("SELECT agent_label FROM pty_sessions WHERE id = $1")
@@ -1173,4 +1181,124 @@ async fn control_socket_sets_and_clears_the_agent_terminal_name() {
 
     listener_task.abort();
     let _ = std::fs::remove_file(&sock);
+}
+
+async fn insert_live_pty(pool: &sulion::db::Pool) -> Uuid {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO pty_sessions (id, repo, working_dir, state, created_at) \
+         VALUES ($1, 'r', '/tmp', 'live', NOW())",
+    )
+    .bind(id)
+    .execute(pool)
+    .await
+    .unwrap();
+    id
+}
+
+async fn agent_names(pool: &sulion::db::Pool, id: Uuid) -> (Option<String>, Option<String>) {
+    sqlx::query_as("SELECT agent_label, agent_task FROM pty_sessions WHERE id = $1")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+fn names(focus: &str, task: Option<&str>) -> (Option<String>, Option<String>) {
+    (Some(focus.to_string()), task.map(str::to_string))
+}
+
+#[tokio::test]
+async fn later_names_become_the_task_and_keep_the_focus() {
+    let pool = fresh_pool().await;
+    let pty_id = insert_live_pty(&pool).await;
+    let sock = tmp_sock();
+    let socket_path = sock.clone();
+    let listener_pool = pool.clone();
+    let listener_task = tokio::spawn(async move {
+        let _ = correlate::run(listener_pool, socket_path).await;
+    });
+    wait_for_socket(&sock).await;
+
+    for (name, focus, expected) in [
+        (
+            "add tutorial flags",
+            false,
+            names("add tutorial flags", None),
+        ),
+        (
+            "commit and push",
+            false,
+            names("add tutorial flags", Some("commit and push")),
+        ),
+        ("fix CI", false, names("add tutorial flags", Some("fix CI"))),
+        // Repeating the focus ends the side task.
+        (
+            "add tutorial flags",
+            false,
+            names("add tutorial flags", None),
+        ),
+        ("fix CI", false, names("add tutorial flags", Some("fix CI"))),
+        ("rework onboarding", true, names("rework onboarding", None)),
+    ] {
+        let response = correlate::send_control(
+            &sock,
+            pty_id,
+            ControlRequest::SessionNameSet {
+                name: Some(name.to_string()),
+                focus,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(response.ok, "{:?}", response.error);
+        assert_eq!(agent_names(&pool, pty_id).await, expected, "after {name}");
+    }
+
+    listener_task.abort();
+    let _ = std::fs::remove_file(&sock);
+}
+
+#[tokio::test]
+async fn agent_names_follow_the_conversation() {
+    let pool = fresh_pool().await;
+    let first = insert_live_pty(&pool).await;
+    let resumed = insert_live_pty(&pool).await;
+    let conversation = Uuid::new_v4();
+    let correlate_to = |pty_id, session_uuid| correlate::CorrelateMsg {
+        pty_id,
+        session_uuid,
+        agent: "claude-code".to_string(),
+    };
+
+    // A name set before correlation survives it, and so does a repeat.
+    sqlx::query("UPDATE pty_sessions SET agent_label = 'focus', agent_task = 'task' WHERE id = $1")
+        .bind(first)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        correlate::apply(&pool, &correlate_to(first, conversation))
+            .await
+            .unwrap();
+        assert_eq!(
+            agent_names(&pool, first).await,
+            names("focus", Some("task"))
+        );
+    }
+
+    // Resuming in another terminal brings the names along.
+    correlate::apply(&pool, &correlate_to(resumed, conversation))
+        .await
+        .unwrap();
+    assert_eq!(
+        agent_names(&pool, resumed).await,
+        names("focus", Some("task"))
+    );
+
+    // A new conversation in that terminal starts without them.
+    correlate::apply(&pool, &correlate_to(resumed, Uuid::new_v4()))
+        .await
+        .unwrap();
+    assert_eq!(agent_names(&pool, resumed).await, (None, None));
 }

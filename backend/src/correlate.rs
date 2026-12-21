@@ -21,6 +21,7 @@
 //! `current_session_agent` so the UI can show "this PTY is running
 //! agent session X."
 
+mod names;
 mod plan_reads;
 
 use std::io;
@@ -167,10 +168,14 @@ pub enum ControlRequest {
         activity: crate::activity::ActivityState,
         reason: Option<String>,
     },
-    /// Agent-chosen terminal name. `None` clears it. Complements the
-    /// user's label — never overwrites it.
+    /// Agent-chosen terminal name. The first one in a conversation is the
+    /// session focus and later ones are the current task, unless `focus`
+    /// replaces the focus itself. `None` clears both. Complements the user's
+    /// label — never overwrites it.
     SessionNameSet {
         name: Option<String>,
+        #[serde(default)]
+        focus: bool,
     },
     SessionNameGet,
     /// Transcript archive: queue a cycle run (optionally a dry run that
@@ -482,7 +487,7 @@ async fn dispatch_pty_control(pool: &Pool, msg: ControlMsg) -> anyhow::Result<Va
             Ok(serde_json::to_value(activity)?)
         }
         control @ (ControlRequest::SessionNameSet { .. } | ControlRequest::SessionNameGet) => {
-            dispatch_session_name(pool, msg.pty_id, control).await
+            names::dispatch(pool, msg.pty_id, control).await
         }
         ControlRequest::MaintenanceReport { name, args } => {
             crate::maintenance::report::report(pool, msg.pty_id, &name, args).await
@@ -522,40 +527,6 @@ async fn dispatch_phase(
         _ => unreachable!("only phase commands are routed here"),
     };
     Ok(serde_json::to_value(plan)?)
-}
-
-async fn dispatch_session_name(
-    pool: &Pool,
-    pty_id: Uuid,
-    control: ControlRequest,
-) -> anyhow::Result<Value> {
-    match control {
-        ControlRequest::SessionNameSet { name } => {
-            let cleaned = match name.as_deref().map(str::trim) {
-                None | Some("") => None,
-                Some(value) if value.chars().count() > 100 => {
-                    anyhow::bail!("agent name must be 100 characters or fewer")
-                }
-                Some(value) => Some(value.to_string()),
-            };
-            sqlx::query("UPDATE pty_sessions SET agent_label = $2 WHERE id = $1")
-                .bind(pty_id)
-                .bind(cleaned.as_deref())
-                .execute(pool)
-                .await?;
-            Ok(serde_json::json!({ "agent_label": cleaned }))
-        }
-        ControlRequest::SessionNameGet => {
-            let label: Option<String> =
-                sqlx::query_scalar("SELECT agent_label FROM pty_sessions WHERE id = $1")
-                    .bind(pty_id)
-                    .fetch_optional(pool)
-                    .await?
-                    .flatten();
-            Ok(serde_json::json!({ "agent_label": label }))
-        }
-        _ => anyhow::bail!("invalid session name command"),
-    }
 }
 
 /// Transcript archive commands: queue work for the control process's loop
@@ -605,19 +576,24 @@ pub async fn apply(pool: &Pool, msg: &CorrelateMsg) -> anyhow::Result<()> {
     // An agent session lives in exactly one PTY. Resuming it in a new PTY
     // moves it there, so first release it from whichever PTY held it —
     // otherwise the old (usually dead) PTY keeps listing the same
-    // conversation and the sidebar shows it twice.
-    sqlx::query(
+    // conversation and the sidebar shows it twice. Its focus and task belong
+    // to the conversation, so they move with it.
+    let carried: Option<(Option<String>, Option<String>)> = sqlx::query_as(
         "UPDATE pty_sessions \
          SET current_session_uuid = NULL, \
              current_session_agent = NULL \
-         WHERE current_session_uuid = $2 AND id <> $1",
+         WHERE current_session_uuid = $2 AND id <> $1 \
+         RETURNING agent_label, agent_task",
     )
     .bind(msg.pty_id)
     .bind(msg.session_uuid)
-    .execute(pool)
+    .fetch_optional(pool)
     .await?;
+    let (focus, task) = carried.unwrap_or_default();
 
-    // Point the PTY row at this now-current agent session.
+    // Point the PTY row at this now-current agent session. A different
+    // conversation in the same terminal drops the previous one's names; a name
+    // set before the first correlation stays.
     //
     // `current_claude_session_uuid` is deliberately no longer written. It held
     // the same value as `current_session_uuid` for Claude rows and NULL for
@@ -628,12 +604,18 @@ pub async fn apply(pool: &Pool, msg: &CorrelateMsg) -> anyhow::Result<()> {
         "UPDATE pty_sessions \
          SET current_session_uuid = $2, \
              current_session_agent = $3, \
-             current_session_correlated_at = NOW() \
+             current_session_correlated_at = NOW(), \
+             agent_label = CASE WHEN current_session_uuid <> $2 THEN $4 \
+                                ELSE COALESCE(agent_label, $4) END, \
+             agent_task = CASE WHEN current_session_uuid <> $2 OR agent_label IS NULL THEN $5 \
+                               ELSE agent_task END \
          WHERE id = $1",
     )
     .bind(msg.pty_id)
     .bind(msg.session_uuid)
     .bind(&msg.agent)
+    .bind(focus)
+    .bind(task)
     .execute(pool)
     .await?;
 

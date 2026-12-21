@@ -50,7 +50,8 @@ done
 
 ## Section guide
 
-- **Name the Sulion terminal** — names the current task in each managed terminal.
+- **Name the Sulion terminal** — names what each session is for, then its
+  current task.
 - **Commit directly to the current branch** — includes `main`. Create branches
   and push only when asked.
 - **No hosted presentation publishing** — keeps user data local unless the

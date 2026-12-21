@@ -568,7 +568,7 @@ function AbandonedCard({
   const resumeSession = useResumeSession();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { primary: label, secondary: agentName } = sessionIdentity(session);
+  const { primary: label, secondary: agentTask } = sessionIdentity(session);
   const agent = session.current_session_agent ?? "agent";
   const lastActive = session.last_event_at ?? session.created_at;
 
@@ -641,15 +641,13 @@ function AbandonedCard({
             {label}
           </button>
         </Tooltip>
-        {agentName && (
-          <Tooltip label={`Agent-set name: ${agentName}`}>
-            <span className="monitor-card__agent-label">{agentName}</span>
-          </Tooltip>
-        )}
         <span className="monitor-card__report">
           <span className="tabular">{shortAge(lastActive)}</span>
         </span>
       </div>
+      {agentTask && (
+        <p className="monitor-card__agent-label">{agentTask}</p>
+      )}
       <p className="monitor-card__summary monitor-card__summary--shell">
         {scopeLabel ? (
           <span className="monitor-card__scope">{scopeLabel}</span>
@@ -702,7 +700,7 @@ function TerminalCard({
   const openSession = useSessionNavigation();
   const isMobile = useIsMobileLayout();
   const openCtx = useContextMenu((store) => store.open);
-  const { primary: label, secondary: agentName } = sessionIdentity(session);
+  const { primary: label, secondary: agentTask } = sessionIdentity(session);
   const navigationCopy = monitorSessionNavigationCopy(isMobile, label);
   const assistant = item?.turn ? latestAssistantText(item.turn) : null;
   const childCalls = item?.turn?.tool_pairs.filter(isChildAssignment) ?? [];
@@ -844,11 +842,6 @@ function TerminalCard({
             {label}
           </button>
         </Tooltip>
-        {agentName ? (
-          <Tooltip label={`Agent-set name: ${agentName}`}>
-            <span className="monitor-card__agent-label">{agentName}</span>
-          </Tooltip>
-        ) : null}
         <Tooltip
           label={
             item?.turn ? (
@@ -889,6 +882,9 @@ function TerminalCard({
           </span>
         </Tooltip>
       </div>
+      {agentTask && (
+        <p className="monitor-card__agent-label">{agentTask}</p>
+      )}
       <Tooltip label={scopedSummary(scopeLabel, activitySummary)}>
         <p className={`monitor-card__summary monitor-card__summary--${state}`}>
           {scopeLabel ? (

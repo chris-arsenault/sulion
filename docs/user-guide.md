@@ -49,23 +49,25 @@ Choose **Open**, **Sessions**, or **Full** at the top of the sidebar:
 
 | View | Contents |
 | --- | --- |
-| Open | A flat list of running sessions, including idle shells, with repo or meta-repo context on each row. Ended and orphaned sessions are excluded. |
+| Open | Running sessions, including idle shells, under a thin collapsible header for each repo or meta-repo that has one. Ended and orphaned sessions are excluded. |
 | Sessions | All sessions grouped by repo and meta-repo, without Plans, Workspaces, Files, or Git sections. Empty repos start collapsed. |
 | Full | The complete repository tree described below. |
 
-Mobile defaults to Open; desktop defaults to Sessions. Each choice persists
+Collapse, **New repo**, and **New meta-repository** stay in the header in every
+view. Mobile defaults to Open; desktop defaults to Sessions. Each choice persists
 separately in this browser. Compact views offer session search, visible `…`
 action buttons, agent activity such as **Needs input**, and an expandable
-**Library** button. Pinned sessions appear first; activity updates do not
-reorder the list. Workspace branch hints and unread markers remain visible.
+**Library** button. Pinned sessions appear first within their group; activity
+updates do not reorder the list. Workspace branch hints and unread markers remain visible.
 
 ![Sessions view](screenshots/13-sidebar-views.png)
 ![Open view](screenshots/14-sidebar-open.png)
 
-Session names use your label first, then the agent's task name, and only show
-the session ID when neither name is set. When both names differ, your name is
-primary and the agent name is secondary in the sidebar and Overview. Tabs,
-the command palette, and session dialogs use the same primary-name priority.
+Session names use your label first, then the agent's focus for the session, and
+only show the session ID when neither is set. The sidebar and Overview show the
+agent's current task on a smaller line beneath, so a routine step such as
+"commit and push" never hides what the session is for. Tabs, the command
+palette, and session dialogs use the same primary name.
 
 **New session** in the Open and Sessions views opens a searchable
 repo/meta-repo picker, including repos without running sessions. In Full,

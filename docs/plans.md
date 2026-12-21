@@ -422,20 +422,27 @@ Use `waiting` only when user action is actually required. An explicit
 `needs_input` or `blocked` report is not overwritten by a later automatic
 turn-complete signal; the next explicit working/clear transition releases it.
 
-Agents name their terminal once the task is clear, before substantial work,
-and update it when the task changes. This applies to small tasks too and does
-not require permission or a published plan:
+Agents name their terminal once its purpose is clear, before substantial work.
+This applies to small tasks too and does not require permission or a published
+plan:
 
 ```sh
-sulion name "ingest batcher refactor"
+sulion name "ingest batcher refactor"        # first name: the session focus
+sulion name "run integration tests"          # later names: the current task
+sulion name --focus "ingest archive rewrite" # the purpose changed
 sulion name show
 sulion name clear
 ```
 
-The agent name never overwrites the user's label. Navigation shows the user
-name first, falls back to the agent name, and uses the session ID only when
-neither name is set. When both names differ, the sidebar and team overview
-show the user name as primary and agent name as secondary.
+The focus stays until `--focus` replaces it, which also drops the task.
+Repeating the focus text clears the task. Both names belong to the
+conversation: they move with it when it resumes in another terminal, and a new
+conversation in the same terminal starts without them.
+
+Agent names never overwrite the user's label. Navigation shows the user label
+first, falls back to the focus, and uses the session ID only when neither is
+set. The sidebar and team overview show the current task beneath that name, or
+the focus when a user label is set and there is no task.
 
 ## Browser surfaces
 

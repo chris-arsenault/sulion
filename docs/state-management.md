@@ -128,7 +128,8 @@ split and terminal-only modes.
 Sidebar view choices persist separately under
 `sulion.sidebar.view.desktop.v1` and `sulion.sidebar.view.mobile.v1`.
 Changing viewport selects the corresponding preference without overwriting
-the other. Sidebar search and creation drafts stay component-local; session
+the other. Sidebar search, creation drafts and Open-view group collapse stay
+component-local; session
 and meta-repo expansion continue to belong to `SessionStore`. Search reveals
 matching groups temporarily without changing their saved expansion state.
 

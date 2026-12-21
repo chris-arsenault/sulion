@@ -12,9 +12,13 @@ me its path.
 
 ## Name the Sulion terminal
 
-When `SULION_PTY_ID` is set, run `sulion name "<short task description>"` as soon
-as the task is clear, before substantial work. Name small tasks too and update
-the name when the task changes. The agent name is separate from the user label.
+When `SULION_PTY_ID` is set, run `sulion name "<what this session is for>"` as
+soon as the purpose is clear, before substantial work. The first name in a
+conversation becomes the session focus, so name the outcome I asked for, not
+the first step. Every later `sulion name "<current task>"` shows beneath the
+focus; update it freely, for small tasks too. When the session's purpose itself
+changes, run `sulion name --focus "<new purpose>"`. Committing, testing, and
+fixing CI are tasks, not a new focus. Both names are separate from my label.
 
 ## Commit directly to the current branch
 

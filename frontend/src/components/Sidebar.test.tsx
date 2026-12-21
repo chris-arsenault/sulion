@@ -445,6 +445,22 @@ describe("Sidebar", () => {
           primary: "Same task",
           secondary: null,
         },
+        {
+          id: "77777777-task",
+          label: null,
+          agent_label: "Add tutorial flags",
+          agent_task: "Commit and push",
+          primary: "Add tutorial flags",
+          secondary: "Commit and push",
+        },
+        {
+          id: "88888888-all",
+          label: "User over all",
+          agent_label: "Hidden focus",
+          agent_task: "Run tests",
+          primary: "User over all",
+          secondary: "Run tests",
+        },
       ];
       state.sessions.push(
         ...names.map((name) => sessionFixture(name.id, name)),
@@ -548,7 +564,10 @@ describe("Sidebar", () => {
         row.getAttribute("data-session-name"),
       );
     expect(rows()).toEqual(["pinned", "newest"]);
-    expect(screen.getByText(/Platform · codex/)).toBeDefined();
+    const groups = Array.from(document.querySelectorAll("[data-open-group]"));
+    expect(groups.map((group) => group.getAttribute("data-open-group"))).toEqual(
+      ["Platform", REPO_ALPHA],
+    );
     expect(screen.getByText("Needs input")).toBeDefined();
     expect(screen.getByText("feature/sidebar")).toBeDefined();
     expect(screen.getByLabelText("2 queued future prompts")).toBeDefined();
@@ -566,6 +585,67 @@ describe("Sidebar", () => {
     );
     expect(rows()).toEqual(["pinned", "newest"]);
   });
+
+  it("groups Open by active repo and collapses groups from the header", async () => {
+    const state = installFetchMock();
+    state.repos.push(
+      { name: "zeta", path: "/tmp/zeta" },
+      { name: REPO_ALPHA, path: REPO_ALPHA_PATH },
+      { name: "idle", path: "/tmp/idle" },
+    );
+    state.sessions.push(
+      sessionFixture("zeta-newest", {
+        repo: "zeta",
+        created_at: "2026-10-03T00:00:00Z",
+      }),
+      sessionFixture("alpha-new", { created_at: "2026-10-02T00:00:00Z" }),
+      sessionFixture("alpha-pinned", { pinned: true }),
+      sessionFixture("idle-ended", { repo: "idle", state: "dead" }),
+    );
+    useDisplay.getState().setSidebarView("desktop", "open");
+    setup();
+    await screen.findByText("alpha-pinned");
+    const rows = () =>
+      Array.from(document.querySelectorAll("[data-session-name]")).map((row) =>
+        row.getAttribute("data-session-name"),
+      );
+    expect(
+      Array.from(document.querySelectorAll("[data-open-group]")).map((group) =>
+        group.getAttribute("data-open-group"),
+      ),
+    ).toEqual([REPO_ALPHA, "zeta"]);
+    expect(rows()).toEqual(["alpha-pinned", "alpha-new", "zeta-newest"]);
+
+    const user = userEvent.setup();
+    const collapse = screen.getByRole("button", { name: "Collapse all repos" });
+    await user.click(collapse);
+    expect(rows()).toEqual([]);
+    expect(collapse.hasAttribute("disabled")).toBe(true);
+    const search = screen.getByRole("searchbox", { name: "Search sessions" });
+    await user.type(search, "zeta");
+    expect(rows()).toEqual(["zeta-newest"]);
+    await user.clear(search);
+    await user.click(screen.getByRole("button", { name: /^alpha/ }));
+    expect(rows()).toEqual(["alpha-pinned", "alpha-new"]);
+  });
+
+  it.each(["open", "sessions", "full"] as const)(
+    "offers the same header actions in the %s view",
+    async (view) => {
+      const state = installFetchMock();
+      state.repos.push({ name: REPO_ALPHA, path: REPO_ALPHA_PATH });
+      state.sessions.push(sessionFixture("running"));
+      useDisplay.getState().setSidebarView("desktop", view);
+      setup();
+      await screen.findByText("running");
+      for (const name of [
+        "Collapse all repos",
+        "New repo",
+        "New meta-repository",
+      ])
+        expect(screen.getByRole("button", { name })).toBeDefined();
+    },
+  );
 
   it("keeps grouped sessions compact, searches through collapsed groups, and restores Full", async () => {
     const state = installFetchMock();
