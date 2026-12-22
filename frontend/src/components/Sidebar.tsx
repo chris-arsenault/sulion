@@ -769,6 +769,7 @@ export function Sidebar() {
         <SessionCreationDialog
           repos={repos}
           metaRepos={metaRepos}
+          sessions={sessions}
           initialMetaRepoId={creationTarget ?? undefined}
           createSession={createSession}
           onCreated={openSessionTabs}

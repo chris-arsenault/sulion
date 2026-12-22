@@ -50,6 +50,7 @@ test("launches and restores a session for a meta-repository", async ({
       response.url().endsWith("/api/sessions") &&
       response.request().method() === "POST",
   );
+  await page.getByLabel("launch agent").selectOption("");
   await page.getByRole("button", { name: "Spawn" }).click();
   const response = await createSessionResponse;
   expect(response.ok()).toBeTruthy();

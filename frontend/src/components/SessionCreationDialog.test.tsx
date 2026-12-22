@@ -44,6 +44,7 @@ describe("SessionCreationDialog", () => {
       <SessionCreationDialog
         repos={[{ name: "alpha", path: "/tmp/alpha" }]}
         metaRepos={[]}
+        sessions={[]}
         createSession={createSession}
         onCreated={vi.fn()}
         onClose={onClose}
@@ -51,7 +52,12 @@ describe("SessionCreationDialog", () => {
     );
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "alpha Repository" }));
-    await user.selectOptions(screen.getByLabelText("workspace mode"), "main");
+    expect(
+      (screen.getByLabelText("workspace mode") as HTMLSelectElement).value,
+    ).toBe("main");
+    expect(
+      (screen.getByLabelText("launch agent") as HTMLSelectElement).value,
+    ).toBe("antigravity");
     await user.type(
       screen.getByLabelText("working directory"),
       "/tmp/alpha/src",
@@ -99,15 +105,16 @@ describe("SessionCreationDialog", () => {
       <SessionCreationDialog
         repos={TREE_REPOS}
         metaRepos={TREE_META_REPOS}
+        sessions={[]}
         createSession={vi.fn()}
         onCreated={vi.fn()}
         onClose={vi.fn()}
       />,
     );
     const user = userEvent.setup();
-    const collection = screen
-      .getByRole("button", { name: "Platform Collection" })
-      .closest("li") as HTMLElement;
+    const toggle = screen.getByRole("button", { name: /^Platform/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    const collection = toggle.closest("li") as HTMLElement;
     expect(
       within(collection).queryAllByRole("button", { name: /Repository$/ }),
     ).toHaveLength(0);
@@ -120,19 +127,23 @@ describe("SessionCreationDialog", () => {
         .map((button) => button.textContent),
     ).toEqual(["gammaRepository"]);
 
-    await user.click(screen.getByRole("button", { name: "Expand Platform" }));
+    await user.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(
       within(collection)
         .getAllByRole("button", { name: /Repository$/ })
         .map((button) => button.textContent),
     ).toEqual(["alphaRepository", "betaRepository"]);
-    await user.click(screen.getByRole("button", { name: "Collapse Platform" }));
+    await user.click(toggle);
     expect(screen.queryByRole("button", { name: "alpha Repository" })).toBeNull();
-    expect(
-      screen.getByRole("button", { name: "Expand Platform" }).getAttribute(
-        "aria-expanded",
-      ),
-    ).toBe("false");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+    await user.click(
+      screen.getByRole("button", { name: "New session in Platform" }),
+    );
+    expect(screen.getByText("Change repository")).toBeTruthy();
+    expect(screen.queryByLabelText("workspace mode")).toBeNull();
+    await user.click(screen.getByText("Change repository"));
 
     const search = screen.getByRole("searchbox", { name: "Search repositories" });
     await user.type(search, "bet");
@@ -143,11 +154,61 @@ describe("SessionCreationDialog", () => {
     expect(screen.queryByRole("button", { name: "beta Repository" })).toBeNull();
   });
 
+  it("lists recently launched repositories and collections first", async () => {
+    const session = (
+      id: string,
+      repo: string,
+      day: string,
+      meta_repo: SessionView["meta_repo"] = null,
+    ) =>
+      ({
+        id,
+        repo,
+        meta_repo,
+        created_at: `2026-01-${day}T00:00:00Z`,
+      }) as SessionView;
+    render(
+      <SessionCreationDialog
+        repos={[
+          ...TREE_REPOS,
+          { name: "missing", path: "/tmp/missing", exists: false },
+        ]}
+        metaRepos={TREE_META_REPOS}
+        sessions={[
+          session("1", "gamma", "01"),
+          session("2", "beta", "03"),
+          session("3", "gamma", "02"),
+          session("4", "alpha", "04", { id: "meta-1", name: "Platform" }),
+          session("5", "missing", "05"),
+          session("6", "deleted", "06"),
+        ]}
+        createSession={vi.fn()}
+        onCreated={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    const user = userEvent.setup();
+    const recent = screen.getByRole("list", { name: "Recent" });
+    expect(
+      within(recent)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["PlatformCollection", "betaRepository", "gammaRepository"]);
+
+    const search = screen.getByRole("searchbox", { name: "Search repositories" });
+    await user.type(search, "beta");
+    expect(screen.queryByRole("list", { name: "Recent" })).toBeNull();
+    await user.clear(search);
+    await user.click(screen.getByRole("button", { name: "beta Repository" }));
+    expect(screen.getByLabelText("launch agent")).toBeTruthy();
+  });
+
   it("disables unavailable repositories", () => {
     render(
       <SessionCreationDialog
         repos={[{ name: "missing", path: "/tmp/missing", exists: false }]}
         metaRepos={[]}
+        sessions={[]}
         createSession={vi.fn()}
         onCreated={vi.fn()}
         onClose={vi.fn()}

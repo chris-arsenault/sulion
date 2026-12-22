@@ -705,7 +705,7 @@ describe("Sidebar", () => {
     await waitFor(() => expect(state.createSessionCalls).toHaveLength(1));
     expect(state.createSessionCalls[0]).toEqual({
       repo: REPO_ALPHA,
-      workspace_mode: "isolated",
+      workspace_mode: "main",
       launch_agent: "codex",
     });
     expect(screen.queryByRole("dialog", { name: "New session" })).toBeNull();
@@ -726,7 +726,10 @@ describe("Sidebar", () => {
     );
     await user.click(screen.getByRole("button", { name: "New session" }));
     await user.click(
-      screen.getByRole("button", { name: "Ahara platform Collection" }),
+      within(screen.getByRole("dialog", { name: "New session" })).getByRole(
+        "button",
+        { name: "New session in Ahara platform" },
+      ),
     );
     expect(screen.queryByLabelText("workspace mode")).toBeNull();
     await user.click(screen.getByRole("button", { name: "Spawn" }));
@@ -734,6 +737,7 @@ describe("Sidebar", () => {
     expect(state.createSessionCalls[0]).toEqual({
       meta_repo_id: META_REPO_ID,
       workspace_mode: "main",
+      launch_agent: "antigravity",
     });
   });
 
@@ -922,6 +926,7 @@ describe("Sidebar", () => {
     expect(state.createSessionCalls[0]).toEqual({
       meta_repo_id: META_REPO_ID,
       workspace_mode: "main",
+      launch_agent: "antigravity",
     });
   });
 
@@ -1097,7 +1102,8 @@ describe("Sidebar", () => {
     });
     expect(state.createSessionCalls[0]).toEqual({
       repo: REPO_ALPHA,
-      workspace_mode: "isolated",
+      workspace_mode: "main",
+      launch_agent: "antigravity",
     });
   });
 

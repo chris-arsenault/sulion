@@ -63,6 +63,10 @@ test.skip(
 
 test.describe.configure({ mode: "serial" });
 
+// Actions have no timeout of their own by default, so one blocked click
+// would spend the whole tour's budget instead of costing one step.
+test.use({ actionTimeout: 10_000 });
+
 test.describe("desktop", () => {
   test.use({ viewport: { width: 1440, height: 1024 } });
 
@@ -315,14 +319,18 @@ test.describe("desktop", () => {
           );
         await dialog.getByRole("button", { name: "Start plan" }).click();
       }
-      await expect(dialog.getByLabel("Back to plans")).toBeVisible();
       await expect(dialog.getByText("Capture surfaces")).toBeVisible();
       await settle(page);
       await shot(page, "20-plans.png");
       await recordCrop("20-plans", "20-plans.png", dialog, 12);
 
-      await dialog.getByLabel("Back to plans").click();
-      await expect(dialog.getByText(TOUR_PLAN_TITLE)).toBeVisible();
+      // Desktop shows the list beside the detail with no way back to an
+      // unselected index, so reopen the dialog to capture it.
+      await page.keyboard.press(DISMISS_MODAL_SHORTCUT);
+      await expect(dialog).toBeHidden();
+      await openRepoMenu(page, "atlas");
+      await selectMenuItem(page, "Open published plans");
+      await expect(dialog.getByText(TOUR_PLAN_TITLE).first()).toBeVisible();
       await settle(page);
       await shot(page, "20-plan-index.png");
       await recordCrop("20-plan-index", "20-plan-index.png", dialog, 12);
@@ -390,7 +398,7 @@ test.describe("desktop", () => {
       await sidebar.getByRole("button", { name: "New session", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "New session" });
       await expect(dialog).toBeVisible();
-      await expect(dialog.getByRole("button", { name: "atlas Repository" })).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "atlas Repository" }).first()).toBeVisible();
       await settle(page);
       await shot(page, "22-new-session.png");
       await recordCrop("22-new-session", "22-new-session.png", dialog, 12);

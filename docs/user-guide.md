@@ -70,10 +70,14 @@ agent's current task on a smaller line beneath, so a routine step such as
 palette, and session dialogs use the same primary name.
 
 **New session** in the Open and Sessions views opens a searchable
-repo/meta-repo picker, including repos without running sessions. In Full,
-each repo row's **+** starts a session in that repo directly. Choose a shell
-or agent and a main checkout or isolated worktree; collection sessions use
-canonical checkouts. Creating a session opens its supported tabs and closes
+repo/meta-repo picker, including repos without running sessions. **Recent** at
+the top holds the five repos or collections you launched into last. Click a
+collection's header to show its repos, or its **+** to start a session across
+the whole collection. In Full,
+each repo row's **+** starts a session in that repo directly. New sessions
+default to Antigravity in the main checkout; choose a shell or another agent,
+or an isolated worktree, before spawning. Collection sessions use canonical
+checkouts. Creating a session opens its supported tabs and closes
 the mobile drawer. Rail and palette repo jumps switch Open to Sessions so the
 target is reachable.
 

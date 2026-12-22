@@ -136,7 +136,9 @@ test("uses compact mobile navigation and starts sessions through the repository 
     .getByRole("searchbox", { name: "Search repositories" })
     .fill("zephyr");
   await dialog.getByRole("button", { name: "zephyr Repository" }).click();
-  await dialog.getByLabel("workspace mode").selectOption("main");
+  await expect(dialog.getByLabel("workspace mode")).toHaveValue("main");
+  await expect(dialog.getByLabel("launch agent")).toHaveValue("antigravity");
+  await dialog.getByLabel("launch agent").selectOption("");
   await page.screenshot({
     path: testInfo.outputPath("mobile-new-session.png"),
   });

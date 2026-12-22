@@ -45,6 +45,10 @@ All notable user-visible changes to Sulion are recorded here.
   session actions, and a searchable repository picker for new sessions to the
   compact views. Mobile has a wider drawer and larger touch controls, and
   Library folds into one button.
+- Added a **Recent** section to the New session picker with the five repos or
+  collections launched into last. Clicking a collection's header in the picker
+  expands its repos; its **+** starts a collection session.
+- Changed new sessions to default to Antigravity in the main working tree.
 - Changed session names to use the user label, then the agent's session focus,
   then the ID, in the sidebar, Overview, tabs, the palette, and session dialogs.
 - Split the agent's name into a session focus and a current task. The first

@@ -8,7 +8,7 @@ import type {
   SessionView,
 } from "../api/types";
 import { Icon } from "../icons";
-import { Overlay } from "./ui";
+import { Overlay, Tooltip } from "./ui";
 
 export type NewSessionFormValue = {
   working_dir: string;
@@ -28,6 +28,8 @@ type CollectionSection = {
   members: SessionTarget[];
 };
 
+const RECENT_TARGET_LIMIT = 5;
+
 const targetKey = (target: SessionTarget) =>
   target.metaRepoId ? `meta:${target.metaRepoId}` : `repo:${target.repoName}`;
 
@@ -37,6 +39,7 @@ const byName = (a: SessionTarget, b: SessionTarget) =>
 export function SessionCreationDialog({
   repos,
   metaRepos,
+  sessions,
   initialMetaRepoId,
   createSession,
   onCreated,
@@ -44,6 +47,7 @@ export function SessionCreationDialog({
 }: {
   repos: RepoView[];
   metaRepos: MetaRepoView[];
+  sessions: SessionView[];
   initialMetaRepoId?: string;
   createSession: (request: CreateSessionRequest) => Promise<SessionView>;
   onCreated: (id: string) => void;
@@ -100,6 +104,24 @@ export function SessionCreationDialog({
       ),
     [collections, ungrouped],
   );
+  // Ordered by launch rather than activity so the list holds still while
+  // agents are working.
+  const recent = useMemo(() => {
+    const newestFirst = [...sessions].sort((a, b) =>
+      b.created_at.localeCompare(a.created_at),
+    );
+    const keys = new Set(
+      newestFirst.map((session) =>
+        session.meta_repo
+          ? `meta:${session.meta_repo.id}`
+          : `repo:${session.repo}`,
+      ),
+    );
+    return [...keys]
+      .flatMap((key) => targetsByKey.get(key) ?? [])
+      .filter((candidate) => candidate.available)
+      .slice(0, RECENT_TARGET_LIMIT);
+  }, [sessions, targetsByKey]);
   const [target, setTarget] = useState<SessionTarget | null>(() => {
     if (initialMetaRepoId === undefined) return null;
     const initial = targetsByKey.get(`meta:${initialMetaRepoId}`);
@@ -170,6 +192,7 @@ export function SessionCreationDialog({
     return members.length > 0 ? [{ ...section, members }] : [];
   });
   const visibleUngrouped = ungrouped.filter(matches);
+  const showRecent = !needle && recent.length > 0;
   const renderTarget = (candidate: SessionTarget) => (
     <button
       type="button"
@@ -233,6 +256,21 @@ export function SessionCreationDialog({
             autoFocus
           />
           <ul className="sidebar__tree session-creation-dialog__tree">
+            {showRecent && (
+              <li className="sidebar__ungrouped">
+                <div className="sidebar__ungrouped-label">Recent</div>
+                <ul
+                  className="sidebar__tree sidebar__tree--nested"
+                  aria-label="Recent"
+                >
+                  {recent.map((candidate) => (
+                    <li key={targetKey(candidate)}>
+                      {renderTarget(candidate)}
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            )}
             {visibleCollections.map((section) => {
               const id = section.target.metaRepoId ?? "";
               const expanded = Boolean(needle) || expandedById[id] === true;
@@ -241,8 +279,7 @@ export function SessionCreationDialog({
                   <div className="sidebar__meta-header">
                     <button
                       type="button"
-                      className="sidebar__icon-button sidebar__meta-action"
-                      aria-label={`${expanded ? "Collapse" : "Expand"} ${section.target.name}`}
+                      className="sidebar__meta-toggle"
                       aria-expanded={expanded}
                       data-meta-repo-id={id}
                       onClick={toggleCollection}
@@ -257,8 +294,30 @@ export function SessionCreationDialog({
                       >
                         <Icon name="chevron-right" size={12} />
                       </span>
+                      <Icon name="layers" size={12} />
+                      <span className="sidebar__meta-name">
+                        {section.target.name}
+                      </span>
+                      <span className="sidebar__group-count">
+                        {section.members.length}
+                      </span>
                     </button>
-                    {renderTarget(section.target)}
+                    <Tooltip
+                      label={`New session in ${section.target.name}${
+                        section.target.available ? "" : " (unavailable)"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        className="sidebar__icon-button sidebar__meta-action"
+                        aria-label={`New session in ${section.target.name}`}
+                        data-target={targetKey(section.target)}
+                        onClick={chooseTarget}
+                        disabled={!section.target.available}
+                      >
+                        <Icon name="plus" size={12} />
+                      </button>
+                    </Tooltip>
                   </div>
                   {expanded && (
                     <ul className="sidebar__tree sidebar__meta-body">
@@ -272,8 +331,10 @@ export function SessionCreationDialog({
             })}
             {visibleUngrouped.length > 0 && (
               <li className="sidebar__ungrouped">
-                {collections.length > 0 && (
-                  <div className="sidebar__ungrouped-label">Ungrouped</div>
+                {(collections.length > 0 || showRecent) && (
+                  <div className="sidebar__ungrouped-label">
+                    {collections.length > 0 ? "Ungrouped" : "All repositories"}
+                  </div>
                 )}
                 <ul className="sidebar__tree sidebar__tree--nested">
                   {visibleUngrouped.map((candidate) => (
@@ -309,10 +370,12 @@ export function NewSessionForm({
   pending?: boolean;
 }) {
   const [workingDir, setWorkingDir] = useState("");
-  const [launchAgent, setLaunchAgent] = useState<AgentLaunchType | "">("");
+  const [launchAgent, setLaunchAgent] = useState<AgentLaunchType | "">(
+    "antigravity",
+  );
   const [workspaceMode, setWorkspaceMode] = useState<
     NewSessionFormValue["workspace_mode"]
-  >(mainOnly ? "main" : "isolated");
+  >("main");
   const submit = useCallback(
     (event: FormEvent) => {
       event.preventDefault();
@@ -372,8 +435,8 @@ export function NewSessionForm({
           disabled={pending}
           autoFocus
         >
-          <option value="isolated">Isolated worktree</option>
           <option value="main">Main working tree</option>
+          <option value="isolated">Isolated worktree</option>
         </select>
       )}
       <select

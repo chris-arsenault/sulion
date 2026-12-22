@@ -132,17 +132,6 @@
   padding: 2px;
 }
 
-.session-creation-dialog__tree .sidebar__meta-header .sidebar__target {
-  flex: 1 1 auto;
-  min-width: 0;
-  width: auto;
-  color: var(--text-hi);
-  font-weight: var(--w-600);
-}
-
-.session-creation-dialog__tree .sidebar__meta-header .sidebar__target:disabled {
-  color: var(--text-dis);
-}
 
 @media (max-width: 767px) {
   .sidebar__views button,
@@ -163,7 +152,8 @@
     min-height: var(--lane-lg);
   }
 
-  .sidebar__session-actions {
+  .sidebar__session-actions,
+  .session-creation-dialog .sidebar__meta-action {
     width: var(--lane-lg);
     min-height: var(--lane-lg);
   }
