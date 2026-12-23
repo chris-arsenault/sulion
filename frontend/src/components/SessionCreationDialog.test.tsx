@@ -53,22 +53,24 @@ describe("SessionCreationDialog", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "alpha Repository" }));
     expect(
-      (screen.getByLabelText("workspace mode") as HTMLSelectElement).value,
-    ).toBe("main");
+      (
+        screen.getByRole("checkbox", {
+          name: "Isolated worktree",
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(false);
     expect(
-      (screen.getByLabelText("launch agent") as HTMLSelectElement).value,
-    ).toBe("antigravity");
-    await user.type(
-      screen.getByLabelText("working directory"),
-      "/tmp/alpha/src",
+      (screen.getByRole("radio", { name: "Antigravity" }) as HTMLInputElement).checked,
+    ).toBe(true);
+    await user.click(
+      screen.getByRole("checkbox", { name: "Isolated worktree" }),
     );
-    await user.selectOptions(screen.getByLabelText("launch agent"), "fugu");
+    await user.click(screen.getByRole("radio", { name: "Fugu" }));
     await user.click(screen.getByRole("button", { name: "Spawn" }));
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(createSession).toHaveBeenCalledWith({
       repo: "alpha",
-      workspace_mode: "main",
-      working_dir: "/tmp/alpha/src",
+      workspace_mode: "isolated",
       launch_agent: "fugu",
     });
     expect(
@@ -83,17 +85,21 @@ describe("SessionCreationDialog", () => {
       expect(screen.getByRole("alert").textContent).toBe("Node unavailable"),
     );
     expect(
-      (screen.getByLabelText("working directory") as HTMLInputElement).value,
-    ).toBe("/tmp/alpha/src");
+      (
+        screen.getByRole("checkbox", {
+          name: "Isolated worktree",
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(true);
     expect(
-      (screen.getByLabelText("launch agent") as HTMLSelectElement).value,
-    ).toBe("fugu");
+      (screen.getByRole("radio", { name: "Fugu" }) as HTMLInputElement).checked,
+    ).toBe(true);
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(
       (screen.getByRole("button", { name: "Spawn" }) as HTMLButtonElement)
         .disabled,
     ).toBe(false);
-    await user.click(screen.getByLabelText("working directory"));
+    screen.getByRole("radio", { name: "Fugu" }).focus();
     await user.keyboard("{Escape}");
     expect(onClose).not.toHaveBeenCalled();
     await user.keyboard("{Control>}{Shift>}X{/Shift}{/Control}");
@@ -141,9 +147,9 @@ describe("SessionCreationDialog", () => {
     await user.click(
       screen.getByRole("button", { name: "New session in Platform" }),
     );
-    expect(screen.getByText("Change repository")).toBeTruthy();
-    expect(screen.queryByLabelText("workspace mode")).toBeNull();
-    await user.click(screen.getByText("Change repository"));
+    expect(screen.getByRole("group", { name: "Agent" })).toBeTruthy();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Back" }));
 
     const search = screen.getByRole("searchbox", { name: "Search repositories" });
     await user.type(search, "bet");
@@ -200,7 +206,7 @@ describe("SessionCreationDialog", () => {
     expect(screen.queryByRole("list", { name: "Recent" })).toBeNull();
     await user.clear(search);
     await user.click(screen.getByRole("button", { name: "beta Repository" }));
-    expect(screen.getByLabelText("launch agent")).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Agent" })).toBeTruthy();
   });
 
   it("disables unavailable repositories", () => {

@@ -40,7 +40,7 @@ Four heights. Every row picks one, no orphans.
 
 ## Iconography
 
-Lucide (1.5 stroke) + eight custom sigils in `frontend/src/icons/sigils/`. Fixed sizes only: 12 / 14 / 16 / 20. No emoji. The custom sigils cover concepts Lucide doesn't carry cleanly: session live/dead/orphan, repo staleness ring, pty binding, dirty marker, unread, parent-session lineage, jsonl source.
+Lucide (1.5 stroke) + custom sigils in `frontend/src/icons/sigils/`. Fixed sizes only: 12 / 14 / 16 / 20. No emoji. The custom sigils cover concepts Lucide doesn't carry cleanly: session live/dead/orphan, repo staleness ring, pty binding, dirty marker, unread, parent-session lineage, jsonl source, and one glyph per launchable agent.
 
 Access via `<Icon name={...} size={14} />` — the barrel in `frontend/src/icons/Icon.tsx`.
 

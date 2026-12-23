@@ -75,9 +75,9 @@ the top holds the five repos or collections you launched into last. Click a
 collection's header to show its repos, or its **+** to start a session across
 the whole collection. In Full,
 each repo row's **+** starts a session in that repo directly. New sessions
-default to Antigravity in the main checkout; choose a shell or another agent,
-or an isolated worktree, before spawning. Collection sessions use canonical
-checkouts. Creating a session opens its supported tabs and closes
+default to Antigravity in the main checkout; pick another agent or a plain
+shell from the icon grid, or check **Isolated worktree**, before spawning.
+**Back** returns to the repo picker. Collection sessions use canonical checkouts. Creating a session opens its supported tabs and closes
 the mobile drawer. Rail and palette repo jumps switch Open to Sessions so the
 target is reachable.
 

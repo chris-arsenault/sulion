@@ -49,6 +49,9 @@ All notable user-visible changes to Sulion are recorded here.
   collections launched into last. Clicking a collection's header in the picker
   expands its repos; its **+** starts a collection session.
 - Changed new sessions to default to Antigravity in the main working tree.
+- Simplified the new session form: agents are an icon grid, an isolated worktree
+  is an unchecked checkbox, and **Back** returns to the repo picker. Removed the
+  working directory field.
 - Changed session names to use the user label, then the agent's session focus,
   then the ID, in the sidebar, Overview, tabs, the palette, and session dialogs.
 - Split the agent's name into a session focus and a current task. The first

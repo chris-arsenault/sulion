@@ -1242,6 +1242,100 @@
   background: var(--accent-hi);
 }
 
+.session-launch__agents {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.session-launch__agent {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 64px;
+  padding: 8px 4px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-1);
+  color: var(--text-mid);
+  font-size: var(--t-ui);
+  cursor: pointer;
+  transition: background var(--dur-0) var(--ease);
+}
+
+.session-launch__agent:hover {
+  background: var(--canvas-3);
+}
+
+.session-launch__agent:has(:checked) {
+  border-color: var(--accent);
+  background: var(--canvas-3);
+  color: var(--text-hi);
+}
+
+.session-launch__agent:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.session-launch__agent:has(:disabled) {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Covers the tile so the native radio stays focusable and clickable. */
+.sidebar__form .session-launch__radio {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.session-launch__isolated {
+  display: flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 8px;
+  min-height: var(--lane-sm);
+  color: var(--text-mid);
+  font-size: var(--t-ui);
+  cursor: pointer;
+}
+
+.sidebar__form .session-launch__checkbox {
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.sidebar__form .session-launch__checkbox:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.sidebar__form-actions .session-launch__back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+}
+
+@media (max-width: 767px) {
+  .session-launch__isolated {
+    min-height: var(--lane-lg);
+  }
+}
+
 .sidebar__admin {
   display: flex;
   justify-content: flex-end;

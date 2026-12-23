@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useId, useMemo, useState, type FormEvent } from "react";
 
 import type {
   AgentLaunchType,
@@ -7,11 +7,10 @@ import type {
   RepoView,
   SessionView,
 } from "../api/types";
-import { Icon } from "../icons";
+import { Icon, type IconName } from "../icons";
 import { Overlay, Tooltip } from "./ui";
 
 export type NewSessionFormValue = {
-  working_dir: string;
   launch_agent: AgentLaunchType | "";
   workspace_mode: "isolated" | "main";
 };
@@ -168,7 +167,6 @@ export function SessionCreationDialog({
             ? { meta_repo_id: target.metaRepoId }
             : { repo: target.repoName }),
           workspace_mode: target.metaRepoId ? "main" : form.workspace_mode,
-          working_dir: form.working_dir.trim() || undefined,
           launch_agent: form.launch_agent || undefined,
         });
         onClose();
@@ -221,14 +219,6 @@ export function SessionCreationDialog({
     >
       {target ? (
         <>
-          <button
-            type="button"
-            className="sidebar__text-button"
-            onClick={back}
-            disabled={pending}
-          >
-            Change repository
-          </button>
           <div className="sidebar__creation-target">{target.name}</div>
           {error && (
             <div className="sidebar__error" role="alert">
@@ -236,11 +226,9 @@ export function SessionCreationDialog({
             </div>
           )}
           <NewSessionForm
-            repoName={target.repoName}
             mainOnly={Boolean(target.metaRepoId)}
             onSubmit={submit}
-            onCancel={close}
-            cancelOnEscape={false}
+            onBack={back}
             pending={pending}
           />
         </>
@@ -354,107 +342,119 @@ export function SessionCreationDialog({
   );
 }
 
-export function NewSessionForm({
-  repoName,
-  mainOnly = false,
-  onSubmit,
-  onCancel,
-  cancelOnEscape = true,
-  pending = false,
-}: {
-  repoName: string;
+const AGENT_CHOICES: {
+  value: AgentLaunchType | "";
+  label: string;
+  icon: IconName;
+}[] = [
+  { value: "antigravity", label: "Antigravity", icon: "agent-antigravity" },
+  { value: "claude", label: "Claude", icon: "agent-claude" },
+  { value: "codex", label: "Codex", icon: "agent-codex" },
+  { value: "fugu", label: "Fugu", icon: "agent-fugu" },
+  { value: "", label: "Shell", icon: "terminal" },
+];
+
+type NewSessionFormProps = {
   mainOnly?: boolean;
   onSubmit: (form: NewSessionFormValue) => void;
-  onCancel: () => void;
-  cancelOnEscape?: boolean;
   pending?: boolean;
-}) {
-  const [workingDir, setWorkingDir] = useState("");
+} & (
+  | { onBack: () => void; onCancel?: never }
+  | { onCancel: () => void; onBack?: never }
+);
+
+export function NewSessionForm({
+  mainOnly = false,
+  onSubmit,
+  onBack,
+  onCancel,
+  pending = false,
+}: NewSessionFormProps) {
+  const agentGroupName = useId();
   const [launchAgent, setLaunchAgent] = useState<AgentLaunchType | "">(
     "antigravity",
   );
-  const [workspaceMode, setWorkspaceMode] = useState<
-    NewSessionFormValue["workspace_mode"]
-  >("main");
+  const [isolated, setIsolated] = useState(false);
   const submit = useCallback(
     (event: FormEvent) => {
       event.preventDefault();
       if (!pending)
         onSubmit({
-          working_dir: workspaceMode === "main" ? workingDir : "",
           launch_agent: launchAgent,
-          workspace_mode: workspaceMode,
+          workspace_mode: isolated ? "isolated" : "main",
         });
     },
-    [pending, onSubmit, workspaceMode, workingDir, launchAgent],
-  );
-  const onInputChange = useCallback(
-    (event: React.ChangeEvent<HTMLInputElement>) =>
-      setWorkingDir(event.target.value),
-    [],
+    [pending, onSubmit, isolated, launchAgent],
   );
   const onAgentChange = useCallback(
-    (event: React.ChangeEvent<HTMLSelectElement>) =>
+    (event: React.ChangeEvent<HTMLInputElement>) =>
       setLaunchAgent(event.target.value as AgentLaunchType | ""),
     [],
   );
-  const onWorkspaceModeChange = useCallback(
-    (event: React.ChangeEvent<HTMLSelectElement>) =>
-      setWorkspaceMode(
-        event.target.value as NewSessionFormValue["workspace_mode"],
-      ),
+  const onIsolatedChange = useCallback(
+    (event: React.ChangeEvent<HTMLInputElement>) =>
+      setIsolated(event.target.checked),
     [],
   );
   const onInputKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLInputElement>) => {
-      if (event.key === "Escape") onCancel();
+      if (event.key === "Escape") onCancel?.();
     },
     [onCancel],
   );
   return (
     <form className="sidebar__form" onSubmit={submit}>
-      <input
-        type="text"
-        value={workingDir}
-        onChange={onInputChange}
-        onKeyDown={cancelOnEscape ? onInputKeyDown : undefined}
-        placeholder={
-          workspaceMode === "main"
-            ? `working dir (default: repos/${repoName})`
-            : "working dir is the isolated workspace root"
-        }
-        disabled={pending || workspaceMode !== "main"}
-        autoFocus
-        aria-label="working directory"
-      />
-      {!mainOnly && (
-        <select
-          value={workspaceMode}
-          onChange={onWorkspaceModeChange}
-          aria-label="workspace mode"
-          disabled={pending}
-          autoFocus
-        >
-          <option value="main">Main working tree</option>
-          <option value="isolated">Isolated worktree</option>
-        </select>
-      )}
-      <select
-        value={launchAgent}
-        onChange={onAgentChange}
-        aria-label="launch agent"
+      <fieldset
+        className="session-launch__agents"
+        aria-label="Agent"
         disabled={pending}
       >
-        <option value="">Shell only</option>
-        <option value="claude">Launch Claude</option>
-        <option value="codex">Launch Codex</option>
-        <option value="fugu">Launch Fugu</option>
-        <option value="antigravity">Launch Antigravity</option>
-      </select>
+        {AGENT_CHOICES.map((choice) => (
+          <label key={choice.label} className="session-launch__agent">
+            <input
+              type="radio"
+              className="session-launch__radio"
+              name={agentGroupName}
+              value={choice.value}
+              checked={launchAgent === choice.value}
+              onChange={onAgentChange}
+              onKeyDown={onInputKeyDown}
+              autoFocus={launchAgent === choice.value}
+            />
+            <Icon name={choice.icon} size={20} />
+            <span>{choice.label}</span>
+          </label>
+        ))}
+      </fieldset>
+      {!mainOnly && (
+        <label className="session-launch__isolated">
+          <input
+            type="checkbox"
+            className="session-launch__checkbox"
+            checked={isolated}
+            onChange={onIsolatedChange}
+            onKeyDown={onInputKeyDown}
+            disabled={pending}
+          />
+          Isolated worktree
+        </label>
+      )}
       <div className="sidebar__form-actions">
-        <button type="button" onClick={onCancel} disabled={pending}>
-          Cancel
-        </button>
+        {onBack ? (
+          <button
+            type="button"
+            className="session-launch__back"
+            onClick={onBack}
+            disabled={pending}
+          >
+            <Icon name="arrow-left" size={14} />
+            Back
+          </button>
+        ) : (
+          <button type="button" onClick={onCancel} disabled={pending}>
+            Cancel
+          </button>
+        )}
         <button type="submit" disabled={pending}>
           {pending ? "Starting…" : "Spawn"}
         </button>

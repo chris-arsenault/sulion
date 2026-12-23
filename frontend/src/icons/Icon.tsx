@@ -47,6 +47,12 @@ import {
   X,
 } from "lucide-react";
 
+import {
+  AgentAntigravity,
+  AgentClaude,
+  AgentCodex,
+  AgentFugu,
+} from "./sigils/agents";
 import { Dirty } from "./sigils/Dirty";
 import { Jsonl } from "./sigils/Jsonl";
 import { ParentSession } from "./sigils/ParentSession";
@@ -106,6 +112,10 @@ const REGISTRY = {
   x: X,
 
   // Custom sigils
+  "agent-antigravity": AgentAntigravity,
+  "agent-claude": AgentClaude,
+  "agent-codex": AgentCodex,
+  "agent-fugu": AgentFugu,
   dirty: Dirty,
   jsonl: Jsonl,
   "parent-session": ParentSession,

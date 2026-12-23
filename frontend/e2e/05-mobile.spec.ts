@@ -136,9 +136,13 @@ test("uses compact mobile navigation and starts sessions through the repository 
     .getByRole("searchbox", { name: "Search repositories" })
     .fill("zephyr");
   await dialog.getByRole("button", { name: "zephyr Repository" }).click();
-  await expect(dialog.getByLabel("workspace mode")).toHaveValue("main");
-  await expect(dialog.getByLabel("launch agent")).toHaveValue("antigravity");
-  await dialog.getByLabel("launch agent").selectOption("");
+  await expect(
+    dialog.getByRole("checkbox", { name: "Isolated worktree" }),
+  ).not.toBeChecked();
+  await expect(
+    dialog.getByRole("radio", { name: "Antigravity" }),
+  ).toBeChecked();
+  await dialog.getByRole("radio", { name: "Shell" }).check();
   await page.screenshot({
     path: testInfo.outputPath("mobile-new-session.png"),
   });

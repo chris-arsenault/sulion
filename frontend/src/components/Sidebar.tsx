@@ -510,7 +510,6 @@ export function Sidebar() {
       try {
         const created = await createSession({
           repo: repoName,
-          working_dir: form.working_dir.trim() || undefined,
           workspace_mode: form.workspace_mode,
           launch_agent: form.launch_agent || undefined,
         });
@@ -529,7 +528,6 @@ export function Sidebar() {
       try {
         const created = await createSession({
           meta_repo_id: metaRepoId,
-          working_dir: form.working_dir.trim() || undefined,
           workspace_mode: form.workspace_mode,
           launch_agent: form.launch_agent || undefined,
         });
@@ -1336,7 +1334,6 @@ function MetaRepoGroup({
               )}
               {newSessionOpen && (
                 <NewSessionForm
-                  repoName={metaRepo.primary_repo_name ?? metaRepo.name}
                   mainOnly
                   onSubmit={submitNewSession}
                   onCancel={cancelNewSession}
@@ -1801,7 +1798,6 @@ function RepoGroup({
           >
             {newSessionOpen && (
               <NewSessionForm
-                repoName={group.name}
                 onSubmit={newSessionOnSubmit}
                 onCancel={newSessionOnCancel}
               />

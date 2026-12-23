@@ -700,7 +700,7 @@ describe("Sidebar", () => {
       "alpha",
     );
     await user.click(screen.getByRole("button", { name: "alpha Repository" }));
-    await user.selectOptions(screen.getByLabelText("launch agent"), "codex");
+    await user.click(screen.getByRole("radio", { name: "Codex" }));
     await user.click(screen.getByRole("button", { name: "Spawn" }));
     await waitFor(() => expect(state.createSessionCalls).toHaveLength(1));
     expect(state.createSessionCalls[0]).toEqual({
@@ -731,7 +731,7 @@ describe("Sidebar", () => {
         { name: "New session in Ahara platform" },
       ),
     );
-    expect(screen.queryByLabelText("workspace mode")).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Isolated worktree" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Spawn" }));
     await waitFor(() => expect(state.createSessionCalls).toHaveLength(1));
     expect(state.createSessionCalls[0]).toEqual({
