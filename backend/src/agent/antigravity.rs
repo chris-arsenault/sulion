@@ -38,9 +38,11 @@ impl TitlePayload {
             return (NeedsInput, Some("Antigravity is waiting for tool approval"));
         }
         match self.agent_state.as_deref() {
-            Some("idle") => (AwaitingPrompt, None),
+            // Antigravity emits `reviewing` after presenting an artifact with
+            // feedback requested; the CLI leaves its prompt open for ordinary
+            // replies alongside optional `/artifact` inspection.
+            Some("idle" | "reviewing") => (AwaitingPrompt, None),
             Some("working" | "thinking" | "tool_use") => (Working, None),
-            Some("reviewing") => (NeedsInput, Some("Antigravity is waiting for review")),
             Some("authenticating") => (NeedsInput, Some("Sign in to Antigravity in the terminal")),
             Some("error") => (Blocked, Some("See the Antigravity terminal for the error")),
             _ => (Unknown, None),
@@ -111,4 +113,65 @@ pub(crate) async fn apply_status(
         crate::activity::set(pool, pty_id, activity, None, reason, "hook", "explicit").await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn payload(agent_state: Option<&str>, tool_confirmation_pending: bool) -> TitlePayload {
+        TitlePayload {
+            conversation_id: String::new(),
+            conversation_title: None,
+            agent_state: agent_state.map(str::to_string),
+            tool_confirmation_pending,
+        }
+    }
+
+    #[test]
+    fn reviewing_state_awaits_prompt_unless_tool_confirmation_pending() {
+        assert_eq!(
+            payload(Some("reviewing"), false).activity(),
+            (ActivityState::AwaitingPrompt, None)
+        );
+        assert_eq!(
+            payload(Some("reviewing"), true).activity(),
+            (
+                ActivityState::NeedsInput,
+                Some("Antigravity is waiting for tool approval")
+            )
+        );
+    }
+
+    #[test]
+    fn activity_maps_other_antigravity_states() {
+        assert_eq!(
+            payload(Some("idle"), false).activity(),
+            (ActivityState::AwaitingPrompt, None)
+        );
+        for active in ["working", "thinking", "tool_use"] {
+            assert_eq!(
+                payload(Some(active), false).activity(),
+                (ActivityState::Working, None)
+            );
+        }
+        assert_eq!(
+            payload(Some("authenticating"), false).activity(),
+            (
+                ActivityState::NeedsInput,
+                Some("Sign in to Antigravity in the terminal")
+            )
+        );
+        assert_eq!(
+            payload(Some("error"), false).activity(),
+            (
+                ActivityState::Blocked,
+                Some("See the Antigravity terminal for the error")
+            )
+        );
+        assert_eq!(
+            payload(Some("initializing"), false).activity(),
+            (ActivityState::Unknown, None)
+        );
+    }
 }

@@ -71,9 +71,17 @@ async fn antigravity_title_callback_binds_the_foreground_conversation_and_activi
 
     let first = Uuid::new_v4();
     let resumed = Uuid::new_v4();
-    for (session, waiting, expected_state) in [
-        (first, true, "needs_input"),
-        (resumed, false, "awaiting_prompt"),
+    let reviewing = Uuid::new_v4();
+    for (session, agent_state, waiting, expected_state, expected_gate) in [
+        (
+            first,
+            "idle",
+            true,
+            "needs_input",
+            Some(sulion::submitted_prompts::PromptGate::NeedsInput),
+        ),
+        (resumed, "idle", false, "awaiting_prompt", None),
+        (reviewing, "reviewing", false, "awaiting_prompt", None),
     ] {
         let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_sulion"))
             .arg("antigravity-title")
@@ -91,7 +99,7 @@ async fn antigravity_title_callback_binds_the_foreground_conversation_and_activi
                 serde_json::json!({
                     "conversation_id": session,
                     "conversation_title": "Example conversation",
-                    "agent_state": "idle",
+                    "agent_state": agent_state,
                     "tool_confirmation_pending": waiting,
                 })
                 .to_string()
@@ -117,6 +125,12 @@ async fn antigravity_title_callback_binds_the_foreground_conversation_and_activi
                 "antigravity".to_string(),
                 expected_state.to_string()
             )
+        );
+        assert_eq!(
+            sulion::submitted_prompts::prompt_gate(&pool, pty)
+                .await
+                .unwrap(),
+            expected_gate
         );
     }
     server.abort();
