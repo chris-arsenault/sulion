@@ -22,6 +22,10 @@ use super::link::DevenvLink;
 pub const CONTAINER_NAME: &str = "sulion-devenv";
 pub const OWNER_LABEL: &str = "sulion.devenv";
 const DOCKER_SOCKET_PATH: &str = "/var/run/docker.sock";
+const DEVENV_MEMORY: u64 = 24 << 30;
+// Docker expresses the swap allowance as RAM plus swap. Compressed pages
+// still consume host RAM, so leave most of the zram pool for other services.
+const DEVENV_MEMORY_SWAP: u64 = DEVENV_MEMORY + (4 << 30);
 
 #[derive(Debug, Clone)]
 pub enum LaunchMode {
@@ -157,8 +161,7 @@ fn sibling_binary_path(name: &str) -> PathBuf {
 
 /// Container mode: resolve the current toolset's image identity, publish it
 /// as the target for new sessions, and make sure exactly that container
-/// exists and runs — leaving every other devenv container untouched, because
-/// they are still serving the sessions that started on them. Docker's
+/// exists and runs while older toolsets continue serving their sessions. Docker's
 /// restart policy handles crashes; this loop handles absence.
 async fn ensure_container_loop(
     link: Arc<DevenvLink>,
@@ -191,8 +194,8 @@ async fn ensure_container_loop(
                 // Reap against the ensured identity, not the published one: a
                 // current container whose hello is still pending must never
                 // read as reapable.
-                if let Err(error) = reap_emptied_containers(&link, &image_id).await {
-                    tracing::warn!(%error, "devenv reap pass failed");
+                if let Err(error) = reconcile_containers(&link, &image_id).await {
+                    tracing::warn!(%error, "devenv reconciliation failed");
                 }
             }
             Err(error) => {
@@ -223,13 +226,9 @@ async fn wait_for_connection(link: &Arc<DevenvLink>, ident: &str, deadline: Dura
     }
 }
 
-/// Removes label-owned devenv containers that are not the current toolset
-/// and host nothing. New sessions only land on the current devenv and
-/// upgrades only move sessions to it, so an emptied non-current container
-/// can never become non-empty again — there is nothing a retention window
-/// would preserve. A stopped non-current container's shells are already
-/// gone and goes regardless.
-async fn reap_emptied_containers(
+/// Retire empty toolsets and apply limits in place to surviving containers,
+/// including those adopted across node releases.
+async fn reconcile_containers(
     link: &Arc<DevenvLink>,
     current_image_id: &str,
 ) -> anyhow::Result<()> {
@@ -275,6 +274,11 @@ async fn reap_emptied_containers(
         if should_reap(state.running, is_current, connected, hosted) {
             tracing::info!(%name, hosted, running = state.running, "reaping emptied devenv container");
             run_docker(&["rm", "-f", &name]).await?;
+        } else if state.running && !state.memory_limited {
+            let [memory, swap] = memory_args();
+            if let Err(error) = run_docker(&["update", &memory, &swap, &name]).await {
+                tracing::warn!(%name, %error, "failed to apply devenv memory limits");
+            }
         }
     }
     Ok(())
@@ -472,6 +476,7 @@ pub(crate) fn container_name_for(image_id: &str) -> String {
 struct ContainerState {
     running: bool,
     owned: bool,
+    memory_limited: bool,
     /// The `sulion.devenv.image-id` label; absent on phase-1 containers.
     image_id: Option<String>,
 }
@@ -501,6 +506,7 @@ async fn inspect_container(name: &str) -> anyhow::Result<Option<ContainerState>>
     Ok(Some(ContainerState {
         running,
         owned,
+        memory_limited: memory_limits_match(entry),
         image_id,
     }))
 }
@@ -515,6 +521,18 @@ fn container_labels_owned(inspect_entry: &serde_json::Value) -> bool {
         == Some("1")
 }
 
+fn memory_limits_match(entry: &serde_json::Value) -> bool {
+    entry["HostConfig"]["Memory"] == DEVENV_MEMORY
+        && entry["HostConfig"]["MemorySwap"] == DEVENV_MEMORY_SWAP
+}
+
+fn memory_args() -> [String; 2] {
+    [
+        format!("--memory={DEVENV_MEMORY}"),
+        format!("--memory-swap={DEVENV_MEMORY_SWAP}"),
+    ]
+}
+
 fn container_run_args(
     socket_path: &std::path::Path,
     image: &str,
@@ -524,9 +542,12 @@ fn container_run_args(
     image_id: &str,
     exec_path: &std::path::Path,
 ) -> Vec<String> {
+    let [memory, swap] = memory_args();
     vec![
         "run".into(),
         "-d".into(),
+        memory,
+        swap,
         "--name".into(),
         container_name_for(image_id),
         "--label".into(),
@@ -611,6 +632,7 @@ mod tests {
             std::path::Path::new("/run/sulion/devenv-bin/cafe/sulion-devenv"),
         );
         let joined = args.join(" ");
+        assert!(joined.contains("--memory=25769803776 --memory-swap=30064771072"));
         assert!(joined.contains("--name sulion-devenv-0123456789ab"));
         assert!(joined.contains("--label sulion.devenv=1"));
         assert!(joined.contains("--label sulion.devenv.image-id=sha256:0123456789abcdef"));
@@ -625,6 +647,15 @@ mod tests {
         assert!(joined.ends_with(
             "ghcr.io/example/devenv:abc -- /opt/sulion/entrypoint.sh /run/sulion/devenv-bin/cafe/sulion-devenv"
         ));
+    }
+
+    #[test]
+    fn adopted_containers_need_an_update_only_when_limits_differ() {
+        let inspect = |ram: u64, total: i64| serde_json::json!({"HostConfig": {"Memory": ram, "MemorySwap": total}});
+        assert!(!memory_limits_match(&inspect(0, 0)));
+        assert!(!memory_limits_match(&inspect(24 << 30, -1)));
+        assert!(!memory_limits_match(&inspect(20 << 30, 28 << 30)));
+        assert!(memory_limits_match(&inspect(24 << 30, 28 << 30)));
     }
 
     #[test]

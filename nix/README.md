@@ -19,6 +19,13 @@ privileges. When it launches a devenv container, it also passes that numeric
 GID as a supplementary group alongside the socket bind. The Docker GID is not
 hard-coded, so generic Linux hosts use the same images.
 
+The dedicated host provides 16 GiB of zram swap. Compressed pages consume
+physical RAM as needed. The node limits each devenv container to 24 GiB of
+RAM and 4 GiB of swap (28 GiB combined in Docker). It applies these limits
+at creation and updates surviving containers in place. Sessions on the same
+toolset share the limit. Older toolsets still serving sessions and separate
+containers started through Docker have their own memory accounting.
+
 The TrueNAS control plane is not present on this host, and the node-local
 ingester sees only transcript directories.
 

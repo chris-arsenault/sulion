@@ -27,6 +27,13 @@
     "flakes"
   ];
 
+  zramSwap = {
+    enable = true;
+    # Use the byte cap even when firmware reserves part of the installed 32 GiB.
+    memoryPercent = 100;
+    memoryMax = 16 * 1024 * 1024 * 1024;
+  };
+
   console.keyMap = "us";
   i18n.defaultLocale = "en_US.UTF-8";
 
