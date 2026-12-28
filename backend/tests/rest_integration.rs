@@ -1609,6 +1609,29 @@ async fn check_personal_history(h: &Harness, me: Uuid, personal: Uuid, bot_pty: 
     assert_eq!(monitor["sessions"].as_array().unwrap().len(), 1);
     assert_eq!(monitor["sessions"][0]["pty_session_id"], me.to_string());
     assert!(!monitor.to_string().contains(&bot.to_string()));
+    let servers = format!("{}/api/monitor/dev-servers", h.base);
+    for action in ["logs", "stop", "unregister", "restart"] {
+        let response = h
+            .client
+            .post(&servers)
+            .json(&json!({"action": action, "pty": bot_pty, "id": "hidden"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+    }
+    // Commands and ports may only originate in a toolset.
+    let registration = h
+        .client
+        .post(&servers)
+        .json(&json!({"action": "register", "pty": me, "port": 3000}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        registration.status(),
+        reqwest::StatusCode::UNPROCESSABLE_ENTITY
+    );
     for path in [
         format!("sessions/{bot_pty}/history"),
         format!("sessions/{me}/history?session={bot}"),

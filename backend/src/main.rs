@@ -255,6 +255,17 @@ async fn dispatch_cli(argv: &[std::ffi::OsString]) -> anyhow::Result<Option<i32>
         "maintenance" => sulion::maintenance::report::run_cli(args).await?,
         "brain" => sulion::brain_cli::run(args).await?,
         "ci" => sulion::repo_ci::cli::run(args)?,
+        "register" | "process" => std::process::Command::new("python3")
+            .args([
+                "-I",
+                "-c",
+                include_str!("node_runtime/dev_process.py"),
+                command,
+            ])
+            .args(args)
+            .status()?
+            .code()
+            .unwrap_or(1),
         "artifact" | "conflict" | "debug" | "profile" | "job" => {
             std::process::Command::new("python3")
                 .args([
@@ -289,7 +300,7 @@ async fn dispatch_cli(argv: &[std::ffi::OsString]) -> anyhow::Result<Option<i32>
             .unwrap_or(1),
         "upload" => sulion::uploads::cli::run(args)?,
         "help" | "--help" | "-h" => {
-            println!("Sulion commands: plan, project, message, brain, maintenance, dataset, artifact, profile, debug, job, ci, conflict, upload, workspace, retrieve, code, activity, name, archive, postgres\nUse sulion dataset help for repository-owned requirements and design inventories.");
+            println!("Sulion commands: plan, project, message, brain, maintenance, dataset, artifact, profile, debug, job, register, process, ci, conflict, upload, workspace, retrieve, code, activity, name, archive, postgres\nUse sulion dataset help for repository-owned requirements and design inventories.");
             0
         }
         "activity" => sulion::plan_cli::run_activity(args).await?,

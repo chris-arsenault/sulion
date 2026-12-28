@@ -340,33 +340,52 @@ in the workspace:
 
 `global.json` SDK resolution should work for projects pinned to either SDK.
 
-## Dev Servers
+## Development servers
 
-PTY dev-server ports `26000-26010` are reachable from the LAN. Bind dev
-servers to `0.0.0.0` and choose one port from that range.
-
-```sh
-# Vite
-npm run dev -- --host 0.0.0.0 --port 26000 --strictPort
-
-# Next.js
-HOSTNAME=0.0.0.0 PORT=26001 npm run dev
-```
-
-Those ports belong to the machine this PTY runs on, which is the development
-node rather than the control plane. Print its addresses and take the
-`192.168.66.x` one; the `172.x` entries are Docker bridges and are reachable
-only from this host:
+On the dedicated devbox, launch a browser preview from the checkout with
+`sulion register process -- pnpm dev`. Give the user the printed HTTPS URL.
+The [LAN directory](https://dev.local.ahara.io/) links to active previews.
+Overview → Development servers also shows the port and owner, with controls
+for logs, restart, stop and opening the owning terminal.
 
 ```sh
-ip -4 -brief addr show scope global
+sulion register process -- pnpm dev
+sulion register process docs -- python3 -m http.server '{port}' --bind 127.0.0.1
+sulion register process --path /api --port 5000
+sulion process list --json
+sulion process logs docs
+sulion process restart docs
+sulion process stop docs
+sulion process unregister --path /api
 ```
 
-Open it from another LAN machine at `http://<that address>:<port>/`. Ports
-outside `26000-26010` bind successfully and are reachable from this PTY, but
-the node's firewall drops them at the LAN edge, so a colleague's browser sees
-nothing. These ports are direct LAN exposure and are not routed through Sulion
-auth.
+Registration returns after the server answers HTTP and Caddy accepts the
+route. The command runs as a Sulion job in the originating toolset. Sulion
+sets `HOST=127.0.0.1`, `PORT`, `SULION_DEV_URL` and the Vite allowed hostname.
+Use `{port}` in the command for servers that ignore `PORT`. Direct Vite and
+plain Vite package scripts get explicit loopback and strict port arguments.
+Use `--port NUMBER` before `--` when a command needs a fixed port. With no
+command, it attaches a running checkout-owned HTTP listener reachable on
+IPv4 loopback. An attached process retains its own lifecycle and logs.
+Unregistering detaches it. For a managed job, unregistering stops the job.
+
+The default hostname follows the checkout. A Git worktree gets its own
+suffix. Repeating a registration for the same checkout, service name and
+path returns the current server, even from another terminal. Use `--dup`
+to allocate another name and port deliberately. Sulion warns about possible
+manual servers in the current toolset and leaves them alone. The same name
+can route multiple paths in one checkout. The longest matching path wins
+and the application receives the original path. Use the same `--path`
+when managing a route. Use `--json` before the command separator for tools.
+
+Previews are accessible to trusted LAN clients without Sulion sign-in. Keep
+private files and credentials outside any served tree. Bind to loopback to
+avoid exposing the application directly. Use the existing direct LAN ports
+only for explicit raw-port needs.
+
+For direct HTTP on the dedicated host, bind `0.0.0.0` on an available
+port in 26001–26010. Use the host's `192.168.66.x` address from
+`ip -4 -brief addr show scope global` in the link.
 
 ## Infrastructure
 

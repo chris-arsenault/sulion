@@ -13,6 +13,7 @@ pkgs.testers.runNixOSTest {
         ../modules/sulion-node.nix
         ../modules/sulion-samba.nix
         ../modules/sulion-deployer.nix
+        ../modules/dev-servers.nix
       ];
 
       sulion = {
@@ -28,6 +29,10 @@ pkgs.testers.runNixOSTest {
         };
       };
 
+      environment.systemPackages = [
+        pkgs.openssl
+        pkgs.python3
+      ];
       virtualisation.memorySize = 3072;
       virtualisation.diskSize = 8192;
       networking.hostName = "sulion-enclave-test";
@@ -37,6 +42,30 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     machine.start()
     machine.wait_for_unit("multi-user.target")
+    machine.wait_for_unit("sulion-dev-servers.service")
+    machine.wait_until_succeeds("test -S /home/sulion/.local/share/sulion-dev.sock")
+    machine.succeed("test $(stat -c %G:%a /home/sulion/.local/share/sulion-dev.sock) = sulion:600")
+    machine.succeed("systemctl is-enabled ahara-certificate.timer")
+
+    with subtest("Caddy serves the directory with the delivered key and reloads it"):
+        machine.succeed(
+            "mkdir -p /var/lib/sulion-dev-tls && cd /var/lib/sulion-dev-tls && "
+            "openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:P-256 "
+            "-days 1 -subj /CN=dev.local.ahara.io "
+            "-addext 'subjectAltName=DNS:dev.local.ahara.io,DNS:*.dev.local.ahara.io' "
+            "-keyout privkey.pem -out fullchain.pem && chgrp caddy privkey.pem && chmod 640 privkey.pem"
+        )
+        machine.succeed("systemctl start caddy && systemctl reload caddy")
+        machine.wait_until_succeeds(
+            "curl -fsS --cacert /var/lib/sulion-dev-tls/fullchain.pem "
+            "--resolve dev.local.ahara.io:443:127.0.0.1 https://dev.local.ahara.io/ | grep -q 'Development servers'"
+        )
+        machine.succeed(
+            "sudo -u sulion python3 -c 'import socket, json; s=socket.socket(socket.AF_UNIX); "
+            "s.connect(\"/home/sulion/.local/share/sulion-dev.sock\"); "
+            "s.sendall(json.dumps(dict(action=\"list\")).encode()+bytes([10])); "
+            "assert json.loads(s.recv(4096))[\"servers\"] == []'"
+        )
 
     machine.succeed("test $(hostname) = sulion-enclave-test")
     machine.succeed("test $(id -u sulion) = 7321")

@@ -437,7 +437,8 @@ operations and rollback. Development-node pairing does not use that path at
 all: the frontend returns 404 for `/ws/nodes`, and nodes instead reach the
 backend directly on `192.168.66.3:30081`, which no upstream registration points
 at. Because that hop has no proxy in it, the backend sees each node's real
-address and enforces the node LAN on it. Development ports `26000-26010` are published by
+address and enforces the node LAN on it. For browser previews use the [dedicated HTTPS service](#development-https).
+Direct development ports `26000-26010` are published by
 workloads on `sulion-enclave`, not by the TrueNAS backend. A process in a
 Sulion PTY must bind `0.0.0.0` on one of those ports to be reachable from the
 LAN, for example:
@@ -480,3 +481,24 @@ and [ADR 0027](adrs/0027-remove-device-access-and-allowlist-the-public-edge.md).
 Rollback must keep the device-route closure, the retired token tables, and
 the broker revocation storage; restore compatible binaries forward rather
 than reversing those migrations.
+
+
+## Development HTTPS
+
+Release in dependency order through the existing pipelines.
+
+1. Ahara Trust issues one separate DNS-01 order for `dev.local.ahara.io`
+   and `*.dev.local.ahara.io`. Its TCP 8444 listener only serves the devbox
+   identity and devbox key.
+2. The gateway routes the dev DNS subtree to the Sulion reservation, admits
+   trusted clients to TCP 443 and the devbox to the trust listener.
+3. The Sulion node release installs the enrollment client, registry and Caddy.
+   The enrollment module mirrors `ahara-trust/modules/enroll.nix`. Its timers
+   renew the machine identity, check the certificate and key, and reload
+   Caddy on change. The first certificate can take a timer cycle to arrive.
+   The rest of Sulion can start while issuance is pending.
+
+On the devbox, check `ahara-enroll.service`, `ahara-certificate.service`,
+`sulion-dev-servers.service` and `caddy.service` in the system journal.
+Verify a real preview from a trusted LAN client, including a WebSocket
+connection for hot reload. No TrueNAS proxy entry or public ingress is involved.

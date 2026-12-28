@@ -34,6 +34,7 @@ impl NodeRuntime {
     ) -> Result<Value, RuntimeError> {
         match kind {
             NodeRequestKind::UploadImport => self.install_upload(decode(request)?).await,
+            NodeRequestKind::DevServers => dev_servers(request).await,
             NodeRequestKind::DataSet => self.data_set(request).await,
             NodeRequestKind::MaintenanceTick => {
                 let prepared = crate::maintenance::scheduler::prepare(
@@ -489,4 +490,23 @@ impl NodeRuntime {
             data: base64::engine::general_purpose::STANDARD.encode(bytes),
         })
     }
+}
+
+async fn dev_servers(request: Value) -> Result<Value, RuntimeError> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixStream;
+
+    let mut socket = UnixStream::connect("/home/sulion/.local/share/sulion-dev.sock").await?;
+    let mut message = request.to_string();
+    message.push('\n');
+    socket.write_all(message.as_bytes()).await?;
+    let mut line = String::new();
+    BufReader::new(socket.take(1024 * 1024))
+        .read_line(&mut line)
+        .await?;
+    let result: Value = serde_json::from_str(&line).map_err(anyhow::Error::from)?;
+    if let Some(error) = result["error"].as_str() {
+        return Err(RuntimeError::BadRequest(error.into()));
+    }
+    Ok(result)
 }

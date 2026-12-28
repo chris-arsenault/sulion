@@ -1422,3 +1422,32 @@ export function publishBrainMemoryToHarnessFile(input: {
     body: JSON.stringify(input),
   });
 }
+
+export interface DevServer {
+  id: string;
+  name: string;
+  repo: string;
+  path: string;
+  port: number;
+  pty: string;
+  url: string;
+  managed: boolean;
+  started: number;
+  status: "starting" | "ready" | "stopping";
+}
+
+export function listDevServers() {
+  return request<{ servers: DevServer[]; proxy: boolean }>("/api/monitor/dev-servers", {
+    method: "POST",
+    body: JSON.stringify({ action: "list" }),
+  });
+}
+
+export type DevServerAction = "logs" | "stop" | "restart" | "unregister";
+
+export function controlDevServer(action: DevServerAction, { id, pty }: DevServer) {
+  return request<{ logs?: string }>("/api/monitor/dev-servers", {
+    method: "POST",
+    body: JSON.stringify({ action, id, pty }),
+  });
+}

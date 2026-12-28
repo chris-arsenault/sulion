@@ -58,3 +58,4 @@ real alternative gets a sentence in the topic doc instead.
 | [0041](0041-plan-rollover.md) | Carry unfinished phases between plans | Accepted, extends 0040 | 2026-12-18 |
 | [0042](0042-project-vision.md) | Project direction across plans | Accepted, extends 0039 and 0040 | 2026-12-18 |
 | [0043](0043-session-focus-and-task.md) | Session focus and current task | Accepted | 2026-12-20 |
+| [0044](0044-lan-development-servers.md) | Development HTTPS on the dedicated node | Accepted | 2026-12-28 |

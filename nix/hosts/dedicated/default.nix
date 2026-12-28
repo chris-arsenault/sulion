@@ -8,6 +8,7 @@
     ../../modules/sulion-node.nix
     ../../modules/sulion-samba.nix
     ../../modules/sulion-deployer.nix
+    ../../modules/dev-servers.nix
     ./disko.nix
     ./hardware-configuration.nix
   ];

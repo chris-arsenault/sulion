@@ -1,0 +1,21 @@
+{
+    admin unix//run/sulion-caddy/admin.sock
+    auto_https off
+    servers {
+        protocols h1 h2
+    }
+}
+
+https://dev.local.ahara.io, https://*.dev.local.ahara.io {
+    tls /var/lib/sulion-dev-tls/fullchain.pem /var/lib/sulion-dev-tls/privkey.pem
+    @directory host dev.local.ahara.io
+    handle @directory {
+        root * /run/sulion-caddy/www
+        header Cache-Control no-store
+        file_server
+    }
+    import /run/sulion-caddy/*.caddy
+    handle {
+        respond "No registered development server" 404
+    }
+}

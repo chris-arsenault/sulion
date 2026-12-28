@@ -338,6 +338,7 @@ pub enum NodeWireMessage {
 #[serde(rename_all = "snake_case")]
 pub enum NodeRequestKind {
     UploadImport,
+    DevServers,
     DataSet,
     ProbeEcho,
     MaintenanceTick,
@@ -380,6 +381,10 @@ impl NodeRequestKind {
         {
             return std::time::Duration::from_secs(32 * 60);
         }
+        // Restarts wait for the supervised HTTP listener and the proxy reload.
+        if self == Self::DevServers && payload["action"] == "restart" {
+            return std::time::Duration::from_secs(120);
+        }
         // The node bounds S3 imports to 220s; control waits below the ALB's 300s.
         std::time::Duration::from_secs(if self == Self::UploadImport { 240 } else { 60 })
     }
@@ -387,6 +392,7 @@ impl NodeRequestKind {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::UploadImport => "upload_import",
+            Self::DevServers => "dev_servers",
             Self::DataSet => "data_set",
             Self::ProbeEcho => "probe_echo",
             Self::MaintenanceTick => "maintenance_tick",
@@ -425,6 +431,7 @@ impl NodeRequestKind {
     pub fn parse(value: &str) -> Option<Self> {
         Some(match value {
             "upload_import" => Self::UploadImport,
+            "dev_servers" => Self::DevServers,
             "data_set" => Self::DataSet,
             "probe_echo" => Self::ProbeEcho,
             "maintenance_tick" => Self::MaintenanceTick,

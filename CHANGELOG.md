@@ -6,6 +6,10 @@ All notable user-visible changes to Sulion are recorded here.
 
 ### Agent tools
 
+- Launch or reuse LAN HTTPS previews with `sulion register process`.
+  Manage servers from Overview or the CLI. Each Git worktree gets a
+  distinct URL and `--dup` creates an additional instance.
+
 - Agents can read enclosing code blocks and disjoint ranges, trace implementations
   and types, search for behavior, and query JSON, SQL, shell and Python syntax.
   Long selections show branches, closing statements and omitted ranges.

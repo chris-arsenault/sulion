@@ -69,7 +69,7 @@ test-storage-maintenance:
 	python3 -B -m unittest discover -s backend/tests -p 'test_storage_maintenance.py'
 
 test-workspace-tools:
-	cd backend/tests && python3 -B -m unittest test_artifact_cli test_job_events test_prepare_edit test_profile_read
+	cd backend/tests && python3 -B -m unittest test_artifact_cli test_job_events test_dev_process test_prepare_edit test_profile_read
 
 lint-ts:
 	cd frontend && pnpm exec eslint .

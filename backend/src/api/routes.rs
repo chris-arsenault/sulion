@@ -117,10 +117,7 @@ pub fn router() -> Router<Arc<AppState>> {
             get(timeline_routes::repo_timeline_turn),
         )
         .merge(plan_router())
-        .route(
-            "/api/monitor/timeline",
-            post(timeline_routes::monitor_timeline),
-        )
+        .merge(monitor_router())
         .merge(metrics_router())
         .merge(workspace_router())
         .route("/api/repos/:name/git/diff", get(repo_routes::get_repo_diff))
@@ -161,6 +158,19 @@ pub fn router() -> Router<Arc<AppState>> {
                 .delete(library_routes::delete_library_entry),
         )
         .merge(admin_router())
+}
+
+fn monitor_router() -> Router<Arc<AppState>> {
+    use axum::routing::post;
+    Router::new()
+        .route(
+            "/api/monitor/timeline",
+            post(timeline_routes::monitor_timeline),
+        )
+        .route(
+            "/api/monitor/dev-servers",
+            post(super::dev_servers::control),
+        )
 }
 
 fn metrics_router() -> Router<Arc<AppState>> {

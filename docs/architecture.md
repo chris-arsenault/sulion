@@ -542,6 +542,15 @@ The control plane never receives that socket and cannot manage either Docker
 daemon. On the dedicated host, the node and its launched devenv can manage the
 system daemon; the other services cannot.
 
+## LAN development servers
+
+On the dedicated host, a systemd-owned Unix socket in the shared home connects
+every toolset to one development server registry. Each managed server runs
+through the existing job runner. A supervisor in that toolset holds its
+registration open and verifies the listening socket belongs to the job session.
+Caddy alone terminates HTTPS. See [ADR 0044](adrs/0044-lan-development-servers.md)
+and the [CLI guide](user-guide.md#development-servers).
+
 ## Deployment shape
 
 OCI images plus the common Compose graph remain the portable application

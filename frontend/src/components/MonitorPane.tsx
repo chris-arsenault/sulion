@@ -32,6 +32,7 @@ import {
 import { Markdown } from "./timeline/Markdown";
 import { assignmentTitle, childActivity, isChildAssignment } from "./timeline/childAssignment";
 import { Sigil, Tooltip } from "./ui";
+import { DevelopmentServers } from "./DevelopmentServers";
 import "./MonitorPane.css";
 
 export function MonitorPane({
@@ -276,6 +277,7 @@ export function MonitorPane({
           {loading ? "refreshing" : "live telemetry"}
         </span>
       </header>
+      <DevelopmentServers active={active} onNavigate={onNavigate} />
       {error ? <div className="monitor-pane__error">{error}</div> : null}
       {teams.length === 0 ? (
         <div className="monitor-pane__empty">

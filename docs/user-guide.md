@@ -320,6 +320,49 @@ attached.
 
 ![Overview](screenshots/15-overview.png)
 
+## Development servers
+
+On the dedicated devbox, launch a browser preview from the checkout with
+`sulion register process -- pnpm dev`. Give the user the printed HTTPS URL.
+The [LAN directory](https://dev.local.ahara.io/) links to active previews.
+Overview → Development servers also shows the port and owner, with controls
+for logs, restart, stop and opening the owning terminal.
+
+```sh
+sulion register process -- pnpm dev
+sulion register process docs -- python3 -m http.server '{port}' --bind 127.0.0.1
+sulion register process --path /api --port 5000
+sulion process list --json
+sulion process logs docs
+sulion process restart docs
+sulion process stop docs
+sulion process unregister --path /api
+```
+
+Registration returns after the server answers HTTP and Caddy accepts the
+route. The command runs as a Sulion job in the originating toolset. Sulion
+sets `HOST=127.0.0.1`, `PORT`, `SULION_DEV_URL` and the Vite allowed hostname.
+Use `{port}` in the command for servers that ignore `PORT`. Direct Vite and
+plain Vite package scripts get explicit loopback and strict port arguments.
+Use `--port NUMBER` before `--` when a command needs a fixed port. With no
+command, it attaches a running checkout-owned HTTP listener reachable on
+IPv4 loopback. An attached process retains its own lifecycle and logs.
+Unregistering detaches it. For a managed job, unregistering stops the job.
+
+The default hostname follows the checkout. A Git worktree gets its own
+suffix. Repeating a registration for the same checkout, service name and
+path returns the current server, even from another terminal. Use `--dup`
+to allocate another name and port deliberately. Sulion warns about possible
+manual servers in the current toolset and leaves them alone. The same name
+can route multiple paths in one checkout. The longest matching path wins
+and the application receives the original path. Use the same `--path`
+when managing a route. Use `--json` before the command separator for tools.
+
+Previews are accessible to trusted LAN clients without Sulion sign-in. Keep
+private files and credentials outside any served tree. Bind to loopback to
+avoid exposing the application directly. Use the existing direct LAN ports
+only for explicit raw-port needs.
+
 ## Reading workspace artifacts
 
 Agents can inspect project artifacts from the workspace terminal. For example,

@@ -77,6 +77,7 @@ def run(args, argv):
             publish(
                 "started",
                 pid=proc.pid,
+                output=str(path / "output"),
                 command=argv,
                 pty=os.environ.get("SULION_PTY_ID"),
             )

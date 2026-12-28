@@ -15,6 +15,7 @@ mod admin_routes;
 mod app_state_routes;
 mod brain_routes;
 mod brain_ui_routes;
+mod dev_servers;
 mod file_content;
 mod future_prompt_routes;
 mod library_routes;
