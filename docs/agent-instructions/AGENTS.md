@@ -30,6 +30,7 @@ explicit approval.
 - Use the `sulion-retrieve` skill to find past user instructions, decisions, or tool results before asking for context again.
 - Use the `sulion-brain` skill to recall established guidance before nontrivial design, debugging, or repository changes.
 - Use the `sulion-code` skill to find definitions, references, and callers or search code structure.
+- Use the `sulion-jobs` skill to run or monitor jobs. For browser previews, use `sulion register process` to start or reuse a dev server and share its HTTPS URL.
 - Use the `sulion-session` skill to report a blocker or needed user input with `sulion activity`.
 
 ## Read the thing, not the label

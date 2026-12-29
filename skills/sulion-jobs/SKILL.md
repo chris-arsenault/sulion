@@ -1,9 +1,41 @@
 ---
 name: sulion-jobs
-description: Run a workspace command that needs readiness, output-match, or exit events and monitor it with Sulion job subscriptions.
+description: Start, reuse, or manage Sulion dev servers for LAN HTTPS previews. Run workspace jobs and monitor readiness, output matches, or exit events.
 ---
 
-# Sulion workspace jobs
+# Sulion previews and workspace jobs
+
+## HTTPS previews
+
+For a browser preview on the Sulion devbox, run the project's dev command
+through `sulion register process` from its checkout. Sulion chooses a port,
+starts a background job, and prints the HTTPS URL. Check the intended page
+over HTTPS and share the printed link. The [LAN directory](https://dev.local.ahara.io/)
+lists active previews.
+
+```sh
+sulion register process -- pnpm dev
+sulion register process docs -- python3 -m http.server '{port}' --bind 127.0.0.1 --directory dist
+```
+
+- Repeating the same checkout, name and path reuses the server across
+  terminals. If it is still starting, check `sulion process list --json`.
+  Use `--dup` before `--` only for an intentional second instance.
+- If Sulion detects an unregistered server, confirm it serves this checkout
+  and attach it with `sulion register process --port 5173` using its actual port.
+- Sulion sets `HOST=127.0.0.1` and `PORT` and handles plain Vite scripts.
+  Use `{port}` for commands that need a port argument. Trusted LAN clients
+  can open previews without signing in. Serve only the intended files.
+  Reserve raw LAN ports for explicit direct access requests.
+
+Use `sulion process logs docs`, `sulion process restart docs` or
+`sulion process stop docs` for the named example. Omit the name for the
+checkout default. Repeat any `--path /api` used at registration.
+`sulion process unregister` detaches an external server but stops a managed
+job. Check ownership before interrupting a server another terminal is using.
+See `/opt/sulion/docs/toolset.md` for more examples.
+
+## Workspace job events
 
 Use `sulion job --help`. Start `sulion job run NAME --ready REGEX --match REGEX
 -- COMMAND ...` in the harness's background command tool. Use a fresh name
