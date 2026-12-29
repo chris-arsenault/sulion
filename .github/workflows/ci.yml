@@ -8,10 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  id-token: write
   contents: read
-  actions: read
-  packages: write
 
 jobs:
   storage-maintenance:
@@ -24,19 +21,12 @@ jobs:
 
   ci:
     needs: storage-maintenance
-    uses: chris-arsenault/ahara/.github/workflows/ci.yml@main
-    secrets: inherit
-
-  publish-node-release:
-    name: Publish node release
-    needs: ci
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
     permissions:
+      id-token: write
       contents: write
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-      - name: Advance node release pointer
-        run: git push origin "${GITHUB_SHA}:refs/heads/node-release"
+      actions: read
+      packages: write
+    uses: chris-arsenault/ahara/.github/workflows/ci.yml@main
+    with:
+      release_branch: node-release
+    secrets: inherit

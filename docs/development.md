@@ -103,8 +103,9 @@ coverage and the prioritized next-test list live in
 The storage-maintenance Python tests run before that shared deployment workflow.
 Browser journeys run through `make e2e` separately from CI and do not gate
 deployments.
-After the shared CI job succeeds on `main`, the caller advances `node-release` to the
-same commit for the dedicated host's ordered NixOS-and-application pull deployer.
+The shared deployment job advances `node-release` to the current `main` commit
+after the images and control plane deploy. The dedicated host pulls that
+commit for both NixOS and the application. Engineering reporting runs afterward.
 
 # Authentication in local fixtures
 

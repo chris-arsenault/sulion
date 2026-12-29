@@ -113,7 +113,8 @@ Push to `main`. The shared ahara CI workflow builds all Sulion images, pushes to
    startup; the paths are declared beside each service in Compose. The
    dedicated node receives its shared configuration over the signed node
    channel, not from deployment-injected secrets.
-5. Advances the `node-release` branch after the shared workflow succeeds. The
+5. The shared deployment job rechecks `main` and advances `node-release` before
+   engineering reporting. A failed report leaves the release available. The
    root-owned timer on `sulion-enclave` first activates that commit's NixOS
    generation, then deploys the same commit's node, ingester, and
    code-intelligence images.
