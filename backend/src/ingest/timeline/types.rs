@@ -335,6 +335,8 @@ pub struct TimelineSubagent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TimelineItem {
     pub offset: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<DateTime<Utc>>,
     #[serde(flatten)]
     pub chunk: TimelineChunk,
 }

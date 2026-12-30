@@ -10,7 +10,6 @@ import {
 import { createPortal } from "react-dom";
 
 import { saveLibraryEntry } from "../../api/client";
-import type { TimelineAssistantItem } from "../../api/types";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { appCommands } from "../../state/AppCommands";
 import { MOBILE_LAYOUT_QUERY } from "../../state/displayPolicy";
@@ -33,7 +32,9 @@ import {
 import { ToolHoverCard } from "./ToolHoverCard";
 import { ToolCallRenderer } from "./tools/renderers";
 import { planCommandSummary } from "./tools/planCommandData";
-import { blockKey, createItemGrouper } from "./turnDetailCache";
+import { MessageTime, TurnTiming } from "./TurnTiming";
+import { useTimelineControlsStore } from "../../state/TimelineControlsStore";
+import { blockKey, createItemGrouper, type AssistantPart } from "./turnDetailCache";
 import { TurnBlocks } from "./TurnBlocks";
 import { hydrateOperation } from "../../state/TurnDetailStore";
 import { Overlay, Tooltip } from "../ui";
@@ -335,6 +336,8 @@ export function TurnDetail({
     if (dismissTimer.current) clearTimeout(dismissTimer.current);
   }, []);
 
+  const showTimestamps = useTimelineControlsStore((s) => s.filters.showTimestamps);
+
   const detail = (
     <div className="td">
       <div
@@ -345,6 +348,7 @@ export function TurnDetail({
         <div className="td__header-prompt">
           <div className="td__header-actions">
             <span className="td__header-label">Prompt</span>
+            <TurnTiming turn={turn} />
             {!reader.open && <button type="button" ref={reader.buttonRef} className="td__reader-open" onClick={reader.show}>
               <Icon name="eye" size={14} /> Full screen
             </button>}
@@ -378,11 +382,6 @@ export function TurnDetail({
           )}
           <span className="tabular">{turn.event_count} events</span>
           <span className="tabular">{turn.operation_count} tool calls</span>
-          {turn.duration_ms > 0 && (
-            <Tooltip label="Turn duration">
-              <span className="tabular">{formatDurationMs(turn.duration_ms)}</span>
-            </Tooltip>
-          )}
           {((turn.input_tokens ?? 0) > 0 || (turn.output_tokens ?? 0) > 0) && (
             <Tooltip
               label={`${(turn.input_tokens ?? 0).toLocaleString()} input tokens (incl. cache) · ${(turn.output_tokens ?? 0).toLocaleString()} output tokens`}
@@ -444,6 +443,7 @@ export function TurnDetail({
               <AssistantBlock
                 key={blockKey(idx, chunk)}
                 items={chunk.items}
+                start={showTimestamps ? turn.start_timestamp : null}
                 pairById={pairById}
                 showThinking={showThinking}
                 onSaveReference={saveReferenceFireAndForget}
@@ -540,12 +540,14 @@ export function TurnDetail({
 
 const AssistantBlock = memo(function AssistantBlock({
   items,
+  start,
   pairById,
   showThinking,
   onSaveReference,
   fileTarget,
 }: {
-  items: TimelineAssistantItem[];
+  items: AssistantPart[];
+  start: string | null;
   pairById: Map<string, ToolPair>;
   showThinking: boolean;
   onSaveReference: (body: string, name: string) => void;
@@ -606,6 +608,7 @@ const AssistantBlock = memo(function AssistantBlock({
         if (item.kind === "tool" || (item.kind === "thinking" && !showThinking)) return null;
         return (
           <div key={index} className={item.kind === "thinking" ? "td__text td__text--thinking" : "td__text"}>
+            {start !== null && item.timestamp && <MessageTime timestamp={item.timestamp} start={start} />}
             <Markdown source={stripAssistantAnnotations(item.text)} fileTarget={fileTarget} />
           </div>
         );
@@ -900,15 +903,6 @@ function usesStructuredResult(pair: ToolPair): boolean {
 
 function toolType(pair: ToolPair): string {
   return pair.operation_type ?? pair.name;
-}
-
-function formatDurationMs(ms: number): string {
-  if (ms < 1000) return `${ms}ms`;
-  const seconds = ms / 1000;
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  const minutes = Math.floor(seconds / 60);
-  const remainder = Math.round(seconds - minutes * 60);
-  return remainder > 0 ? `${minutes}m${remainder}s` : `${minutes}m`;
 }
 
 function formatTokens(count: number): string {

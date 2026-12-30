@@ -23,6 +23,19 @@ describe("timeline filters", () => {
     expect(result.current.filters.followLatest).toBe(false);
   });
 
+  it("keeps old filter preferences, persists timestamp visibility and restores it with Show all", () => {
+    window.localStorage.setItem("sulion.timeline.filters.v3", JSON.stringify({ showThinking: false }));
+    resetTimelineControlsStore();
+    const { result } = renderHook(() => useTimelineFilters());
+    expect(result.current.filters.showThinking).toBe(false);
+    expect(result.current.filters.showTimestamps).toBe(true);
+    act(() => result.current.setShowTimestamps(false));
+    act(() => resetTimelineControlsStore());
+    expect(result.current.filters.showTimestamps).toBe(false);
+    act(() => result.current.reset());
+    expect(result.current.filters.showTimestamps).toBe(true);
+  });
+
   it("persists the follow-latest toggle across reloads", () => {
     const { result, rerender } = renderHook(() => useTimelineFilters());
     act(() => result.current.setFollowLatest(true));

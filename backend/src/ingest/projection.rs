@@ -11,14 +11,15 @@ use crate::db::Pool;
 use crate::ingest::canonical::OperationCategory;
 
 use super::timeline::{
-    compose_turn_markdown, subagent_title, FileTouchContext, ProjectionFilters,
-    TimelineAssistantItem, TimelineChunk, TimelineFileTouch, TimelineItem, TimelineOperationBadge,
-    TimelineResponse, TimelineSubagent, TimelineSummaryResponse, TimelineToolPair,
-    TimelineToolResult, TimelineTurn, TimelineTurnSummary,
+    compose_turn_markdown, subagent_title, FileTouchContext, ProjectionFilters, TimelineFileTouch,
+    TimelineItem, TimelineOperationBadge, TimelineResponse, TimelineSubagent,
+    TimelineSummaryResponse, TimelineToolPair, TimelineToolResult, TimelineTurn,
+    TimelineTurnSummary,
 };
 
 mod file_trace;
 mod filters;
+mod items;
 pub(crate) mod plan_commands;
 mod store;
 pub mod stream;
@@ -29,6 +30,7 @@ pub use view::{load_session_turns, load_timeline_turn_view, TurnView};
 
 pub use file_trace::{load_repo_file_trace, RepoFileTraceTouch};
 use filters::apply_projection_filters;
+use items::load_projected_items;
 pub use write::{
     backfill_conversation_events, backfill_timeline_projection, project_batch,
     project_until_caught_up, rebuild_session_projection, request_rebuild,
@@ -435,78 +437,6 @@ async fn load_projected_operation_rows(
     .fetch_all(pool)
     .await
     .context("load projected timeline operations")
-}
-
-async fn load_projected_items(
-    pool: &Pool,
-    session_uuid: Uuid,
-    turn_ids: &[i64],
-) -> anyhow::Result<HashMap<i64, Vec<TimelineItem>>> {
-    if turn_ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let rows: Vec<(i64, i64, Value)> = sqlx::query_as(
-        "SELECT turn_id, byte_offset, body FROM timeline_items \
-          WHERE session_uuid = $1 AND turn_id = ANY($2) \
-          ORDER BY turn_id ASC, byte_offset ASC",
-    )
-    .bind(session_uuid)
-    .bind(turn_ids)
-    .fetch_all(pool)
-    .await
-    .context("load projected timeline items")?;
-    let mut items: HashMap<i64, Vec<TimelineItem>> = HashMap::new();
-    for (turn_id, offset, body) in rows {
-        let chunk = serde_json::from_value(body)
-            .with_context(|| format!("decode timeline item of turn {turn_id}"))?;
-        items
-            .entry(turn_id)
-            .or_default()
-            .push(TimelineItem { offset, chunk });
-    }
-    restore_legacy_assistant_order(pool, session_uuid, items.values_mut().flatten()).await?;
-    Ok(items)
-}
-
-/// Older projected items stored thinking separately. The original order only
-/// needs a lookup when that event also contains text or calls.
-async fn restore_legacy_assistant_order<'a>(
-    pool: &Pool,
-    session: Uuid,
-    items: impl Iterator<Item = &'a mut TimelineItem>,
-) -> anyhow::Result<()> {
-    let legacy: Vec<_> = items
-        .filter_map(|item| match &mut item.chunk {
-            TimelineChunk::Assistant { items, thinking } if !thinking.is_empty() => {
-                Some((item.offset, items, thinking))
-            }
-            _ => None,
-        })
-        .collect();
-    let mut canonical = super::timeline::load_event_blocks(
-        pool,
-        session,
-        legacy
-            .iter()
-            .filter(|(_, items, _)| !items.is_empty())
-            .map(|(offset, _, _)| *offset),
-    )
-    .await
-    .context("load canonical order for legacy thinking")?;
-    for (offset, items, thinking) in legacy {
-        if let Some(blocks) = canonical.remove(&offset) {
-            *items = super::timeline::reduce::assistant_items(&blocks);
-            thinking.clear();
-        } else {
-            items.splice(
-                0..0,
-                thinking
-                    .drain(..)
-                    .map(|text| TimelineAssistantItem::Thinking { text }),
-            );
-        }
-    }
-    Ok(())
 }
 
 async fn load_projected_operation_badge_rows(

@@ -42,6 +42,7 @@ export interface TimelineFilters {
   errorsOnly: boolean;
   /** Render flag: false hides thinking content. */
   showThinking: boolean;
+  showTimestamps: boolean;
   /** Prefilter flag: false drops bookkeeping-kind events before grouping. */
   showBookkeeping: boolean;
   /** Prefilter flag: false drops sidechain events (subagent modal only). */
@@ -60,6 +61,7 @@ export const DEFAULT_FILTERS: TimelineFilters = {
   hiddenOperationCategories: new Set(),
   errorsOnly: false,
   showThinking: true,
+  showTimestamps: true,
   showBookkeeping: false,
   showSidechain: false,
   filePath: "",
@@ -105,6 +107,7 @@ interface SerializedFilters {
   hiddenOperationCategories: OperationCategory[];
   errorsOnly: boolean;
   showThinking: boolean;
+  showTimestamps: boolean;
   showBookkeeping: boolean;
   showSidechain: boolean;
   filePath: string;
@@ -117,6 +120,7 @@ function serializeFilters(f: TimelineFilters): SerializedFilters {
     hiddenOperationCategories: Array.from(f.hiddenOperationCategories),
     errorsOnly: f.errorsOnly,
     showThinking: f.showThinking,
+    showTimestamps: f.showTimestamps,
     showBookkeeping: f.showBookkeeping,
     showSidechain: f.showSidechain,
     filePath: f.filePath,
@@ -144,6 +148,7 @@ function deserializeFilters(raw: unknown): TimelineFilters {
   }
   if (typeof r.errorsOnly === "boolean") out.errorsOnly = r.errorsOnly;
   if (typeof r.showThinking === "boolean") out.showThinking = r.showThinking;
+  if (typeof r.showTimestamps === "boolean") out.showTimestamps = r.showTimestamps;
   if (typeof r.showBookkeeping === "boolean") out.showBookkeeping = r.showBookkeeping;
   if (typeof r.showSidechain === "boolean") out.showSidechain = r.showSidechain;
   if (typeof r.filePath === "string") out.filePath = r.filePath;
@@ -193,6 +198,7 @@ interface TimelineControlsStore {
   toggleOperationCategory: (category: OperationCategory) => void;
   setErrorsOnly: (v: boolean) => void;
   setShowThinking: (v: boolean) => void;
+  setShowTimestamps: (v: boolean) => void;
   setShowBookkeeping: (v: boolean) => void;
   setShowSidechain: (v: boolean) => void;
   setFilePath: (v: string) => void;
@@ -282,6 +288,14 @@ export const useTimelineControlsStore = create<TimelineControlsStore>((set, get)
   setShowThinking(v) {
     set((state) => {
       const filters = { ...state.filters, showThinking: v };
+      persistFilters(filters);
+      return { filters };
+    });
+  },
+
+  setShowTimestamps(v) {
+    set((state) => {
+      const filters = { ...state.filters, showTimestamps: v };
       persistFilters(filters);
       return { filters };
     });

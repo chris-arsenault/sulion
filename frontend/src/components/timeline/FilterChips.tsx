@@ -29,6 +29,7 @@ interface Props {
   toggleOperationCategory: (category: OperationCategory) => void;
   setErrorsOnly: (v: boolean) => void;
   setShowThinking: (v: boolean) => void;
+  setShowTimestamps: (v: boolean) => void;
   setShowBookkeeping: (v: boolean) => void;
   setShowSidechain: (v: boolean) => void;
   setFilePath: (v: string) => void;
@@ -41,6 +42,7 @@ export function FilterChips({
   toggleOperationCategory,
   setErrorsOnly,
   setShowThinking,
+  setShowTimestamps,
   setShowBookkeeping,
   setShowSidechain,
   setFilePath,
@@ -52,6 +54,7 @@ export function FilterChips({
     filters.errorsOnly ||
     filters.filePath.length > 0 ||
     !filters.showThinking ||
+    !filters.showTimestamps ||
     filters.showBookkeeping ||
     filters.showSidechain;
 
@@ -62,6 +65,10 @@ export function FilterChips({
   const toggleThinking = useCallback(
     () => setShowThinking(!filters.showThinking),
     [filters.showThinking, setShowThinking],
+  );
+  const toggleTimestamps = useCallback(
+    () => setShowTimestamps(!filters.showTimestamps),
+    [filters.showTimestamps, setShowTimestamps],
   );
   const toggleBookkeeping = useCallback(
     () => setShowBookkeeping(!filters.showBookkeeping),
@@ -116,6 +123,11 @@ export function FilterChips({
           hidden={filters.hiddenSpeakers.has("tool_result")}
           toggle={toggleSpeaker}
           label="tool result"
+        />
+        <HideChip
+          hidden={!filters.showTimestamps}
+          onClick={toggleTimestamps}
+          label="timestamps"
         />
       </div>
 

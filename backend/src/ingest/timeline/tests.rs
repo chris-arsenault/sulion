@@ -54,6 +54,7 @@ impl MemDb {
                     .range((turn.turn_id, i64::MIN)..=(turn.turn_id, i64::MAX))
                     .map(|((_, offset), chunk)| TimelineItem {
                         offset: *offset,
+                        timestamp: None,
                         chunk: chunk.clone(),
                     })
                     .collect();

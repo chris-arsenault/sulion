@@ -5,11 +5,10 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::Context;
-use serde_json::Value;
 use uuid::Uuid;
 
 use crate::db::Pool;
-use crate::ingest::timeline::{TimelineAssistantItem, TimelineChunk, TimelineItem};
+use crate::ingest::timeline::{TimelineAssistantItem, TimelineChunk};
 
 use super::{
     apply_projection_filters, build_operations_by_turn, load_full_turns, load_projected_turn_row,
@@ -69,28 +68,8 @@ pub async fn load_timeline_turn_view(
     }
     let after = since.unwrap_or(i64::MIN);
 
-    let item_rows: Vec<(i64, Value)> = sqlx::query_as(
-        "SELECT byte_offset, body FROM timeline_items \
-          WHERE session_uuid = $1 AND turn_id = $2 AND byte_offset > $3 \
-          ORDER BY byte_offset",
-    )
-    .bind(session_uuid)
-    .bind(turn_id)
-    .bind(after)
-    .fetch_all(pool)
-    .await
-    .context("load turn items")?;
-    let mut items: Vec<TimelineItem> = item_rows
-        .into_iter()
-        .map(|(offset, body)| {
-            Ok(TimelineItem {
-                offset,
-                chunk: serde_json::from_value(body)?,
-            })
-        })
-        .collect::<anyhow::Result<_>>()
-        .context("decode turn items")?;
-    super::restore_legacy_assistant_order(pool, session_uuid, items.iter_mut()).await?;
+    let items =
+        super::items::load_turn_items(pool, session_uuid, turn_id, after, i64::MAX, None).await?;
 
     // Changed operations, linked ones, and any a new item refers to, so the
     // item's visibility can be decided.

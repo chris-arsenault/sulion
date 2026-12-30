@@ -284,3 +284,19 @@ test("opens sessions directly into the timeline-only mobile workspace", async ({
     promptFitsViewport: true,
   });
 });
+
+test("keeps large timestamps clear of the reader button on narrow screens", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.addInitScript(() => localStorage.setItem("sulion.timeline.font-scale.v1", "1.5"));
+  await gotoApp(page);
+  await page.getByRole("button", { name: "Open sessions drawer" }).tap();
+  await page.locator('[data-session-name="Atlas Claude"]').tap();
+  await page.getByTestId("turn-row").first().tap();
+  const timing = page.locator(".td__timing");
+  await expect(timing).toContainText("Last reply");
+  expect(await timing.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const fullScreen = page.getByRole("button", { name: "Full screen" });
+  await fullScreen.tap();
+  const reader = page.getByRole("dialog", { name: "Turn output" });
+  await expect(reader.locator(".td__message-time").first()).toContainText("+1.0s");
+});

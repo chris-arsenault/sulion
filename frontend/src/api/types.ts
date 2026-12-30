@@ -884,7 +884,7 @@ export type TimelineChunk =
 /** One visible event of a turn, keyed by its transcript byte offset. Items
  * are written once and never change; consecutive assistant items render as
  * one block (see `groupItems`). */
-export type TimelineItem = TimelineChunk & { offset: number };
+export type TimelineItem = TimelineChunk & { offset: number; timestamp?: string };
 
 export interface TimelineTurn {
   generation?: string;

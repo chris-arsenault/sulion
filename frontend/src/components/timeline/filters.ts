@@ -9,7 +9,7 @@
 //     means drop turns that don't have any error. Empty filePath means
 //     no constraint.
 //
-//   - showThinking / showBookkeeping / showSidechain: same "show" toggles
+//   - showThinking / showTimestamps / showBookkeeping / showSidechain: same "show" toggles
 //     from before — clearly named for their semantics.
 //
 // The state itself lives in the singleton `TimelineControlsStore` (state
@@ -34,6 +34,7 @@ export function useTimelineFilters(): {
   toggleOperationCategory: (category: OperationCategory) => void;
   setErrorsOnly: (v: boolean) => void;
   setShowThinking: (v: boolean) => void;
+  setShowTimestamps: (v: boolean) => void;
   setShowBookkeeping: (v: boolean) => void;
   setShowSidechain: (v: boolean) => void;
   setFilePath: (v: string) => void;
@@ -45,6 +46,7 @@ export function useTimelineFilters(): {
   const toggleOperationCategory = useTimelineControlsStore((s) => s.toggleOperationCategory);
   const setErrorsOnly = useTimelineControlsStore((s) => s.setErrorsOnly);
   const setShowThinking = useTimelineControlsStore((s) => s.setShowThinking);
+  const setShowTimestamps = useTimelineControlsStore((s) => s.setShowTimestamps);
   const setShowBookkeeping = useTimelineControlsStore((s) => s.setShowBookkeeping);
   const setShowSidechain = useTimelineControlsStore((s) => s.setShowSidechain);
   const setFilePath = useTimelineControlsStore((s) => s.setFilePath);
@@ -57,6 +59,7 @@ export function useTimelineFilters(): {
     toggleOperationCategory,
     setErrorsOnly,
     setShowThinking,
+    setShowTimestamps,
     setShowBookkeeping,
     setShowSidechain,
     setFilePath,

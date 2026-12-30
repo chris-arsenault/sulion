@@ -26,10 +26,8 @@ pub(super) fn apply_projection_filters(turn: &mut TimelineTurn, filters: &Projec
     turn.items = std::mem::take(&mut turn.items)
         .into_iter()
         .filter_map(|item| {
-            filter_chunk(item.chunk, &pair_by_id, filters).map(|chunk| TimelineItem {
-                offset: item.offset,
-                chunk,
-            })
+            filter_chunk(item.chunk, &pair_by_id, filters)
+                .map(|chunk| TimelineItem { chunk, ..item })
         })
         .collect();
 }
@@ -197,7 +195,11 @@ mod tests {
             },
         };
         let mut turn = turn_with_pair();
-        turn.items = vec![TimelineItem { offset: 0, chunk }];
+        turn.items = vec![TimelineItem {
+            timestamp: None,
+            offset: 0,
+            chunk,
+        }];
 
         let mut hidden = turn.clone();
         apply_projection_filters(&mut hidden, &ProjectionFilters::default());
@@ -224,6 +226,7 @@ mod tests {
         .into_iter()
         .enumerate()
         .map(|(offset, kind)| TimelineItem {
+            timestamp: None,
             offset: offset as i64,
             chunk: TimelineChunk::Generic {
                 label: kind.into(),
@@ -241,6 +244,7 @@ mod tests {
         })
         .collect();
         turn.items.push(TimelineItem {
+            timestamp: None,
             offset: 3,
             chunk: TimelineChunk::AgentMessage {
                 author: "/root/worker".into(),
@@ -307,7 +311,11 @@ mod tests {
             }
             let chunk = serde_json::from_value(body).unwrap();
             let mut shown = turn_with_pair();
-            shown.items.push(TimelineItem { offset: 1, chunk });
+            shown.items.push(TimelineItem {
+                timestamp: None,
+                offset: 1,
+                chunk,
+            });
             let mut hidden = shown.clone();
             apply_projection_filters(&mut hidden, &ProjectionFilters::default());
             assert_eq!(hidden.items.is_empty(), expected_meta, "{kind}");
@@ -334,7 +342,11 @@ mod tests {
             is_meta: false,
         };
         let mut turn = turn_with_pair();
-        turn.items = vec![TimelineItem { offset: 0, chunk }];
+        turn.items = vec![TimelineItem {
+            timestamp: None,
+            offset: 0,
+            chunk,
+        }];
 
         let mut hidden = turn.clone();
         apply_projection_filters(&mut hidden, &ProjectionFilters::default());

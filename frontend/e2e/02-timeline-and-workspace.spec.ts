@@ -17,7 +17,13 @@ test("walks timeline details, filters, hover cards, and file trace links", async
   await expect(page.getByLabel("Prompt actions")).toContainText("PROMPT_TIMELINE_SENTINEL");
 
   const output = timelinePane.getByTestId("turn-detail").locator(".td__text");
-  await expect(output.nth(0)).toHaveText("Inspecting src/lib.rs before editing.");
+  const timing = timelinePane.locator(".td__timing");
+  await expect(timing).toContainText("Duration 8.0s");
+  await expect(timing.locator("time").last()).toHaveAttribute("datetime", "2026-04-20T01:00:06Z");
+  const messageTime = output.nth(0).locator("time");
+  await expect(messageTime).toHaveAttribute("datetime", "2026-04-20T01:00:01Z");
+  await expect(messageTime).toContainText("+1.0s");
+  await expect(output.nth(0).locator(".md")).toHaveText("Inspecting src/lib.rs before editing.");
   await expect(output.nth(1)).toHaveText("Need to confirm the old implementation first.");
 
   // The filters live in the timeline settings flyout.
@@ -26,6 +32,13 @@ test("walks timeline details, filters, hover cards, and file trace links", async
   page.on("request", (request) => {
     if (new URL(request.url()).pathname.endsWith("/stream")) detailRequests.push(request.url());
   });
+  const timestamps = page.getByTestId("filter-chips").getByRole("button", { name: "timestamps" });
+  await timestamps.click();
+  await expect(output.locator("time")).toHaveCount(0);
+  await expect(timing).toContainText("Last reply");
+  await expect(output.nth(0)).toHaveText("Inspecting src/lib.rs before editing.");
+  await timestamps.click();
+  await expect(messageTime).toContainText("+1.0s");
   const assistant = page.getByTestId("filter-chips").getByRole("button", { name: "assistant", exact: true });
   const planRow = page.locator('[data-testid="tool-pair-row"][data-tool-type="sulion_plan"]');
   await expect(planRow).toContainText("phase set · phase 2 · completed");

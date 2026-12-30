@@ -211,7 +211,13 @@ Filter chips hide speakers, operation categories, and bookkeeping traffic;
 the **FILE** input selects turns that touched a path. The **Follow latest**
 down arrow beside **Timeline settings** selects the newest turn and stays
 blue while following. Selecting a turn in the list or grid turns it off.
-Turn detail shows available duration and token metrics alongside the content.
+
+The pinned header shows when the turn started, its recorded duration, and
+the time of the last assistant reply. Hover over either time for the date.
+Each assistant message shows local time and elapsed time since the turn
+started, such as `19:44:37 · +2m 19s`. Use **Timeline settings → Show →
+timestamps** to hide those lines and keep the pinned summary. Messages
+without a recorded time appear without a timestamp.
 
 ![Timeline turn](screenshots/03-timeline-turn.png)
 

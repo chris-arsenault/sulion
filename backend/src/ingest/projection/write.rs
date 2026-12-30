@@ -361,6 +361,7 @@ pub async fn store_turn_digests(
             .into_iter()
             .map(|(offset, body)| {
                 Ok(TimelineItem {
+                    timestamp: None,
                     offset,
                     chunk: serde_json::from_value(body)?,
                 })

@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::db::Pool;
-use crate::ingest::timeline::{TimelineChunk, TimelineItem, TimelineTurn};
+use crate::ingest::timeline::{TimelineItem, TimelineTurn};
 
 use super::{build_operations_by_turn, ProjectedOperationRow, ProjectedTouchRow};
 
@@ -227,19 +227,20 @@ pub async fn next(
     }
     let mut items = Vec::new();
     let operations = if !cursor.items_done {
-        let rows: Vec<(i64, Value)> = sqlx::query_as(
-            "SELECT byte_offset, body FROM timeline_items WHERE session_uuid = $1 AND turn_id = $2 \
-             AND byte_offset > $3 AND byte_offset <= $4 ORDER BY byte_offset LIMIT $5"
-        ).bind(session).bind(turn).bind(cursor.item_after).bind(cursor.through)
-            .bind(BATCH_SIZE).fetch_all(pool).await?;
-        cursor.items_done = rows.len() < BATCH_SIZE as usize;
-        for (offset, body) in rows {
-            let mut chunk: TimelineChunk = serde_json::from_value(body)?;
-            chunk.classify_bookkeeping();
-            items.push(TimelineItem { offset, chunk });
-            cursor.item_after = offset;
+        items = super::items::load_turn_items(
+            pool,
+            session,
+            turn,
+            cursor.item_after,
+            cursor.through.context("missing stream checkpoint")?,
+            Some(BATCH_SIZE),
+        )
+        .await?;
+        cursor.items_done = items.len() < BATCH_SIZE as usize;
+        for item in &mut items {
+            item.chunk.classify_bookkeeping();
+            cursor.item_after = item.offset;
         }
-        super::restore_legacy_assistant_order(pool, session, items.iter_mut()).await?;
         let references: Vec<_> = items
             .iter()
             .flat_map(|i| super::view::chunk_pair_ids(&i.chunk))

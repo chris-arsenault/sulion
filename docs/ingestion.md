@@ -53,7 +53,9 @@ replaced transcript does, mark the session for rebuild: its projection is
 emptied and replayed through the same reducer. The row lock makes each batch
 the single writer, whichever process runs it.
 
-Turn detail is served from `timeline_items` and `timeline_operations`. The
+Turn detail is served from `timeline_items` and `timeline_operations`. Item
+reads join `events` by session and byte offset for the original timestamp.
+An item without a matching event keeps its place and omits the timestamp. The
 response carries `through`, the session's cursor when the read began; an open
 view reads a turn once and then asks for `since=<through>`, which returns the
 items at later offsets and the operations with a later `changed_at`. The

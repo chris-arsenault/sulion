@@ -519,6 +519,44 @@ describe("TurnDetail", () => {
     expect(document.querySelectorAll(".td__tool-body")).toHaveLength(1);
   });
 
+  it("keeps one time per reply and excludes later tools and thinking from the last reply", () => {
+    const first = "2025-01-01T00:00:03Z";
+    const last = "2025-01-01T00:01:05Z";
+    const turn = makeTurn({
+      end_timestamp: "2025-01-01T00:02:00Z", duration_ms: 120_000,
+      items: [
+        { offset: 1, timestamp: first, ...assistantChunk(assistantItems("one", "two")) },
+        { offset: 2, timestamp: last, ...assistantChunk(assistantItems("three")) },
+        { offset: 3, timestamp: "2025-01-01T00:01:20Z", ...assistantChunk([], ["thinking"]) },
+        { offset: 4, timestamp: "2025-01-01T00:02:00Z", ...toolChunk("t1") },
+      ],
+      tool_pairs: [makePair()],
+    });
+    render(<TurnDetail turn={turn} showThinking />);
+    const clocks = screen.getByTestId("turn-detail").querySelectorAll("time");
+    expect(Array.from(clocks, (clock) => clock.dateTime)).toEqual([first, last]);
+    expect(screen.getByText(/Last reply/).querySelector("time")?.dateTime).toBe(last);
+    expect(screen.getByText("2m")).toBeDefined();
+    expect(clocks[0].textContent).toMatch(/\d{2}:\d{2}:\d{2} · \+3\.0s$/);
+    expect(clocks[1].textContent).toContain("+1m 05s");
+    expect(screen.getByText("three").closest(".td__text")?.firstChild).toBe(clocks[1]);
+  });
+
+  it("keeps replies without usable times and never shows a negative offset", () => {
+    const turn = makeTurn({
+      items: [
+        { offset: 1, ...assistantChunk(assistantItems("missing")) },
+        { offset: 2, timestamp: "invalid", ...assistantChunk(assistantItems("invalid")) },
+        { offset: 3, timestamp: "2024-12-31T23:59:59Z", ...assistantChunk(assistantItems("early")) },
+      ],
+    });
+    render(<TurnDetail turn={turn} showThinking />);
+    const detail = screen.getByTestId("turn-detail");
+    expect(detail.querySelectorAll("time")).toHaveLength(1);
+    expect(detail.querySelector("time")?.textContent).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+    expect(detail.querySelectorAll(".md")).toHaveLength(3);
+  });
+
   it("shows duration and token usage in the header", () => {
     renderWithContextMenu(
       <TurnDetail
@@ -530,7 +568,7 @@ describe("TurnDetail", () => {
         showThinking={true}
       />,
     );
-    expect(screen.getByText("1m35s")).toBeDefined();
+    expect(screen.getByText("1m 35s")).toBeDefined();
     expect(screen.getByText(/↑12\.3k ↓/)).toBeDefined();
   });
 

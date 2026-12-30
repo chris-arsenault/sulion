@@ -81,7 +81,7 @@ async fn retained_thinking_recovers_its_position_in_turn_detail_and_streams() {
     let pool = &h.state.pool;
     sqlx::query(
         "INSERT INTO events (session_uuid, byte_offset, timestamp, kind, speaker) \
-        VALUES ($1, 1, NOW(), 'assistant', 'assistant')",
+        VALUES ($1, 1, '2026-05-01T12:34:56Z', 'assistant', 'assistant')",
     )
     .bind(session)
     .execute(pool)
@@ -121,6 +121,10 @@ async fn retained_thinking_recovers_its_position_in_turn_detail_and_streams() {
         serde_json::to_value(&view.turn.items[0]).unwrap()["items"],
         expected
     );
+    assert_eq!(
+        serde_json::to_value(&view.turn.items[0]).unwrap()["timestamp"],
+        "2026-05-01T12:34:56Z"
+    );
     assert!(!view.turn.markdown.contains("progress"));
 
     let cursor = start(&h, session, None).await;
@@ -131,6 +135,7 @@ async fn retained_thinking_recovers_its_position_in_turn_detail_and_streams() {
         panic!("expected batch");
     };
     assert_eq!(serde_json::to_value(&items[0]).unwrap()["items"], expected);
+    assert_eq!(items[0].timestamp, view.turn.items[0].timestamp);
     assert_eq!(operations[0]["id"], "tool");
 }
 
@@ -146,6 +151,7 @@ async fn bounded_turn_batches_resume_and_deliver_late_results() {
         panic!("batch")
     };
     assert_eq!(items.len(), 64);
+    assert!(items.iter().all(|item| item.timestamp.is_none()));
     assert_eq!(
         cursor.since, -1,
         "partial reads must not advance synchronization"

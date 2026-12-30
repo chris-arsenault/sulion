@@ -1,7 +1,11 @@
 import type { TimelineAssistantItem, TimelineChunk, TimelineItem } from "../../api/types";
 
 /** A rendered block of a turn: an item, or the row of one tool call. */
-export type TurnBlock = TimelineChunk | { kind: "tool"; pair_id: string };
+export type AssistantPart = TimelineAssistantItem & { timestamp?: string };
+export type TurnBlock =
+  | (Exclude<TimelineChunk, { kind: "assistant" }> & { timestamp?: string })
+  | { kind: "assistant"; items: AssistantPart[] }
+  | { kind: "tool"; pair_id: string };
 
 const blockKeys = new WeakMap<TurnBlock, string>();
 const MAX_ASSISTANT_ITEMS = 64;
@@ -38,7 +42,7 @@ export function groupItems(items: TimelineItem[]): TurnBlock[] {
 /** Group consecutive prose, closing it at tool calls and at the event limit. */
 function groupItemsWithTail(items: TimelineItem[]) {
   const blocks: TurnBlock[] = [];
-  let parts: TimelineAssistantItem[] = [];
+  let parts: AssistantPart[] = [];
   let calls: string[] = [];
   let openKey = "";
   let openStart = 0;
@@ -58,21 +62,28 @@ function groupItemsWithTail(items: TimelineItem[]) {
     if (item.kind !== "assistant") {
       close();
       const { offset: _offset, ...chunk } = item;
-      blockKeys.set(chunk as TurnBlock, `item:${_offset}`);
-      blocks.push(chunk as TimelineChunk);
+      blockKeys.set(chunk, `item:${_offset}`);
+      blocks.push(chunk);
       continue;
     }
     const entries = item.thinking?.length
       ? [...item.thinking.map((text) => ({ kind: "thinking" as const, text })), ...item.items]
       : item.items;
     let hadCalls = false;
+    let timestamp = item.timestamp;
     for (const [partIndex, entry] of entries.entries()) {
       if (entry.kind !== "tool" && calls.length > 0) close();
       if (parts.length === 0) {
         openStart = index;
         openKey = `item:${item.offset}:${partIndex}`;
       }
-      parts.push(entry);
+      // Multiple text parts can belong to a single message.
+      if (entry.kind === "text" && timestamp) {
+        parts.push({ ...entry, timestamp });
+        timestamp = undefined;
+      } else {
+        parts.push(entry);
+      }
       if (entry.kind === "tool") {
         calls.push(entry.pair_id);
         hadCalls = true;
