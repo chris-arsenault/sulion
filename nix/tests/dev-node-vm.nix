@@ -248,5 +248,21 @@ pkgs.testers.runNixOSTest {
     machine.succeed(
       "systemctl cat sulion-stack.service | grep -F 'X-RestartIfChanged=false'"
     )
+
+    with subtest("A bootstrap restart during host activation leaves the updater running"):
+        machine.succeed("systemctl stop sulion-node-update.timer sulion-node-update.service")
+        machine.succeed("systemctl stop sulion-node-bootstrap.service")
+        # Keep the real unit dependencies and simulate the switch inside ExecStart.
+        machine.succeed("mkdir -p /run/systemd/system/sulion-node-update.service.d")
+        machine.succeed(
+            "printf '%s\\n' '[Service]' 'ExecStart=' "
+            "'ExecStart=${pkgs.systemd}/bin/systemctl is-active sulion-node-bootstrap.service' "
+            "'ExecStart=${pkgs.systemd}/bin/systemctl restart sulion-node-bootstrap.service' "
+            "'ExecStart=${pkgs.coreutils}/bin/touch /run/update-finished' "
+            "> /run/systemd/system/sulion-node-update.service.d/test.conf"
+        )
+        machine.succeed("systemctl daemon-reload")
+        machine.succeed("systemctl start sulion-node-update.service", timeout=30)
+        machine.succeed("test -e /run/update-finished")
   '';
 }

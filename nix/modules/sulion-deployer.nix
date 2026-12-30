@@ -111,10 +111,19 @@ let
       pkgs.git
       pkgs.nix
       pkgs.gnused
+      pkgs.systemd
       nodeDeploy
     ];
     text = ''
       env_file=${lib.escapeShellArg cfg.bootstrapEnvFile}
+      check_bootstrap() {
+        if ! systemctl is-active --quiet sulion-node-bootstrap.service || [[ ! -s "$env_file" ]]; then
+          echo "Sulion node bootstrap failed or did not produce $env_file" >&2
+          exit 1
+        fi
+      }
+      check_bootstrap
+
       release="$(
         git ls-remote --exit-code \
           ${lib.escapeShellArg cfg.releaseRepository} \
@@ -156,6 +165,8 @@ let
           fi
           nix-env --profile /nix/var/nix/profiles/system --set "$next"
           "$next/bin/switch-to-configuration" boot
+          # A failed bootstrap can leave the previous controller URL on disk.
+          check_bootstrap
         else
           echo "Host activation failed (status $rc); restoring $previous" >&2
           "$previous/bin/switch-to-configuration" test || true
@@ -382,11 +393,13 @@ in
 
     systemd.services.sulion-node-update = {
       description = "Poll and deploy the current Sulion node release";
-      requires = [
-        "docker.service"
+      requires = [ "docker.service" ];
+      # Activation can stop bootstrap while replacing its configuration.
+      # Requires would stop the updater in the middle of that same switch.
+      wants = [
+        "network-online.target"
         "sulion-node-bootstrap.service"
       ];
-      wants = [ "network-online.target" ];
       after = [
         "docker.service"
         "network-online.target"

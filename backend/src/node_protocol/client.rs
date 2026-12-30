@@ -18,6 +18,7 @@ use super::model::{
     NodeWireMessage,
 };
 use super::pin::{ControlPin, PinOutcome};
+use super::tls::{ConnectionPhase, TlsPin};
 use super::{
     heartbeat_envelope, NodeHello, NodeProtocolError, WireEnvelope, NODE_PROTOCOL_VERSION,
 };
@@ -150,13 +151,14 @@ pub async fn await_runtime_config(
 /// and, for TLS connections, the DER of the certificate the server presented.
 async fn connect_control(
     url: &str,
+    phase: ConnectionPhase,
 ) -> anyhow::Result<(
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
     Option<Vec<u8>>,
 )> {
     if url.starts_with("wss://") {
-        let pin = super::tls::TlsPin::from_env();
-        let (verifier, seen) = super::tls::PinnedServerVerifier::new(pin.pinned());
+        let pinned = TlsPin::from_env().pinned(phase)?;
+        let (verifier, seen) = super::tls::PinnedServerVerifier::new(pinned);
         let connector =
             tokio_tungstenite::Connector::Rustls(Arc::new(super::tls::client_config(verifier)?));
         let (socket, _) =
@@ -171,7 +173,7 @@ async fn connect_control(
 }
 
 /// Confirms the TLS certificate this connection actually used is the one the
-/// control identity signed for, and pins it on first pairing.
+/// control identity signed for.
 ///
 /// This is what makes first TLS contact safe once the Ed25519 identity is
 /// known, and what makes every later contact refuse a substituted certificate
@@ -179,7 +181,6 @@ async fn connect_control(
 fn verify_tls_binding(
     seen_cert: Option<&[u8]>,
     proof: Option<&super::model::ControlHelloProof>,
-    can_persist: bool,
 ) -> anyhow::Result<()> {
     let Some(seen) = seen_cert else {
         // Plain ws://: permitted only where the client already allows an
@@ -201,15 +202,6 @@ fn verify_tls_binding(
             "TLS connection with no identity proof; certificate is trust-on-first-use only"
         ),
     }
-    let pin = super::tls::TlsPin::from_env();
-    if pin.pinned().is_none() && can_persist {
-        pin.record(seen)?;
-        tracing::info!(
-            digest = %seen_digest,
-            path = %pin.path().display(),
-            "pinned the control plane's TLS certificate",
-        );
-    }
     Ok(())
 }
 
@@ -218,7 +210,8 @@ async fn enroll_once(
     key: &Ed25519KeyPair,
     boot_id: Uuid,
 ) -> anyhow::Result<EnrollOutcome> {
-    let (socket, seen_cert) = connect_control(&config.control_url).await?;
+    let (socket, seen_cert) =
+        connect_control(&config.control_url, ConnectionPhase::Enrollment).await?;
     let (mut sink, mut source) = socket.split();
     let challenge = receive_challenge(&mut source).await?;
     if challenge.protocol_version != NODE_PROTOCOL_VERSION {
@@ -274,11 +267,10 @@ async fn enroll_once(
     // The identity is established; now bind the encrypted transport to it.
     // Enrollment runs as root, so this is also where the certificate pin and
     // its runtime copy are written.
-    verify_tls_binding(
-        seen_cert.as_deref(),
-        acknowledgment.control_proof.as_ref(),
-        true,
-    )?;
+    verify_tls_binding(seen_cert.as_deref(), acknowledgment.control_proof.as_ref())?;
+    if let Some(seen) = seen_cert {
+        TlsPin::from_env().record(&seen)?;
+    }
     let mut fragments = FragmentAssembler::default();
     let deadline = tokio::time::Instant::now() + CONFIG_WAIT;
     loop {
@@ -340,7 +332,8 @@ async fn connect_once(
     key: Arc<Ed25519KeyPair>,
     projects: &mut mpsc::Receiver<crate::project::Call>,
 ) -> anyhow::Result<()> {
-    let (socket, seen_cert) = connect_control(&config.control_url).await?;
+    let (socket, seen_cert) =
+        connect_control(&config.control_url, ConnectionPhase::Runtime).await?;
     let (mut sink, mut source) = socket.split();
     let challenge = receive_challenge(&mut source).await?;
     if challenge.protocol_version != NODE_PROTOCOL_VERSION {
@@ -372,11 +365,7 @@ async fn connect_once(
     // dropped privileges, so it verifies but never writes pins.
     let pin = ControlPin::from_env();
     pin.verify(acknowledgment.control_proof.as_ref(), &challenge, &hello)?;
-    verify_tls_binding(
-        seen_cert.as_deref(),
-        acknowledgment.control_proof.as_ref(),
-        false,
-    )?;
+    verify_tls_binding(seen_cert.as_deref(), acknowledgment.control_proof.as_ref())?;
     tracing::info!(
         node_id = %runtime.node_id(),
         boot_id = %runtime.boot_id(),
