@@ -125,8 +125,9 @@ root via `SULION_CONTROL_TLS_CA` (a world-readable copy at
 reaches the public hostname**, and `make validate-deploy` fails if any value
 in the node's environment does.
 
-Recovering from a legitimately reissued certificate is the same deliberate act
-as the identity pin: delete both pin files and approve the node again.
+Enrollment reads the root-owned TLS pin and refreshes the runtime copy after
+verifying the handshake. Only the unprivileged reconnect path falls back to
+the runtime copy. It can survive container replacement on the shared volume.
 
 Connecting directly is what makes the boundary checkable: the backend sees each
 node's real address and refuses any source outside `SULION_NODE_LAN_CIDR`
@@ -154,11 +155,14 @@ installed by hand at that point. The pin lives at
 `/var/lib/sulion-node/control-key.pub`, root-owned, and survives container
 replacement, release upgrades, and `nixos-rebuild`.
 
-Recovering from a legitimately replaced control plane is deliberate:
+For a planned control replacement or certificate rotation, first verify the
+new controller and confirm the running node's `SULION_NODE_CONTROL_URL` points
+to it. On the enclave, clear both host pins and restart the node to run
+enrollment again. Approve the expected node fingerprint if prompted.
 
 ```bash
-sudo rm /var/lib/sulion/node/control-key.pub
-sudo systemctl reload sulion-stack.service
+sudo rm -f /var/lib/sulion/node/control-key.pub /var/lib/sulion/node/control-tls.pem
+sudo docker restart sulion-node
 ```
 
 The control identity itself lives in the `control_identity` table, so it

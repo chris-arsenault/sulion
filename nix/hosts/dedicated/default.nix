@@ -63,6 +63,11 @@
     deployer = {
       enable = true;
       startAtBoot = true;
+      # Temporary Phase 3 TrueNAS -> NixOS migration control plane on EC2.
+      # Revert to defaults (192.168.66.3:30081) once NixOS NAS is live.
+      controlUrl = "wss://10.42.20.145:30081/ws/nodes";
+      secretBrokerUrl = "https://10.42.20.145:30081/broker";
+      retrievalUrl = "https://10.42.20.145:30081/retrieval";
     };
   };
 

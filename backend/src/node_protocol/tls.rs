@@ -180,10 +180,14 @@ fn generate_with_ca(sans: &str, ca: bool) -> Result<(String, String), NodeProtoc
     Ok((cert.pem(), key_pair.serialize_pem()))
 }
 
-/// The node's record of which certificate it trusts, plus the certificate the
-/// live handshake actually presented.
+pub(super) enum ConnectionPhase {
+    Enrollment,
+    Runtime,
+}
+
 pub struct TlsPin {
     path: PathBuf,
+    runtime_path: PathBuf,
 }
 
 impl TlsPin {
@@ -193,6 +197,7 @@ impl TlsPin {
                 std::env::var(TLS_PIN_PATH_ENV)
                     .unwrap_or_else(|_| DEFAULT_TLS_PIN_PATH.to_string()),
             ),
+            runtime_path: PathBuf::from(RUNTIME_CA_PATH),
         }
     }
 
@@ -200,27 +205,48 @@ impl TlsPin {
         &self.path
     }
 
-    /// The pinned certificate. Falls back to the runtime copy, which the
-    /// unprivileged steady-state process can read after the root-owned pin
-    /// directory becomes inaccessible to it.
-    pub fn pinned(&self) -> Option<CertificateDer<'static>> {
-        for path in [self.path.as_path(), Path::new(RUNTIME_CA_PATH)] {
-            if let Ok(pem) = std::fs::read(path) {
-                if let Some(Ok(cert)) = rustls_pemfile::certs(&mut pem.as_slice()).next() {
-                    return Some(cert);
+    /// Only enrollment can establish trust. The shared runtime volume can
+    /// still contain the previous controller's certificate after a rotation.
+    pub(super) fn pinned(
+        &self,
+        phase: ConnectionPhase,
+    ) -> anyhow::Result<Option<CertificateDer<'static>>> {
+        use std::io::ErrorKind;
+
+        let pem = match std::fs::read(&self.path) {
+            Ok(pem) => pem,
+            Err(error) => match (phase, error.kind()) {
+                (ConnectionPhase::Enrollment, ErrorKind::NotFound) => return Ok(None),
+                (ConnectionPhase::Runtime, ErrorKind::PermissionDenied | ErrorKind::NotFound) => {
+                    std::fs::read(&self.runtime_path)?
                 }
-            }
-        }
-        None
+                _ => return Err(error.into()),
+            },
+        };
+        let cert = rustls_pemfile::certs(&mut pem.as_slice())
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("control TLS pin contains no certificate"))??;
+        Ok(Some(cert))
     }
 
-    /// Records the pinned certificate and writes the world-readable runtime
-    /// copy for PTY tools. Called while the node still runs as root.
+    /// Refresh the runtime copy even if a previous attempt only managed to
+    /// persist the host pin. Never replace a different host pin.
     pub fn record(&self, der: &[u8]) -> anyhow::Result<()> {
         let pem = pem_encode(der);
-        write_atomic(&self.path, pem.as_bytes(), 0o600)?;
-        write_atomic(Path::new(RUNTIME_CA_PATH), pem.as_bytes(), 0o644)?;
-        Ok(())
+        if let Some(pinned) = self.pinned(ConnectionPhase::Enrollment)? {
+            anyhow::ensure!(
+                pinned.as_ref() == der,
+                "control TLS pin changed during enrollment"
+            );
+        } else {
+            write_atomic(&self.path, pem.as_bytes(), 0o600)?;
+            tracing::info!(
+                digest = %cert_digest(der),
+                path = %self.path.display(),
+                "pinned the control plane's TLS certificate",
+            );
+        }
+        write_atomic(&self.runtime_path, pem.as_bytes(), 0o644)
     }
 }
 
@@ -463,18 +489,63 @@ mod tests {
         assert!(seen.lock().unwrap().is_some());
     }
 
+    fn test_pin(directory: &Path) -> TlsPin {
+        TlsPin {
+            path: directory.join("node/control-tls.pem"),
+            runtime_path: directory.join("run/control-tls.pem"),
+        }
+    }
+
     #[test]
-    fn recording_a_pin_writes_valid_pem() {
+    fn enrollment_ignores_a_stale_runtime_copy_after_host_pin_removal() {
         let directory = tempfile::tempdir().expect("tempdir");
+        let pin = test_pin(directory.path());
+        let old = minted();
+        let new = minted();
+        pin.record(&old.cert_der).unwrap();
+        std::fs::remove_file(pin.path()).unwrap();
+
+        assert_eq!(
+            pin.pinned(ConnectionPhase::Runtime).unwrap(),
+            Some(old.cert_der)
+        );
+        assert_eq!(pin.pinned(ConnectionPhase::Enrollment).unwrap(), None);
+
+        pin.record(&new.cert_der).unwrap();
+        assert_eq!(
+            pin.pinned(ConnectionPhase::Enrollment).unwrap(),
+            Some(new.cert_der.clone())
+        );
+        std::fs::remove_file(pin.path()).unwrap();
+        assert_eq!(
+            pin.pinned(ConnectionPhase::Runtime).unwrap(),
+            Some(new.cert_der)
+        );
+    }
+
+    #[test]
+    fn enrollment_repairs_the_runtime_copy_without_replacing_a_host_pin() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let pin = test_pin(directory.path());
         let tls = minted();
-        let pem = pem_encode(tls.cert_der.as_ref());
-        let path = directory.path().join("control-tls.pem");
-        write_atomic(&path, pem.as_bytes(), 0o600).expect("write");
-        let read = std::fs::read(&path).expect("read");
-        let cert = rustls_pemfile::certs(&mut read.as_slice())
-            .next()
-            .expect("one cert")
-            .expect("valid cert");
-        assert_eq!(cert.as_ref(), tls.cert_der.as_ref());
+        let other = minted();
+        pin.record(&tls.cert_der).unwrap();
+        std::fs::write(&pin.runtime_path, other.cert_pem).unwrap();
+        pin.record(&other.cert_der)
+            .expect_err("must keep the host pin");
+        pin.record(&tls.cert_der).unwrap();
+        assert_eq!(
+            std::fs::read(pin.path()).unwrap(),
+            std::fs::read(&pin.runtime_path).unwrap()
+        );
+    }
+
+    #[test]
+    fn invalid_host_pin_cannot_trigger_first_pairing() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let pin = test_pin(directory.path());
+        pin.record(&minted().cert_der).unwrap();
+        std::fs::write(pin.path(), b"corrupt").unwrap();
+        assert!(pin.pinned(ConnectionPhase::Enrollment).is_err());
     }
 }
