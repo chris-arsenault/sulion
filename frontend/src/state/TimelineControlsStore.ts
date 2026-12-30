@@ -320,9 +320,11 @@ export const useTimelineControlsStore = create<TimelineControlsStore>((set, get)
   },
 
   resetFilters() {
-    const filters = cloneDefaultFilters();
-    persistFilters(filters);
-    set({ filters });
+    set((state) => {
+      const filters = { ...cloneDefaultFilters(), followLatest: state.filters.followLatest };
+      persistFilters(filters);
+      return { filters };
+    });
   },
 }));
 

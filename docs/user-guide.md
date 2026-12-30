@@ -208,9 +208,10 @@ every open timeline and persist across reloads; terminal text size is separate.
 ![Timeline settings](screenshots/18-timeline-settings.png)
 
 Filter chips hide speakers, operation categories, and bookkeeping traffic;
-the **FILE** input selects turns that touched a path. **Follow latest** tracks
-new work; selecting an older turn turns it off so reading stays put. Turn
-detail shows available duration and token metrics alongside the content.
+the **FILE** input selects turns that touched a path. The **Follow latest**
+down arrow beside **Timeline settings** selects the newest turn and stays
+blue while following. Selecting a turn in the list or grid turns it off.
+Turn detail shows available duration and token metrics alongside the content.
 
 ![Timeline turn](screenshots/03-timeline-turn.png)
 

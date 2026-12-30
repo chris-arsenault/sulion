@@ -469,7 +469,9 @@
     min-width: 0;
   }
 
+  .timeline-prompt__toolbar .timeline-prompt__button--icon,
   .timeline-prompt__button--icon {
+    min-height: 44px;
     width: 44px;
   }
 

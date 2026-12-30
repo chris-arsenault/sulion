@@ -8,7 +8,12 @@ test("walks timeline details, filters, hover cards, and file trace links", async
 
   const timelinePane = visibleTimelinePane(page);
   const firstTurn = timelinePane.getByTestId("turn-row").first();
+  const follow = timelinePane.getByRole("button", { name: "Follow latest turn" });
+  await follow.click();
+  await expect(follow).toHaveAttribute("aria-pressed", "true");
+  await expect(firstTurn).toHaveAttribute("aria-pressed", "true");
   await firstTurn.click();
+  await expect(follow).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByLabel("Prompt actions")).toContainText("PROMPT_TIMELINE_SENTINEL");
 
   const output = timelinePane.getByTestId("turn-detail").locator(".td__text");

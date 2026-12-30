@@ -2,6 +2,7 @@ import type { ComponentType, SVGProps } from "react";
 import {
   Activity,
   AlertTriangle,
+  ArrowDownToLine,
   ArrowLeft,
   ArrowRight,
   Bell,
@@ -67,6 +68,7 @@ const REGISTRY = {
   // Lucide — generic verbs/nouns
   activity: Activity,
   "alert-triangle": AlertTriangle,
+  "arrow-down-to-line": ArrowDownToLine,
   "arrow-left": ArrowLeft,
   "arrow-right": ArrowRight,
   bell: Bell,

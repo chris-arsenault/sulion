@@ -23,12 +23,6 @@ const THINKING_LABEL = (
   </>
 );
 
-const FOLLOW_LATEST_LABEL = (
-  <>
-    <Icon name="activity" size={12} /> follow latest
-  </>
-);
-
 interface Props {
   filters: TimelineFilters;
   toggleSpeaker: (s: "user" | "assistant" | "tool_result") => void;
@@ -38,7 +32,6 @@ interface Props {
   setShowBookkeeping: (v: boolean) => void;
   setShowSidechain: (v: boolean) => void;
   setFilePath: (v: string) => void;
-  setFollowLatest: (v: boolean) => void;
   reset: () => void;
 }
 
@@ -51,7 +44,6 @@ export function FilterChips({
   setShowBookkeeping,
   setShowSidechain,
   setFilePath,
-  setFollowLatest,
   reset,
 }: Props) {
   const hasAnythingHidden =
@@ -78,10 +70,6 @@ export function FilterChips({
   const toggleSidechain = useCallback(
     () => setShowSidechain(!filters.showSidechain),
     [filters.showSidechain, setShowSidechain],
-  );
-  const toggleFollowLatest = useCallback(
-    () => setFollowLatest(!filters.followLatest),
-    [filters.followLatest, setFollowLatest],
   );
   // The file-path filter is served by the backend, so a fetch fires on
   // every value change. Type locally, publish after a quiet pause.
@@ -144,12 +132,6 @@ export function FilterChips({
       </div>
 
       <div className="fc__group">
-        <IncludeChip
-          active={filters.followLatest}
-          onClick={toggleFollowLatest}
-          label={FOLLOW_LATEST_LABEL}
-          ariaLabel="follow latest turn"
-        />
         <IncludeChip
           active={filters.errorsOnly}
           onClick={toggleErrorsOnly}

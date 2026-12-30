@@ -951,9 +951,6 @@ function sendLabel(sending: boolean, override: boolean, midTurn: boolean): strin
   return midTurn ? "Steer" : "Send";
 }
 
-/** Trigger row for the two flyouts relocated out of the timeline header:
- * the singleton settings panel (always available) and the turn grid
- * (only when nav mode is "grid" and there's something to navigate). */
 function PromptBarToolbar({
   turns,
   selectedTurnKey,
@@ -974,6 +971,8 @@ function PromptBarToolbar({
   const toggleGridFlyout = useCallback(() => {
     setOpenFlyout((prev) => (prev === "grid" ? null : "grid"));
   }, []);
+  const { filters: { followLatest }, setFollowLatest } = useTimelineFilters();
+  const toggleFollow = useCallback(() => setFollowLatest(!followLatest), [followLatest, setFollowLatest]);
   const showGridTrigger = turnNavMode === "grid" && turns.length > 0;
   useEffect(() => {
     if (!showGridTrigger) setOpenFlyout((prev) => (prev === "grid" ? null : prev));
@@ -982,6 +981,17 @@ function PromptBarToolbar({
   return (
     <>
       <div className="timeline-prompt__toolbar">
+        <Tooltip label={followLatest ? "Stop following the latest turn" : "Follow latest turn"}>
+          <button
+            type="button"
+            className="timeline-prompt__button timeline-prompt__button--icon"
+            onClick={toggleFollow}
+            aria-label="Follow latest turn"
+            aria-pressed={followLatest}
+          >
+            <Icon name="arrow-down-to-line" size={14} />
+          </button>
+        </Tooltip>
         <Tooltip label="Timeline settings">
           <button
             ref={settingsTriggerRef}

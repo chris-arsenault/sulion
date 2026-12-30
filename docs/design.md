@@ -106,7 +106,8 @@ desktop preference.
 
 Timeline settings open from the prompt-bar toolbar: shared filters, text size,
 and list/grid/hidden turn navigation. Grid mode exposes a separate turn-grid
-flyout. These preferences apply to all timelines; selected turns and open
+flyout. The Follow latest arrow beside settings uses the same pressed color.
+These preferences apply to all timelines. Selected turns and open
 flyouts remain local. Flyouts use anchor positioning on wider screens and a
 bottom sheet on narrow screens. Terminal text size is independent.
 

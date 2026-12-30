@@ -115,8 +115,9 @@ moves panes or becomes hidden. See [architecture](architecture.md#frontend-shape
 Filters, including file path and follow-latest, navigation mode (`list`, `grid`,
 `hidden`), and timeline font scale live in `TimelineControlsStore`. Changing
 them in one timeline immediately changes every open timeline and persists the
-preference. The settings flyout above the prompt input edits that singleton;
-grid navigation has its own flyout. Flyout visibility and the selected turn
+preference. The Follow latest arrow beside the settings button edits that
+same singleton. Resetting content filters leaves following unchanged.
+Grid navigation has its own flyout. Flyout visibility and the selected turn
 remain local to the timeline. Terminal text size remains a separate control.
 
 `DisplayStore` owns desktop layout preferences. `displayPolicy.ts` derives

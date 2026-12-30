@@ -1122,6 +1122,33 @@ describe("TimelinePane", () => {
     expect(urls[0]).toMatch(/\/api\/repos\/alpha\/timeline/);
   });
 
+  it("follows from the toolbar until a turn is selected manually", async () => {
+    const first = timelinePayload().turns[0]!;
+    const latest = { ...first, id: 2, turn_key: "second", user_prompt_text: "latest", preview: "latest" };
+    stubFetch(() => new Response(timelineBody({ turns: [first, latest] })));
+    useDisplay.setState({ mode: "timeline" });
+    useTimelineControlsStore.setState({ turnNavMode: "grid" });
+    const user = userEvent.setup();
+    render(<TimelinePane sessionId="abc" />);
+    const grid = await screen.findByRole("button", { name: "Turn grid" });
+    const follow = within(grid.parentElement!).getByRole("button", { name: "Follow latest turn" });
+    expect(follow.getAttribute("aria-pressed")).toBe("false");
+    await user.click(follow);
+    expect(follow.getAttribute("aria-pressed")).toBe("true");
+    await screen.findByText("latest");
+    await user.click(screen.getByRole("button", { name: "Timeline settings" }));
+    const settings = within(screen.getByRole("dialog"));
+    expect(settings.queryByRole("button", { name: /follow latest/i })).toBeNull();
+    await user.click(settings.getByRole("button", { name: "assistant" }));
+    await user.click(settings.getByRole("button", { name: "Show all" }));
+    expect(follow.getAttribute("aria-pressed")).toBe("true");
+    await user.click(screen.getByRole("button", { name: "Close timeline settings" }));
+    await user.click(grid);
+    await user.click(screen.getByRole("button", { name: /hello/ }));
+    expect(follow.getAttribute("aria-pressed")).toBe("false");
+    await screen.findByText("hello");
+  });
+
   it("adjusts timeline text size without changing the pane layout tokens", async () => {
     stubFetch(() => new Response(timelineBody(), {
       status: 200,
