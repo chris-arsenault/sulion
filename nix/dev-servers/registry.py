@@ -118,7 +118,7 @@ class Registry:
         if same and not request.get("dup"):
             send(writer, {"existing": True, "server": same})
             return None
-        if request.get("dup"):
+        if existing and request.get("dup"):
             used = {r["name"] for r in self.rows.values()}
             i = 2
             while True:

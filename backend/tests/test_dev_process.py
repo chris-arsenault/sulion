@@ -195,6 +195,171 @@ class DevProcess(unittest.TestCase):
         self.control("stop", "demo-2")
         eventually(lambda: self.control("list")["servers"] == [])
 
+    def test_dup_uses_first_available_hostname(self):
+        self.assertEqual(self.register("--dup")["server"]["name"], "demo")
+        self.assertEqual(self.register("--dup")["server"]["name"], "demo-2")
+        self.assertEqual(self.register("--dup")["server"]["name"], "demo-3")
+        self.control("stop")
+        eventually(lambda: len(self.control("list")["servers"]) == 2)
+        self.assertEqual(self.register("--dup")["server"]["name"], "demo")
+
+    def test_agent_listeners_are_never_probed_or_attached(self):
+        # Use real sockets and argv[0] aliases without starting actual agents.
+        code = """from http.server import HTTPServer, BaseHTTPRequestHandler
+from pathlib import Path
+import sys
+class Handler(BaseHTTPRequestHandler):
+    def do_HEAD(self):
+        Path("probed").touch()
+        self.send_response(200)
+        self.end_headers()
+server = HTTPServer(("127.0.0.1", 0), Handler)
+Path(sys.argv[1]).write_text(str(server.server_port))
+server.serve_forever()
+"""
+        for name in ("agy", "claude", "codex", "codex-code-mode-host"):
+            alias = self.home / name
+            alias.symlink_to(sys.executable)
+            port_file = self.cwd / (name + ".port")
+            self.spawn(str(alias), "-c", code, str(port_file))
+            eventually(port_file.exists)
+            error = self.register("--port", port_file.read_text(), cmd=[], fail=True)
+            self.assertIn("Refusing to proxy agent listener", error)
+        self.assertEqual(self.register()["server"]["name"], "demo")
+        self.assertFalse((self.cwd / "probed").exists())
+
+    def test_launcher_child_is_excluded_but_its_dev_server_is_discoverable(self):
+        alias = self.cwd / "sulion"
+        alias.symlink_to(sys.executable)
+        (self.cwd / "agent-launcher").write_text(
+            """import subprocess, sys, signal
+child = subprocess.Popen(sys.argv[1:])
+signal.signal(signal.SIGTERM, lambda *_: child.terminate())
+child.wait()
+"""
+        )
+        agent = """from http.server import HTTPServer, SimpleHTTPRequestHandler
+from pathlib import Path
+import signal, subprocess, sys
+server = HTTPServer(("127.0.0.1", 0), SimpleHTTPRequestHandler)
+child = subprocess.Popen(sys.argv[1:])
+def stop(*_):
+    child.terminate()
+    child.wait()
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
+Path("internal.port").write_text(str(server.server_port))
+server.serve_forever()
+"""
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = str(probe.getsockname()[1])
+        self.spawn(
+            str(alias),
+            "agent-launcher",
+            sys.executable,
+            "-c",
+            agent,
+            *[arg.replace("{port}", port) for arg in SERVE],
+        )
+        eventually(lambda: self.listening(port))
+        internal = (self.cwd / "internal.port").read_text()
+        self.assertIn(
+            "agent listener", self.register("--port", internal, cmd=[], fail=True)
+        )
+        self.assertIn(f"--port {port}", self.register(fail=True))
+        self.assertFalse(self.register("--port", port, cmd=[])["server"]["managed"])
+
+    def test_pnpm_vite_arguments_follow_selected_package(self):
+        (self.cwd / "package.json").write_text('{"scripts":{"dev":"other"}}')
+        (self.cwd / "client/package.json").write_text('{"scripts":{"dev":"vite"}}')
+        self.executable(
+            "pnpm",
+            """case "$*" in
+  "--filter @demo/ui list --depth -1 --json")
+    echo '[{"path":"client"}]'; exit 0;;
+esac
+printf '%s\\n' "$@" > args
+exec python3 -m http.server "$PORT" --bind 127.0.0.1""",
+        )
+        for args in (
+            ["--dir", "client", "dev"],
+            ["-C", "client", "run", "dev"],
+            ["--filter", "@demo/ui", "dev"],
+            ["--filter", "@demo/ui", "run", "dev"],
+            ["--dir=client", "dev", "--port={port}"],
+            ["dev"],
+        ):
+            with self.subTest(args=args):
+                row = self.register(cmd=["pnpm", *args])["server"]
+                port = str(row["port"])
+                expected = [arg.replace("{port}", port) for arg in args]
+                if args[-1] == "dev" and len(args) > 1:
+                    expected += ["--host", "127.0.0.1", "--port", port, "--strictPort"]
+                self.assertEqual((self.cwd / "args").read_text().splitlines(), expected)
+                self.control("stop")
+                eventually(lambda: not self.control("list")["servers"])
+
+    def test_wrong_port_warns_without_publishing_or_disrupting_a_slow_start(self):
+        self.check_wrong_port("127.0.0.1")
+
+    def test_ipv6_localhost_warning(self):
+        try:
+            with socket.socket(socket.AF_INET6) as probe:
+                probe.bind(("::1", 0))
+        except OSError:
+            self.skipTest("IPv6 loopback unavailable")
+        self.check_wrong_port("::1")
+
+    def check_wrong_port(self, address):
+        # Let the intended HTTP server start only after the diagnostic is visible.
+        script = """import os, socket, sys, threading, time
+from http.server import HTTPServer, SimpleHTTPRequestHandler
+from pathlib import Path
+class Other(HTTPServer):
+    address_family = socket.AF_INET6 if sys.argv[1] == "::1" else socket.AF_INET
+other = Other((sys.argv[1], 0), SimpleHTTPRequestHandler)
+threading.Thread(target=other.serve_forever, daemon=True).start()
+Path("other.port").write_text(str(other.server_port))
+while not Path("continue").exists():
+    time.sleep(0.05)
+HTTPServer(("127.0.0.1", int(os.environ["PORT"])), SimpleHTTPRequestHandler).serve_forever()
+"""
+        with subprocess.Popen(
+            [
+                *self.cli,
+                "register",
+                "process",
+                "--json",
+                "--",
+                sys.executable,
+                "-c",
+                script,
+                address,
+            ],
+            cwd=self.cwd,
+            env=self.env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ) as proc:
+            try:
+                eventually((self.cwd / "other.port").exists)
+                other = (self.cwd / "other.port").read_text()
+                eventually(
+                    lambda: "Sulion is still waiting" in self.control("logs")["logs"]
+                )
+                (row,) = self.control("list")["servers"]
+                self.assertEqual(row["status"], "starting")
+                self.assertNotEqual(row["port"], int(other))
+            finally:
+                (self.cwd / "continue").touch()
+            output, warning = proc.communicate(timeout=10)
+            endpoint = "[::1]" if address == "::1" else address
+            self.assertIn(endpoint + ":" + other, warning)
+            self.assertIn(f"127.0.0.1:{row['port']}", warning)
+            self.assertEqual(json.loads(output)["server"]["port"], row["port"])
+
     def test_restart_reports_failure_and_releases_the_name(self):
         cmd = [
             sys.executable,

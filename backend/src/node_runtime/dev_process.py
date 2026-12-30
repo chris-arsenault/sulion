@@ -18,6 +18,14 @@ import uuid
 
 SOCKET = str(Path.home() / ".local/share/sulion-dev.sock")
 JOB = ["sulion", "job", "run"]
+AGENTS = {
+    "agy",
+    "claude",
+    "codex",
+    "codex-fugu",
+    "codex-code-mode-host",
+    "sulion-agent",
+}
 
 
 def connect():
@@ -77,30 +85,71 @@ def workspace():
     return root, repo, label[: 63 - len(suffix)].rstrip("-") + suffix
 
 
-def listeners():
-    """IPv4 loopback-reachable listening socket inodes, keyed by port."""
+def listeners(ipv6_only=False):
+    """Only consider IPv6 loopback for diagnostics. Caddy connects over IPv4."""
     result = {}
-    for protocol, hosts in (("tcp", {"0100007F", "00000000"}), ("tcp6", {"0" * 32})):
+    tables = (("tcp", {"0100007F", "00000000"}), ("tcp6", {"0" * 32}))
+    if ipv6_only:
+        tables = (("tcp6", {"0" * 24 + "01000000"}),)
+    for protocol, hosts in tables:
         table = Path("/proc/net") / protocol
         if table.exists():
             for line in table.read_text().splitlines()[1:]:
                 fields = line.split()
                 addr, port = fields[1].split(":")
                 if fields[3] == "0A" and addr in hosts:
-                    result[int(port, 16)] = f"socket:[{fields[9]}]"
+                    # An IPv6-only wildcard can coexist with an IPv4 listener.
+                    result.setdefault(int(port, 16), f"socket:[{fields[9]}]")
     return result
 
 
-def owner(pid, inode):
+def process_fds(process):
     with contextlib.suppress(OSError):
-        for fd in Path(f"/proc/{pid}/fd").iterdir():
+        for fd in (process / "fd").iterdir():
             with contextlib.suppress(OSError):
-                if os.readlink(fd) == inode:
-                    return True
+                yield os.readlink(fd)
+
+
+def process_command(process):
+    with (process / "cmdline").open("rb") as source:
+        return [os.fsdecode(arg) for arg in source.read(4096).split(b"\0", 2)[:2]]
+
+
+def launcher(args):
+    return (
+        len(args) == 2
+        and Path(args[0]).name == "sulion"
+        and args[1] in ("agent-launcher", "codex-launcher")
+    )
+
+
+def agent_owner(process):
+    args = process_command(process)
+    names = {
+        Path(args[0]).name,
+        Path(os.readlink(process / "exe").removesuffix(" (deleted)")).name,
+        (process / "comm").read_text(errors="replace").rstrip(),
+    }
+    if names & AGENTS or launcher(args):
+        return True
+    if names & {"node", "nodejs", "bun"} and len(args) == 2:
+        if Path(args[1]).stem in AGENTS:
+            return True
+    # Only the direct agent child. Its descendants may be real dev servers.
+    parent = (process / "stat").read_bytes().rsplit(b") ", 1)[1].split()[1]
+    with contextlib.suppress(OSError):
+        return launcher(process_command(Path("/proc") / os.fsdecode(parent)))
     return False
 
 
-def find_listeners(root, ports, session=None):
+def find_listeners(root, ports, session=None, *, reject_agent=False):
+    by_inode = {inode: port for port, inode in ports.items()}
+    if not by_inode:
+        return
+    # A fork can leave multiple owners of the same socket. Check every
+    # matching owner before allowing an HTTP probe or attachment.
+    candidates = {}
+    protected = set()
     for process in Path("/proc").iterdir():
         if not process.name.isdecimal():
             continue
@@ -111,15 +160,28 @@ def find_listeners(root, ports, session=None):
                     continue
             elif not Path(os.readlink(process / "cwd")).is_relative_to(root):
                 continue
-            for port, inode in ports.items():
-                if owner(pid, inode):
-                    yield port, pid, inode
+            matches = by_inode.keys() & set(process_fds(process))
+            if not matches:
+                continue
+            if agent_owner(process):
+                if reject_agent:
+                    port = by_inode[next(iter(matches))]
+                    raise ValueError(
+                        f"Refusing to proxy agent listener on port {port} (PID {pid})"
+                    )
+                protected.update(matches)
+                continue
+            for inode in matches:
+                candidates.setdefault(inode, pid)
         except OSError:
             continue
+    for inode, pid in candidates.items():
+        if inode not in protected:
+            yield by_inode[inode], pid, inode
 
 
-def responds(port, hostname):
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=0.6)
+def responds(port, hostname, address="127.0.0.1"):
+    conn = http.client.HTTPConnection(address, port, timeout=0.6)
     try:
         conn.request("HEAD", "/", headers={"Host": hostname})
         return conn.getresponse().status
@@ -139,8 +201,49 @@ def unmanaged(root, known):
         if responds(port, "localhost"):
             raise ValueError(
                 f"Possible unregistered server for {root.name} on port {port} (PID {pid}). "
-                f"Register it with --port {port} or use --dup to start another."
+                f"Verify the server before attaching with --port {port}, or use --dup to start another."
             )
+
+
+def package_script(cmd):
+    """Return the script and its package directory for an unambiguous launch."""
+    directory = Path.cwd()
+    index = 1
+    filtered = False
+    if Path(cmd[0]).name == "pnpm":
+        while index < len(cmd):
+            flag, eq, value = cmd[index].partition("=")
+            if flag not in ("--dir", "-C", "--filter", "-F"):
+                break
+            index += 1
+            if not eq:
+                if index == len(cmd):
+                    return None
+                value = cmd[index]
+                index += 1
+            if flag in ("--dir", "-C"):
+                directory = Path(value)
+            else:
+                filtered = True
+    if index == len(cmd):
+        return None
+    if filtered:
+        # Let pnpm resolve scoped names, path selectors and workspace globs.
+        result = subprocess.run(
+            [*cmd[:index], "list", "--depth", "-1", "--json"],
+            capture_output=True,
+            timeout=10,
+            check=True,
+        )
+        packages = json.loads(result.stdout)
+        if not isinstance(packages, list) or len(packages) != 1:
+            return None
+        directory = Path(packages[0]["path"])
+    if cmd[index] == "run":
+        index += 1
+    if index >= len(cmd):
+        return None
+    return directory, cmd[index]
 
 
 def launch_command(argv, port):
@@ -149,21 +252,46 @@ def launch_command(argv, port):
         return cmd
     # Vite ignores PORT. Give direct and package-script launches a strict
     # port so fallback cannot point the proxy at somebody else's listener.
-    vite = Path(cmd[0]).name == "vite"
-    if cmd[0] in ("pnpm", "npm", "yarn", "bun") and len(cmd) > 1:
-        script = cmd[2] if cmd[1] == "run" and len(cmd) > 2 else cmd[1]
-        with contextlib.suppress(OSError, ValueError):
-            body = (
-                json.loads(Path("package.json").read_text())
-                .get("scripts", {})
-                .get(script, "")
-            )
-            vite = bool(re.match(r"^vite(?:\s|$)", body)) or script == "vite"
-        if vite and cmd[0] == "npm" and "--" not in cmd:
+    program = Path(cmd[0]).name
+    if program in ("pnpm", "npm", "yarn", "bun"):
+        try:
+            target = package_script(cmd)
+            if not target:
+                return cmd
+            directory, script = target
+            package = json.loads((directory / "package.json").read_text())
+            scripts = package.get("scripts") if isinstance(package, dict) else None
+            body = scripts.get(script, "") if isinstance(scripts, dict) else ""
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            return cmd
+        if not isinstance(body, str) or (
+            script != "vite" and not re.match(r"^vite(?:\s|$)", body)
+        ):
+            return cmd
+        if re.search(r"(?:^|\s)--port(?:=|\s|$)", body):
+            return cmd
+        if program == "npm" and "--" not in cmd:
             cmd.append("--")
-    if vite:
-        cmd.extend(["--host", "127.0.0.1", "--port", str(port), "--strictPort"])
+    elif program != "vite":
+        return cmd
+    cmd.extend(["--host", "127.0.0.1", "--port", str(port), "--strictPort"])
     return cmd
+
+
+def other_http_listener(session, expected):
+    for address in ("127.0.0.1", "::1"):
+        ports = listeners(ipv6_only=address == "::1")
+        if address == "127.0.0.1":
+            ports.pop(expected, None)
+        for port, pid, _ in find_listeners(None, ports, session):
+            if responds(port, "localhost", address):
+                endpoint = f"[::1]:{port}" if address == "::1" else f"{address}:{port}"
+                return (
+                    f"Job PID {pid} answers HTTP on {endpoint}. "
+                    f"Sulion is still waiting for 127.0.0.1:{expected}. "
+                    "For Vite, pass --host 127.0.0.1 --port '{port}' --strictPort."
+                )
+    return ""
 
 
 class Server:
@@ -174,6 +302,7 @@ class Server:
         self.job = None
         self.session = None
         self.log = None
+        self.notice = ""
 
     def logs(self):
         if not self.log or not self.log.exists():
@@ -182,7 +311,8 @@ class Server:
             output.seek(max(0, self.log.stat().st_size - 16384))
             return output.read().decode(errors="replace")
 
-    def start(self, stream):
+    def start(self, stream, report=None):
+        self.notice = ""
         row = self.row
         port = row["port"]
         host = row["url"].split("/")[2]
@@ -213,12 +343,16 @@ class Server:
             self.log = Path(event["output"])
             self.listener = None
         deadline = time.monotonic() + 90
+        check_other = time.monotonic() + 2
         while time.monotonic() < deadline:
             if self.job and self.job.poll() is not None:
                 raise ValueError(f"Server exited during startup. {self.logs()[-1000:]}")
             if not self.listener and (inode := listeners().get(port)):
                 self.listener = next(
-                    find_listeners(None, {port: inode}, self.session), None
+                    find_listeners(
+                        None, {port: inode}, self.session, reject_agent=True
+                    ),
+                    None,
                 )
             if self.listener and self.alive():
                 status = responds(port, host)
@@ -228,8 +362,17 @@ class Server:
                             f"Server rejected hostname {host}. Add it to the allowed hosts."
                         )
                     return
+            # A second HTTP port may be a helper for a slow-starting app.
+            # Warn once, but only publish the assigned listener.
+            if self.job and not self.notice and time.monotonic() >= check_other:
+                self.notice = other_http_listener(self.session, port)
+                if self.notice and report:
+                    send(report, {"warning": self.notice})
+                check_other = time.monotonic() + 2
             if select.select([stream], [], [], 0.15)[0]:
                 self.startup_request(stream, receive(stream))
+        if self.notice:
+            raise ValueError(f"Startup timed out. {self.notice}")
         raise ValueError(
             f"No HTTP listener on 127.0.0.1:{port}. Pass --port '{{port}}' to the command."
         )
@@ -238,7 +381,9 @@ class Server:
         if not self.listener:
             return False
         _, pid, inode = self.listener
-        return (not self.job or self.job.poll() is None) and owner(pid, inode)
+        return (not self.job or self.job.poll() is None) and inode in process_fds(
+            Path(f"/proc/{pid}")
+        )
 
     def signal_job(self, sig):
         # sulion job starts a fresh session. pnpm may give each child a
@@ -275,7 +420,7 @@ class Server:
             send(stream, {"reply": req["token"], "result": {"server": self.row}})
             raise ValueError("Server startup cancelled")
         result = (
-            {"logs": self.logs()}
+            {"logs": self.logs() + ("\n" + self.notice if self.notice else "")}
             if req["action"] == "logs" and self.job
             else {"error": "Server is still starting"}
         )
@@ -315,7 +460,7 @@ class Server:
 
     def supervise(self, stream, report):
         try:
-            self.start(stream)
+            self.start(stream, report)
             self.publish(stream, "ready")
             send(report, {"server": self.row})
             report.close()
@@ -373,7 +518,9 @@ def register(args, command):
             )
         inode = listeners().get(args.port)
         if inode:
-            attached = next(find_listeners(root, {args.port: inode}), None)
+            attached = next(
+                find_listeners(root, {args.port: inode}, reject_agent=True), None
+            )
         if not attached:
             raise ValueError(f"No listener belonging to {root} on port {args.port}")
     stream = connect()
@@ -420,7 +567,11 @@ def register(args, command):
     stream.close()
     os.close(write)
     with os.fdopen(read, "rb") as report:
-        return receive(report)
+        result = receive(report)
+        if "warning" in result:
+            print(result["warning"], file=sys.stderr, flush=True)
+            result = receive(report)
+        return result
 
 
 def main(argv):

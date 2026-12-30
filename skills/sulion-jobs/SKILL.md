@@ -20,12 +20,17 @@ sulion register process docs -- python3 -m http.server '{port}' --bind 127.0.0.1
 
 - Repeating the same checkout, name and path reuses the server across
   terminals. If it is still starting, check `sulion process list --json`.
-  Use `--dup` before `--` only for an intentional second instance.
+  Use `--dup` before `--` only for an intentional second instance. It keeps
+  the base hostname when free. Otherwise it adds a suffix starting at `-2`.
 - If Sulion detects an unregistered server, confirm it serves this checkout
   and attach it with `sulion register process --port 5173` using its actual port.
+  Never attach an agent control socket. Sulion rejects known agent listeners.
 - Sulion sets `HOST=127.0.0.1` and `PORT` and handles plain Vite scripts.
-  Use `{port}` for commands that need a port argument. Trusted LAN clients
-  can open previews without signing in. Serve only the intended files.
+  For subprojects, use `pnpm --dir frontend dev`, `pnpm -C frontend dev` or
+  a single-package filter such as `pnpm --filter frontend dev` after `--`.
+  If the job answers on the wrong port, pass `{port}` to the dev command.
+  Trusted LAN clients can open previews without signing in. Serve only
+  the intended files.
   Reserve raw LAN ports for explicit direct access requests.
 
 Use `sulion process logs docs`, `sulion process restart docs` or
