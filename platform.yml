@@ -4,7 +4,7 @@ stack:
   - rust
   - typescript
   - terraform
-truenas: true
+truenas: false
 # TrueNAS topology selector:
 #   compose.yaml                            = split control plane
 #   deploy/compose.truenas-standalone.yaml = combined TrueNAS host
