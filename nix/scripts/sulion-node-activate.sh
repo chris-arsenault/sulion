@@ -29,4 +29,4 @@ if ! grep -q '^SULION_NODE_CONFIG_DIGEST=' "${delivered_file}"; then
 fi
 
 echo "activating delivered node configuration"
-exec systemctl reload-or-restart sulion-stack.service
+exec systemctl restart sulion-stack.service
