@@ -1,14 +1,16 @@
-//! One transcript line into `events`, its canonical blocks, usage and
-//! retrieval sources, followed by the best-effort projections that read it.
+//! Ordered transcript batches shared by file ingestion and archive replay.
 
 use chrono::{DateTime, Utc};
 use ring::digest;
 use serde_json::Value;
+use std::collections::HashSet;
+use std::path::Path;
 use uuid::Uuid;
 
 use crate::db::Pool;
-use crate::ingest::activity_projection::project_from_event_best_effort;
+use crate::ingest::activity_projection::project_latest;
 use crate::ingest::canonical::{Block, BlockKind, CanonicalEvent, Speaker};
+use crate::ingest::column;
 
 use super::canonical_backfill::{detect_compaction_parent, set_parent_session};
 use super::codex_lineage::{
@@ -16,235 +18,249 @@ use super::codex_lineage::{
 };
 use super::TranscriptSource;
 
-pub(super) enum InsertError {
-    ParseFailed,
-    Db(sqlx::Error),
+struct Event {
+    offset: i64,
+    timestamp: DateTime<Utc>,
+    kind: String,
+    value: Value,
+    parsed: CanonicalEvent,
 }
 
-/// Returns Ok(true) if an event row was inserted (i.e. not a dedupe
-/// skip); Ok(false) if the line was blank/malformed and silently
-/// skipped with the parse-error counter already bumped via Err at the
-/// call site.
-///
-/// Eight parameters: the file path and the archive replay share this one
-/// insert, and the two extras (`subagent_tool_use_id`, `fallback_timestamp`)
-/// are the columns only one of those callers can supply.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn insert_event(
-    pool: &Pool,
-    session_uuid: Uuid,
+pub(super) struct Batch {
+    session: Uuid,
     source: TranscriptSource,
-    byte_offset: i64,
-    line: &[u8],
-    codex_ctx: Option<&mut CodexSessionContext>,
-    subagent_tool_use_id: Option<&str>,
-    fallback_timestamp: Option<DateTime<Utc>>,
-) -> Result<bool, InsertError> {
-    if line.iter().all(|b| b.is_ascii_whitespace()) {
-        return Ok(false);
+    events: Vec<Event>,
+    lines: usize,
+    bytes: usize,
+    pub parse_errors: u64,
+}
+
+impl Batch {
+    pub fn new(session: Uuid, source: TranscriptSource) -> Self {
+        Self {
+            session,
+            source,
+            events: Vec::new(),
+            lines: 0,
+            bytes: 0,
+            parse_errors: 0,
+        }
     }
 
-    let value: Value = match serde_json::from_slice(line) {
-        Ok(v) => v,
-        Err(err) => {
-            tracing::warn!(
-                %err,
+    pub fn full(&self) -> bool {
+        self.lines >= 200 || self.bytes >= 1024 * 1024
+    }
+
+    pub fn push(
+        &mut self,
+        byte_offset: i64,
+        line: &[u8],
+        codex_ctx: Option<&mut CodexSessionContext>,
+        subagent_tool_use_id: Option<&str>,
+        fallback_timestamp: Option<DateTime<Utc>>,
+    ) {
+        self.lines += 1;
+        self.bytes += line.len();
+        let session_uuid = self.session;
+        let source = self.source;
+        if line.iter().all(|b| b.is_ascii_whitespace()) {
+            return;
+        }
+
+        let value: Value = match serde_json::from_slice(line) {
+            Ok(v) => v,
+            Err(err) => {
+                tracing::warn!(
+                    %err,
+                    session = %session_uuid,
+                    byte_offset,
+                    "malformed JSONL line, skipping",
+                );
+                self.parse_errors += 1;
+                return;
+            }
+        };
+
+        // Later Codex records in this batch depend on the preceding context.
+        let mut parsed = parse_canonical_event(
+            source.agent_id(),
+            &value,
+            session_uuid,
+            byte_offset,
+            codex_ctx.as_deref(),
+        );
+        // Subagent transcripts link every unclaimed record back to the
+        // parent's spawning tool pair so the timeline's lineage walk finds
+        // the whole sidechain.
+        if let Some(tool_use_id) = subagent_tool_use_id {
+            if parsed.related_tool_use_id.is_none() {
+                parsed.related_tool_use_id = Some(tool_use_id.to_string());
+            }
+        }
+        let kind = stored_event_kind(source, &value);
+        let timestamp = parse_event_timestamp(&value)
+            .or(fallback_timestamp)
+            .unwrap_or_else(Utc::now);
+
+        if kind == "unknown" {
+            tracing::debug!(
                 session = %session_uuid,
                 byte_offset,
-                "malformed JSONL line, skipping",
+                agent = source.agent_id(),
+                "event without explicit type — stored as 'unknown'",
             );
-            return Err(InsertError::ParseFailed);
         }
-    };
 
-    // Parse the line into the canonical block representation up-front
-    // so the transaction below can write events + event_blocks atomically
-    // (same commit). If the parser ever starts failing for a shape it
-    // doesn't recognise, we log and fall back to storing the raw row
-    // with no blocks — the frontend will render via `unknown` blocks or
-    // the legacy payload path.
-    let codex_ctx_ref = codex_ctx.as_deref();
-    let mut parsed = parse_canonical_event(
-        source.agent_id(),
-        &value,
-        session_uuid,
-        byte_offset,
-        codex_ctx_ref,
-    );
-    // Subagent transcripts link every unclaimed record back to the
-    // parent's spawning tool pair so the timeline's lineage walk finds
-    // the whole sidechain.
-    if let Some(tool_use_id) = subagent_tool_use_id {
-        if parsed.related_tool_use_id.is_none() {
-            parsed.related_tool_use_id = Some(tool_use_id.to_string());
+        if let Some(ctx) = codex_ctx {
+            update_codex_context(ctx, &value, session_uuid);
         }
-    }
-    let kind = stored_event_kind(source, &value, &parsed);
-    let timestamp = parse_event_timestamp(&value)
-        .or(fallback_timestamp)
-        .unwrap_or_else(Utc::now);
-
-    if kind == "unknown" {
-        tracing::debug!(
-            session = %session_uuid,
-            byte_offset,
-            agent = source.agent_id(),
-            "event without explicit type — stored as 'unknown'",
-        );
-    }
-
-    let search_text = parsed.search_text();
-    let mut tx = pool.begin().await.map_err(InsertError::Db)?;
-
-    let result = sqlx::query(
-        "INSERT INTO events \
-             (session_uuid, byte_offset, timestamp, kind, payload, agent, speaker, content_kind, \
-              event_uuid, parent_event_uuid, related_tool_use_id, is_sidechain, is_meta, subtype, search_text) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
-         ON CONFLICT (session_uuid, byte_offset) DO NOTHING",
-    )
-    .bind(session_uuid)
-    .bind(byte_offset)
-    .bind(timestamp)
-    .bind(&kind)
-    .bind(&value)
-    .bind(parsed.agent)
-    .bind(parsed.speaker.as_str())
-    .bind(parsed.content_kind.as_str())
-    .bind(parsed.event_uuid.as_deref())
-    .bind(parsed.parent_event_uuid.as_deref())
-    .bind(parsed.related_tool_use_id.as_deref())
-    .bind(parsed.is_sidechain)
-    .bind(parsed.is_meta)
-    .bind(parsed.subtype.as_deref())
-    .bind(&search_text)
-    .execute(&mut *tx)
-    .await
-    .map_err(InsertError::Db)?;
-
-    let inserted = result.rows_affected() > 0;
-    if inserted {
-        insert_event_derivatives(
-            &mut tx,
-            session_uuid,
-            source,
-            byte_offset,
+        self.events.push(Event {
+            offset: byte_offset,
             timestamp,
-            &value,
-            &parsed,
+            kind,
+            parsed,
+            value,
+        });
+    }
+
+    pub async fn commit(
+        mut self,
+        pool: &Pool,
+        checkpoint: Option<(&Path, i64)>,
+    ) -> sqlx::Result<u64> {
+        let session = self.session;
+        let source = self.source;
+        let parent = self.events.iter().find_map(|e| match source {
+            TranscriptSource::ClaudeCode => detect_compaction_parent(&e.value, session),
+            TranscriptSource::Codex => detect_codex_parent_session(&e.value, session),
+            TranscriptSource::Antigravity => crate::ingest::canonical::antigravity_parent(&e.value),
+        });
+        let mut tx = pool.begin().await?;
+        let mut inserted = insert_events(&mut tx, session, &self.events).await?;
+        // RETURNING has no order guarantee. Keep transcript order, consuming each key once.
+        self.events.retain(|e| inserted.remove(&e.offset));
+        let count = self.events.len() as u64;
+        let first = self.events.first().map(|e| e.offset);
+        self.events
+            .retain(|e| e.parsed.subtype.as_deref() != Some("inherited_history"));
+        let blocks: Vec<_> = self
+            .events
+            .iter()
+            .flat_map(|e| {
+                e.parsed
+                    .blocks
+                    .iter()
+                    .map(move |b| (e.offset, e.parsed.speaker, b))
+            })
+            .collect();
+        write_blocks(&mut tx, session, &blocks, false).await?;
+        crate::ingest::usage::upsert_batch(
+            &mut tx,
+            session,
+            source,
+            self.events
+                .iter()
+                .map(|e| (e.offset, e.timestamp, &e.value)),
         )
         .await?;
-    }
-
-    tx.commit().await.map_err(InsertError::Db)?;
-
-    if inserted && parsed.subtype.as_deref() != Some("inherited_history") {
-        project_after_insert(pool, session_uuid, source, &value, byte_offset, timestamp).await;
-    }
-
-    if let Some(ctx) = codex_ctx {
-        update_codex_context(ctx, &value, session_uuid);
-    }
-
-    link_parent_session(pool, source, &value, session_uuid).await;
-
-    Ok(inserted)
-}
-
-/// If this event hints that the current session is a compaction or
-/// subagent continuation of another, record the parent linkage. Best-effort:
-/// format drift is tolerated by checking several field names.
-async fn link_parent_session(
-    pool: &Pool,
-    source: TranscriptSource,
-    value: &Value,
-    session_uuid: Uuid,
-) {
-    let parent = match source {
-        TranscriptSource::ClaudeCode => detect_compaction_parent(value, session_uuid),
-        TranscriptSource::Codex => detect_codex_parent_session(value, session_uuid),
-        TranscriptSource::Antigravity => super::super::canonical::antigravity_parent(value),
-    };
-    if let Some(parent) = parent {
-        if let Err(err) = set_parent_session(pool, session_uuid, parent).await {
-            tracing::warn!(%err, session = %session_uuid, parent = %parent, "set_parent_session failed");
+        if let Some((path, offset)) = checkpoint {
+            super::set_offset(&mut *tx, session, path, offset, first).await?;
         }
+        tx.commit().await?;
+        self.project(pool).await;
+        if let Some(parent) = parent {
+            if let Err(err) = set_parent_session(pool, session, parent).await {
+                tracing::warn!(%err, %session, %parent, "set_parent_session failed");
+            }
+        }
+        Ok(count)
     }
-}
 
-/// Projections that follow a committed event row and must not fail the
-/// ingest: session metadata, model-switch detection, and activity state.
-/// Each is best-effort and logged on failure.
-async fn project_after_insert(
-    pool: &Pool,
-    session_uuid: Uuid,
-    source: TranscriptSource,
-    value: &Value,
-    byte_offset: i64,
-    timestamp: DateTime<Utc>,
-) {
-    if let Err(err) =
-        crate::ingest::metadata::upsert_from_event(pool, session_uuid, source.agent_id(), value)
-            .await
-    {
-        tracing::warn!(
-            %err,
-            session = %session_uuid,
-            agent = source.agent_id(),
-            byte_offset,
-            "agent session metadata upsert failed",
-        );
-    }
-    // After the metadata upsert: the switch detector keeps its own
-    // baselines on the same row and reads the record's model only through
-    // its own extraction.
-    if let Err(err) = crate::model_switches::observe_event(
-        pool,
-        session_uuid,
-        source.agent_id(),
-        value,
-        byte_offset,
-        timestamp,
-    )
-    .await
-    {
-        tracing::warn!(
-            %err,
-            session = %session_uuid,
-            agent = source.agent_id(),
-            byte_offset,
-            "model switch observation failed",
-        );
-    }
-    project_from_event_best_effort(pool, session_uuid, source, value, byte_offset).await;
-}
-
-async fn insert_event_derivatives(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    session_uuid: Uuid,
-    source: TranscriptSource,
-    byte_offset: i64,
-    timestamp: DateTime<Utc>,
-    value: &Value,
-    parsed: &CanonicalEvent,
-) -> Result<(), InsertError> {
-    if parsed.subtype.as_deref() == Some("inherited_history") {
-        return Ok(());
-    }
-    if !parsed.blocks.is_empty() {
-        insert_blocks(
-            tx,
-            session_uuid,
-            byte_offset,
-            parsed.speaker,
-            &parsed.blocks,
+    async fn project(&self, pool: &Pool) {
+        let session = self.session;
+        let agent = self.source.agent_id();
+        if let Err(err) = crate::ingest::metadata::upsert_batch(
+            pool,
+            session,
+            agent,
+            self.events.iter().map(|e| &e.value),
         )
         .await
-        .map_err(InsertError::Db)?;
+        {
+            tracing::warn!(%err, %session, "agent session metadata upsert failed");
+        }
+        // Preserve the first offset of every actual change, including A -> B -> A.
+        let mut previous = None;
+        for event in &self.events {
+            let Some(obs) = crate::model_switches::observation_from_event(agent, &event.value)
+            else {
+                continue;
+            };
+            let key = (obs.model, obs.effort);
+            if previous.as_ref() == Some(&key) {
+                continue;
+            }
+            if let Err(err) = crate::model_switches::observe_event(
+                pool,
+                session,
+                agent,
+                &event.value,
+                event.offset,
+                event.timestamp,
+            )
+            .await
+            {
+                tracing::warn!(%err, %session, "model switch observation failed");
+            } else {
+                previous = Some(key);
+            }
+        }
+        project_latest(
+            pool,
+            session,
+            self.source,
+            self.events.iter().rev().map(|e| &e.value),
+        )
+        .await;
     }
-    crate::ingest::usage::upsert_from_event(tx, session_uuid, source, byte_offset, timestamp, value)
-        .await
-        .map_err(InsertError::Db)
+}
+
+async fn insert_events(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    session: Uuid,
+    events: &[Event],
+) -> sqlx::Result<HashSet<i64>> {
+    if events.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let offsets = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO events
+            (session_uuid, byte_offset, timestamp, kind, payload, agent, speaker, content_kind,
+             event_uuid, parent_event_uuid, related_tool_use_id, is_sidechain, is_meta, subtype, search_text)
+         SELECT $1, batch.* FROM UNNEST(
+            $2::bigint[], $3::timestamptz[], $4::text[], $5::jsonb[], $6::text[], $7::text[],
+            $8::text[], $9::text[], $10::text[], $11::text[], $12::boolean[], $13::boolean[],
+            $14::text[], $15::text[]) AS batch
+         ON CONFLICT (session_uuid, byte_offset) DO NOTHING RETURNING byte_offset",
+    )
+    .bind(session)
+    .bind(column(events, |e| e.offset))
+    .bind(column(events, |e| e.timestamp))
+    .bind(column(events, |e| e.kind.as_str()))
+    .bind(column(events, |e| &e.value))
+    .bind(column(events, |e| e.parsed.agent))
+    .bind(column(events, |e| e.parsed.speaker.as_str()))
+    .bind(column(events, |e| e.parsed.content_kind.as_str()))
+    .bind(column(events, |e| e.parsed.event_uuid.as_deref()))
+    .bind(column(events, |e| e.parsed.parent_event_uuid.as_deref()))
+    .bind(column(events, |e| e.parsed.related_tool_use_id.as_deref()))
+    .bind(column(events, |e| e.parsed.is_sidechain))
+    .bind(column(events, |e| e.parsed.is_meta))
+    .bind(column(events, |e| e.parsed.subtype.as_deref()))
+    .bind(column(events, |e| e.parsed.search_text()))
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(offsets.into_iter().collect())
 }
 
 pub(super) fn parse_canonical_event(
@@ -266,7 +282,7 @@ pub(super) fn parse_canonical_event(
     parsed
 }
 
-fn stored_event_kind(source: TranscriptSource, value: &Value, _parsed: &CanonicalEvent) -> String {
+fn stored_event_kind(source: TranscriptSource, value: &Value) -> String {
     match source {
         TranscriptSource::ClaudeCode | TranscriptSource::Antigravity => value
             .get("type")
@@ -306,12 +322,26 @@ pub(super) async fn insert_blocks(
     speaker: Speaker,
     blocks: &[Block],
 ) -> sqlx::Result<()> {
-    for b in blocks {
-        sqlx::query(
-            "INSERT INTO event_blocks \
+    let rows: Vec<_> = blocks.iter().map(|b| (byte_offset, speaker, b)).collect();
+    write_blocks(tx, session_uuid, &rows, true).await
+}
+
+async fn write_blocks(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    session_uuid: Uuid,
+    blocks: &[(i64, Speaker, &Block)],
+    rewrite: bool,
+) -> sqlx::Result<()> {
+    if blocks.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO event_blocks \
                  (session_uuid, byte_offset, ord, kind, text, \
                   tool_id, tool_name, tool_name_canonical, tool_input, tool_output, is_error, raw) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+             SELECT $1, batch.* FROM UNNEST(
+                $2::bigint[], $3::int[], $4::text[], $5::text[], $6::text[], $7::text[],
+                $8::text[], $9::jsonb[], $10::jsonb[], $11::boolean[], $12::jsonb[]) AS batch \
              ON CONFLICT (session_uuid, byte_offset, ord) DO UPDATE SET \
                  kind = EXCLUDED.kind, \
                  text = EXCLUDED.text, \
@@ -322,48 +352,45 @@ pub(super) async fn insert_blocks(
                  tool_output = EXCLUDED.tool_output, \
                  is_error = EXCLUDED.is_error, \
                  raw = EXCLUDED.raw",
-        )
-        .bind(session_uuid)
-        .bind(byte_offset)
-        .bind(b.ord)
-        .bind(b.kind.as_str())
-        .bind(b.text.as_deref())
-        .bind(b.tool_id.as_deref())
-        .bind(b.tool_name.as_deref())
-        .bind(b.tool_name_canonical.as_deref())
-        .bind(b.tool_input.as_ref())
-        .bind(b.tool_output.as_ref())
-        .bind(b.is_error)
-        .bind(b.raw.as_ref())
-        .execute(&mut **tx)
-        .await?;
-        enqueue_event_embedding_source(tx, session_uuid, byte_offset, speaker, b).await?;
+    )
+    .bind(session_uuid)
+    .bind(column(blocks, |r| r.0))
+    .bind(column(blocks, |(_, _, b)| b.ord))
+    .bind(column(blocks, |(_, _, b)| b.kind.as_str()))
+    .bind(column(blocks, |(_, _, b)| b.text.as_deref()))
+    .bind(column(blocks, |(_, _, b)| b.tool_id.as_deref()))
+    .bind(column(blocks, |(_, _, b)| b.tool_name.as_deref()))
+    .bind(column(blocks, |(_, _, b)| b.tool_name_canonical.as_deref()))
+    .bind(column(blocks, |(_, _, b)| b.tool_input.as_ref()))
+    .bind(column(blocks, |(_, _, b)| b.tool_output.as_ref()))
+    .bind(column(blocks, |(_, _, b)| b.is_error))
+    .bind(column(blocks, |(_, _, b)| b.raw.as_ref()))
+    .execute(&mut **tx)
+    .await?;
+    let mut sources = Vec::new();
+    for &(offset, speaker, block) in blocks {
+        let source = event_embedding_source(speaker, block)
+            .map(|(kind, text)| (kind, text.trim()))
+            .filter(|(_, text)| !text.is_empty());
+        if source.is_none() && !rewrite {
+            continue;
+        }
+        let key = format!("event:{session_uuid}:{offset}:{}", block.ord);
+        if let Some((kind, text)) = source {
+            sources.push((kind, key, offset, block.ord, hash_text(text)));
+        } else {
+            mark_embedding_source_deleted(tx, &key).await?;
+        }
     }
-    Ok(())
-}
-
-async fn enqueue_event_embedding_source(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    session_uuid: Uuid,
-    byte_offset: i64,
-    speaker: Speaker,
-    block: &Block,
-) -> sqlx::Result<()> {
-    let source_key = format!("event:{session_uuid}:{byte_offset}:{}", block.ord);
-    let Some((source_kind, text)) = event_embedding_source(speaker, block) else {
-        mark_embedding_source_deleted(tx, &source_key).await?;
-        return Ok(());
-    };
-    let text = text.trim();
-    if text.is_empty() {
-        mark_embedding_source_deleted(tx, &source_key).await?;
+    if sources.is_empty() {
         return Ok(());
     }
     sqlx::query(
         "INSERT INTO retrieval_embedding_sources \
             (source_family, source_kind, source_key, session_uuid, byte_offset, block_ord, \
              content_hash, index_status, index_error, last_seen_at, dirty_at, deleted_at, updated_at) \
-         VALUES ('event_block', $1, $2, $3, $4, $5, $6, 'pending', NULL, NOW(), NOW(), NULL, NOW()) \
+         SELECT 'event_block', kind, key, $1, off, ord, hash, 'pending', NULL, NOW(), NOW(), NULL, NOW()
+         FROM UNNEST($2::text[], $3::text[], $4::bigint[], $5::int[], $6::text[]) AS s(kind,key,off,ord,hash) \
          ON CONFLICT (source_key) DO UPDATE SET \
              source_family = 'event_block', \
              source_kind = EXCLUDED.source_kind, \
@@ -379,12 +406,12 @@ async fn enqueue_event_embedding_source(
              deleted_at = NULL, \
              updated_at = NOW()",
     )
-    .bind(source_kind)
-    .bind(&source_key)
     .bind(session_uuid)
-    .bind(byte_offset)
-    .bind(block.ord)
-    .bind(hash_text(text))
+    .bind(column(&sources, |s| s.0))
+    .bind(column(&sources, |s| &s.1))
+    .bind(column(&sources, |s| s.2))
+    .bind(column(&sources, |s| s.3))
+    .bind(column(&sources, |s| &s.4))
     .execute(&mut **tx)
     .await?;
     Ok(())

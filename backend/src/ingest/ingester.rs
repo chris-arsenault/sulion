@@ -42,7 +42,7 @@ pub use canonical_backfill::backfill_canonical_blocks;
 pub(super) use canonical_backfill::backfill_conversation_blocks;
 use canonical_backfill::set_parent_session;
 use codex_lineage::load_codex_context;
-use insert::{insert_event, InsertError};
+use insert::Batch;
 
 /// Heartbeat interval for the "I'm alive, here's what I've done" log.
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(60);
@@ -583,7 +583,7 @@ async fn process_file(
             committed = file.committed_offset,
             "file shorter than committed offset; resetting",
         );
-        set_offset(pool, file.session_uuid, &file.path, 0).await?;
+        set_offset(pool, file.session_uuid, &file.path, 0, None).await?;
         result.committed_offset = 0;
         return Ok(result);
     }
@@ -598,11 +598,7 @@ async fn process_file(
         .take(read_cap as u64)
         .read_to_end(&mut buf)?;
 
-    // Walk the buffer. For each newline-terminated line, insert an event
-    // and advance `next_committed` past the newline.
-    let mut line_start: usize = 0;
-    let mut next_committed = file.committed_offset;
-    let mut first_inserted_offset: Option<i64> = None;
+    let mut line_start = 0;
     let mut codex_ctx = match source {
         TranscriptSource::Codex => Some(load_codex_context(pool, file.session_uuid).await?),
         TranscriptSource::ClaudeCode | TranscriptSource::Antigravity => None,
@@ -612,73 +608,72 @@ async fn process_file(
     let mut admitted = 0usize;
     let admission_started = Instant::now();
 
-    for (i, &b) in buf.iter().enumerate() {
-        if b != b'\n' {
-            continue;
+    let mut lines = buf.split_inclusive(|&b| b == b'\n');
+    loop {
+        let mut batch = Batch::new(file.session_uuid, source);
+        while !batch.full() && admitted < ADMIT_LINES_PER_TICK {
+            let Some(compact_line) = lines.next().and_then(|line| line.strip_suffix(b"\n")) else {
+                result.backlogged = pending > buf.len();
+                break;
+            };
+            let byte_offset = file.committed_offset + line_start as i64;
+            let line = if let Some(full) = &mut full_transcript {
+                match full.resolve(compact_line) {
+                    Ok(Some(line)) => line,
+                    Ok(None) => break,
+                    Err(err) => {
+                        tracing::warn!(%err, path = %file.path.display(), byte_offset, "read full Antigravity transcript");
+                        break;
+                    }
+                }
+            } else {
+                compact_line
+            };
+
+            batch.push(
+                byte_offset,
+                line,
+                codex_ctx.as_mut(),
+                subagent_tool_use_id.as_deref(),
+                None,
+            );
+            line_start += compact_line.len() + 1;
+            admitted += 1;
         }
-        if admission_closed(admitted, admission_started) {
-            result.backlogged = true;
+        let next = file.committed_offset + line_start as i64;
+        if next == result.committed_offset {
             break;
         }
-        admitted += 1;
-        let byte_offset = file.committed_offset + line_start as i64;
-        let compact_line = &buf[line_start..i];
-        let line = if let Some(full) = &mut full_transcript {
-            match full.resolve(compact_line) {
-                Ok(Some(line)) => line,
-                Ok(None) => break,
-                Err(err) => {
-                    tracing::warn!(%err, path = %file.path.display(), byte_offset, "read full Antigravity transcript");
-                    break;
-                }
+        let more_lines = batch.full() || admitted == ADMIT_LINES_PER_TICK;
+        let errors = batch.parse_errors;
+        match batch.commit(pool, Some((&file.path, next))).await {
+            Ok(count) => {
+                result.events_inserted += count;
+                result.parse_errors += errors;
+                result.committed_offset = next;
             }
-        } else {
-            compact_line
-        };
-        match insert_event(
-            pool,
-            file.session_uuid,
-            source,
-            byte_offset,
-            line,
-            codex_ctx.as_mut(),
-            subagent_tool_use_id.as_deref(),
-            None,
-        )
-        .await
-        {
-            Ok(inserted) => {
-                if inserted {
-                    first_inserted_offset.get_or_insert(byte_offset);
-                    result.events_inserted += 1;
-                }
-            }
-            Err(InsertError::ParseFailed) => {
-                result.parse_errors += 1;
-            }
-            Err(InsertError::Db(err)) => {
-                tracing::warn!(%err, byte_offset, "insert_event db failure");
+            Err(err) => {
+                result.backlogged = false;
+                tracing::warn!(%err, path = %file.path.display(), offset = result.committed_offset, "ingest batch failed, will retry");
+                break;
             }
         }
-        line_start = i + 1;
-        next_committed = file.committed_offset + line_start as i64;
+        if !more_lines {
+            break;
+        }
+        if admission_closed(admitted, admission_started) {
+            result.backlogged = pending > buf.len() || buf[line_start..].contains(&b'\n');
+            break;
+        }
     }
 
     // Any tail after the last newline is a partial line. Left in the
     // file; will be re-read on the next tick once it's newline-terminated.
-    if next_committed == file.committed_offset
-        && buf.len() >= MAX_READ_BYTES
-        && !buf.contains(&b'\n')
-    {
+    if line_start == 0 && buf.len() >= MAX_READ_BYTES && !buf.contains(&b'\n') {
         skip_oversized_line(pool, file, buf.len(), &mut result).await?;
         return Ok(result);
     }
 
-    if next_committed != file.committed_offset {
-        set_offset(pool, file.session_uuid, &file.path, next_committed).await?;
-        result.committed_offset = next_committed;
-    }
-    rebuild_if_inserted_behind(pool, file.session_uuid, first_inserted_offset).await?;
     Ok(result)
 }
 
@@ -703,7 +698,7 @@ async fn skip_oversized_line(
                 "oversized transcript line; skipping to the next line boundary",
             );
             result.parse_errors += 1;
-            set_offset(pool, file.session_uuid, &file.path, resume).await?;
+            set_offset(pool, file.session_uuid, &file.path, resume, None).await?;
             result.committed_offset = resume;
         }
         None => {
@@ -719,37 +714,9 @@ async fn skip_oversized_line(
     Ok(())
 }
 
-/// A file's slice of this tick is spent; at least one line always goes in.
+/// Check the time budget only between whole batches.
 fn admission_closed(admitted: usize, started: Instant) -> bool {
     admitted == ADMIT_LINES_PER_TICK || (admitted > 0 && started.elapsed() >= ADMIT_TIME_PER_TICK)
-}
-
-/// A replaced transcript can insert lines at offsets the timeline has
-/// already passed. The reducer only moves forward, so the session is
-/// rebuilt from its canonical events instead.
-async fn rebuild_if_inserted_behind(
-    pool: &Pool,
-    session_uuid: Uuid,
-    first_inserted_offset: Option<i64>,
-) -> anyhow::Result<()> {
-    let Some(first_inserted_offset) = first_inserted_offset else {
-        return Ok(());
-    };
-    let projected_through: Option<i64> = sqlx::query_scalar(
-        "SELECT projected_through FROM timeline_session_state WHERE session_uuid = $1",
-    )
-    .bind(session_uuid)
-    .fetch_optional(pool)
-    .await?;
-    if projected_through.is_some_and(|through| first_inserted_offset <= through) {
-        tracing::warn!(
-            session = %session_uuid,
-            first_inserted_offset,
-            "events inserted behind the timeline cursor; rebuilding the session",
-        );
-        super::projection::request_rebuild(pool, session_uuid).await?;
-    }
-    Ok(())
 }
 
 /// Best-effort read of the spawn linkage from the transcript's sibling
@@ -829,14 +796,21 @@ async fn upsert_agent_session(
     Ok(())
 }
 
-async fn set_offset(
-    pool: &Pool,
+/// A replaced file can insert behind the timeline cursor. Flag the
+/// rebuild in the same commit so the checkpoint cannot outrun it.
+async fn set_offset<'e>(
+    pool: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
     session_uuid: Uuid,
     path: &Path,
     offset: i64,
-) -> anyhow::Result<()> {
+    first_inserted: Option<i64>,
+) -> sqlx::Result<()> {
     sqlx::query(
-        "INSERT INTO ingester_state (session_uuid, file_path, last_committed_byte_offset, updated_at) \
+        "WITH rebuild AS (
+            UPDATE timeline_session_state SET projection_version = 0
+             WHERE session_uuid = $1 AND projected_through >= $4
+         )
+         INSERT INTO ingester_state (session_uuid, file_path, last_committed_byte_offset, updated_at) \
          VALUES ($1, $2, $3, NOW()) \
          ON CONFLICT (session_uuid) DO UPDATE SET \
            file_path = EXCLUDED.file_path, \
@@ -846,6 +820,7 @@ async fn set_offset(
     .bind(session_uuid)
     .bind(path.to_string_lossy().as_ref())
     .bind(offset)
+    .bind(first_inserted)
     .execute(pool)
     .await?;
     Ok(())

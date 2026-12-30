@@ -5,12 +5,12 @@
 
 use anyhow::Context;
 use chrono::{DateTime, Utc};
-use ring::digest;
-use sqlx::{FromRow, Postgres, Transaction};
+use sqlx::{FromRow, Postgres, QueryBuilder, Transaction};
 use uuid::Uuid;
 
 use crate::db::Pool;
-use crate::ingest::timeline::reduce::{Changes, OpRow, Reducer, SessionState, TurnRow};
+use crate::ingest::column;
+use crate::ingest::timeline::reduce::{Changes, OpRow, Reducer, SessionState};
 use crate::ingest::timeline::{load_session_events, SessionEventFilter, TimelineItem};
 
 use super::load_file_touch_context;
@@ -160,7 +160,7 @@ pub async fn project_batch(
     if applied > 0 {
         let file_context = load_file_touch_context(pool, session_uuid).await?;
         let child_of = claude_subagent_parent(&mut tx, session_uuid).await?;
-        let backend = PgBackend { tx, session_uuid };
+        let backend = PgBackend::for_batch(tx, session_uuid, &events).await?;
         let mut reducer = Reducer::new(backend, session_uuid, row.state(), file_context, child_of);
         for event in events {
             reducer.apply(event).await?;
@@ -204,7 +204,7 @@ pub async fn project_until_caught_up(pool: &Pool, session_uuid: Uuid) -> anyhow:
 
 /// Ask for the session to be rebuilt from its canonical events on its next
 /// batch. Used when events were inserted behind the cursor.
-pub async fn request_rebuild(pool: &Pool, session_uuid: Uuid) -> anyhow::Result<()> {
+async fn request_rebuild(pool: &Pool, session_uuid: Uuid) -> anyhow::Result<()> {
     sqlx::query("UPDATE timeline_session_state SET projection_version = 0 WHERE session_uuid = $1")
         .bind(session_uuid)
         .execute(pool)
@@ -466,82 +466,37 @@ async fn persist(
     session_uuid: Uuid,
     changes: &Changes,
 ) -> anyhow::Result<()> {
-    for turn in &changes.turns {
-        upsert_turn(tx, session_uuid, turn).await?;
-    }
-    for (turn_id, offset, chunk) in &changes.items {
-        sqlx::query(
-            "INSERT INTO timeline_items (session_uuid, turn_id, byte_offset, body) \
-             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
-        )
-        .bind(session_uuid)
-        .bind(turn_id)
-        .bind(offset)
-        .bind(serde_json::to_value(chunk).context("serialize timeline item")?)
-        .execute(&mut **tx)
-        .await
-        .context("insert timeline item")?;
-    }
-    for op in &changes.new_ops {
-        insert_operation(tx, session_uuid, op).await?;
-        refresh_operation_sources(tx, session_uuid, op).await?;
-    }
-    for (op, input_changed) in &changes.updated_ops {
-        update_operation(tx, session_uuid, op, *input_changed).await?;
-        refresh_operation_sources(tx, session_uuid, op).await?;
-    }
-    for (turn_id, operation_ord, touches) in &changes.touches {
-        replace_file_touches(tx, session_uuid, *turn_id, *operation_ord, touches).await?;
-    }
-    for (message_id, usage) in &changes.usage {
-        sqlx::query(
-            "INSERT INTO timeline_message_usage \
-                 (session_uuid, message_id, turn_id, input_tokens, output_tokens) \
-             VALUES ($1, $2, $3, $4, $5) \
-             ON CONFLICT (session_uuid, message_id) DO UPDATE SET \
-                 turn_id = EXCLUDED.turn_id, input_tokens = EXCLUDED.input_tokens, \
-                 output_tokens = EXCLUDED.output_tokens",
-        )
-        .bind(session_uuid)
-        .bind(message_id)
-        .bind(usage.turn_id)
-        .bind(usage.input_tokens)
-        .bind(usage.output_tokens)
-        .execute(&mut **tx)
-        .await
-        .context("record response usage")?;
-    }
-    for link in &changes.links {
-        sqlx::query(
-            "INSERT INTO timeline_child_links \
-                 (session_uuid, pair_id, child_session_uuid, child_turn_id) \
-             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
-        )
-        .bind(link.session_uuid)
-        .bind(&link.pair_id)
-        .bind(link.child_session_uuid)
-        .bind(link.child_turn_id)
-        .execute(&mut **tx)
-        .await
-        .context("record child link")?;
-    }
-    Ok(())
-}
-
-async fn upsert_turn(
-    tx: &mut Transaction<'_, Postgres>,
-    session_uuid: Uuid,
-    turn: &TurnRow,
-) -> anyhow::Result<()> {
-    sqlx::query(
-        "INSERT INTO timeline_turns \
+    for chunk in changes.turns.chunks(1000) {
+        let mut query = QueryBuilder::new(
+            "INSERT INTO timeline_turns \
              (session_uuid, turn_id, turn_ord, is_sidechain_turn, preview, user_prompt_text, \
               prompt_event_uuid, start_timestamp, end_timestamp, duration_ms, event_count, \
               operation_count, thinking_count, has_errors, markdown, input_tokens, output_tokens, \
-              usage_baseline_input, usage_baseline_output) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, '', $15, $16, \
-                 $17, $18) \
-         ON CONFLICT (session_uuid, turn_id) DO UPDATE SET \
+              usage_baseline_input, usage_baseline_output) ",
+        );
+        query.push_values(chunk, |mut row, turn| {
+            row.push_bind(session_uuid)
+                .push_bind(turn.turn_id)
+                .push_bind(turn.turn_ord)
+                .push_bind(turn.is_sidechain)
+                .push_bind(&turn.preview)
+                .push_bind(turn.user_prompt_text.as_deref())
+                .push_bind(turn.prompt_event_uuid.as_deref())
+                .push_bind(turn.start_timestamp)
+                .push_bind(turn.end_timestamp)
+                .push_bind(turn.duration_ms)
+                .push_bind(turn.event_count)
+                .push_bind(turn.operation_count)
+                .push_bind(turn.thinking_count)
+                .push_bind(turn.has_errors)
+                .push_bind("")
+                .push_bind(turn.input_tokens)
+                .push_bind(turn.output_tokens)
+                .push_bind(turn.usage_baseline_input)
+                .push_bind(turn.usage_baseline_output);
+        });
+        query.push(
+            " ON CONFLICT (session_uuid, turn_id) DO UPDATE SET \
              preview = EXCLUDED.preview, \
              end_timestamp = EXCLUDED.end_timestamp, \
              duration_ms = EXCLUDED.duration_ms, \
@@ -551,164 +506,235 @@ async fn upsert_turn(
              has_errors = EXCLUDED.has_errors, \
              input_tokens = EXCLUDED.input_tokens, \
              output_tokens = EXCLUDED.output_tokens",
-    )
-    .bind(session_uuid)
-    .bind(turn.turn_id)
-    .bind(turn.turn_ord)
-    .bind(turn.is_sidechain)
-    .bind(&turn.preview)
-    .bind(turn.user_prompt_text.as_deref())
-    .bind(turn.prompt_event_uuid.as_deref())
-    .bind(turn.start_timestamp)
-    .bind(turn.end_timestamp)
-    .bind(turn.duration_ms)
-    .bind(turn.event_count)
-    .bind(turn.operation_count)
-    .bind(turn.thinking_count)
-    .bind(turn.has_errors)
-    .bind(turn.input_tokens)
-    .bind(turn.output_tokens)
-    .bind(turn.usage_baseline_input)
-    .bind(turn.usage_baseline_output)
-    .execute(&mut **tx)
-    .await
-    .context("upsert timeline turn")?;
+        );
+        query
+            .build()
+            .persistent(false)
+            .execute(&mut **tx)
+            .await
+            .context("upsert timeline turns")?;
+    }
+    for chunk in changes.items.chunks(1000) {
+        let mut query = QueryBuilder::new(
+            "INSERT INTO timeline_items (session_uuid, turn_id, byte_offset, body) ",
+        );
+        query.push_values(chunk, |mut row, (turn_id, offset, item)| {
+            row.push_bind(session_uuid)
+                .push_bind(turn_id)
+                .push_bind(offset)
+                .push_bind(sqlx::types::Json(item));
+        });
+        query.push(" ON CONFLICT DO NOTHING");
+        query
+            .build()
+            .persistent(false)
+            .execute(&mut **tx)
+            .await
+            .context("insert timeline items")?;
+    }
+    persist_operations(tx, session_uuid, changes).await?;
+    for chunk in changes.usage.chunks(1000) {
+        let mut query = QueryBuilder::new(
+            "INSERT INTO timeline_message_usage \
+                 (session_uuid, message_id, turn_id, input_tokens, output_tokens) ",
+        );
+        query.push_values(chunk, |mut row, (message_id, usage)| {
+            row.push_bind(session_uuid)
+                .push_bind(message_id)
+                .push_bind(usage.turn_id)
+                .push_bind(usage.input_tokens)
+                .push_bind(usage.output_tokens);
+        });
+        query.push(
+            " ON CONFLICT (session_uuid, message_id) DO UPDATE SET \
+                 turn_id = EXCLUDED.turn_id, input_tokens = EXCLUDED.input_tokens, \
+                 output_tokens = EXCLUDED.output_tokens",
+        );
+        query
+            .build()
+            .persistent(false)
+            .execute(&mut **tx)
+            .await
+            .context("record response usage")?;
+    }
+    for chunk in changes.links.chunks(1000) {
+        let mut query = QueryBuilder::new(
+            "INSERT INTO timeline_child_links \
+                 (session_uuid, pair_id, child_session_uuid, child_turn_id) ",
+        );
+        query.push_values(chunk, |mut row, link| {
+            row.push_bind(link.session_uuid)
+                .push_bind(&link.pair_id)
+                .push_bind(link.child_session_uuid)
+                .push_bind(link.child_turn_id);
+        });
+        query.push(" ON CONFLICT DO NOTHING");
+        query
+            .build()
+            .persistent(false)
+            .execute(&mut **tx)
+            .await
+            .context("record child links")?;
+    }
+
     Ok(())
 }
 
-async fn insert_operation(
+async fn persist_operations(
     tx: &mut Transaction<'_, Postgres>,
     session_uuid: Uuid,
-    op: &OpRow,
+    changes: &Changes,
 ) -> anyhow::Result<()> {
-    sqlx::query(
-        "INSERT INTO timeline_operations \
+    for chunk in changes.new_ops.chunks(1000) {
+        let mut query = QueryBuilder::new(
+            "INSERT INTO timeline_operations \
              (session_uuid, turn_id, operation_ord, pair_id, name, raw_name, operation_type, \
               operation_category, input, result_content, result_payload, result_is_error, \
               is_error, is_pending, call_offset, call_at, changed_at, call_error, running_cell, \
-              finished_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
-                 $18, $19, $20)",
-    )
-    .bind(session_uuid)
-    .bind(op.turn_id)
-    .bind(op.operation_ord)
-    .bind(&op.pair_id)
-    .bind(&op.name)
-    .bind(op.raw_name.as_deref())
-    .bind(op.operation_type.as_deref())
-    .bind(op.category.map(|category| category.as_str()))
-    .bind(op.input.as_ref())
-    .bind(op.result_content.as_deref())
-    .bind(op.result_payload.as_ref())
-    .bind(op.result_is_error)
-    .bind(op.is_error)
-    .bind(op.is_pending)
-    .bind(op.call_offset)
-    .bind(op.call_at)
-    .bind(op.changed_at)
-    .bind(op.call_error)
-    .bind(op.running_cell.as_deref())
-    .bind(op.finished_at)
-    .execute(&mut **tx)
-    .await
-    .context("insert timeline operation")?;
-    Ok(())
-}
-
-/// A result, runtime evidence or completed wait changed the operation. The
-/// call's input is written only when evidence changed it.
-async fn update_operation(
-    tx: &mut Transaction<'_, Postgres>,
-    session_uuid: Uuid,
-    op: &OpRow,
-    input_changed: bool,
-) -> anyhow::Result<()> {
-    sqlx::query(
-        "UPDATE timeline_operations SET \
-             input = CASE WHEN $4 THEN $5 ELSE input END, \
-             result_content = $6, result_payload = $7, result_is_error = $8, is_error = $9, \
-             is_pending = $10, changed_at = $11, call_error = $12, running_cell = $13, \
-             finished_at = $14 \
-         WHERE session_uuid = $1 AND turn_id = $2 AND operation_ord = $3",
-    )
-    .bind(session_uuid)
-    .bind(op.turn_id)
-    .bind(op.operation_ord)
-    .bind(input_changed)
-    .bind(op.input.as_ref())
-    .bind(op.result_content.as_deref())
-    .bind(op.result_payload.as_ref())
-    .bind(op.result_is_error)
-    .bind(op.is_error)
-    .bind(op.is_pending)
-    .bind(op.changed_at)
-    .bind(op.call_error)
-    .bind(op.running_cell.as_deref())
-    .bind(op.finished_at)
-    .execute(&mut **tx)
-    .await
-    .context("update timeline operation")?;
-    Ok(())
-}
-
-/// Touches are numbered within their operation, so replacing one
-/// operation's touches never renumbers another's.
-async fn replace_file_touches(
-    tx: &mut Transaction<'_, Postgres>,
-    session_uuid: Uuid,
-    turn_id: i64,
-    operation_ord: i32,
-    touches: &[crate::ingest::timeline::TimelineFileTouch],
-) -> anyhow::Result<()> {
-    sqlx::query(
-        "DELETE FROM timeline_file_touches \
-          WHERE session_uuid = $1 AND turn_id = $2 AND operation_ord = $3",
-    )
-    .bind(session_uuid)
-    .bind(turn_id)
-    .bind(operation_ord)
-    .execute(&mut **tx)
-    .await
-    .context("clear operation file touches")?;
-    for (index, touch) in touches.iter().enumerate().take(TOUCHES_PER_OPERATION) {
-        sqlx::query(
-            "INSERT INTO timeline_file_touches \
-                 (session_uuid, turn_id, touch_ord, operation_ord, repo_name, repo_rel_path, \
-                  touch_kind, is_write) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-        )
-        .bind(session_uuid)
-        .bind(turn_id)
-        .bind(operation_ord * TOUCHES_PER_OPERATION as i32 + index as i32)
-        .bind(operation_ord)
-        .bind(&touch.repo)
-        .bind(&touch.path)
-        .bind(&touch.touch_kind)
-        .bind(touch.is_write)
-        .execute(&mut **tx)
-        .await
-        .context("insert operation file touch")?;
+              finished_at) ",
+        );
+        query.push_values(chunk, |mut row, op| {
+            row.push_bind(session_uuid)
+                .push_bind(op.turn_id)
+                .push_bind(op.operation_ord)
+                .push_bind(&op.pair_id)
+                .push_bind(&op.name)
+                .push_bind(op.raw_name.as_deref())
+                .push_bind(op.operation_type.as_deref())
+                .push_bind(op.category.map(|c| c.as_str()))
+                .push_bind(op.input.as_ref())
+                .push_bind(op.result_content.as_deref())
+                .push_bind(op.result_payload.as_ref())
+                .push_bind(op.result_is_error)
+                .push_bind(op.is_error)
+                .push_bind(op.is_pending)
+                .push_bind(op.call_offset)
+                .push_bind(op.call_at)
+                .push_bind(op.changed_at)
+                .push_bind(op.call_error)
+                .push_bind(op.running_cell.as_deref())
+                .push_bind(op.finished_at);
+        });
+        query
+            .build()
+            .persistent(false)
+            .execute(&mut **tx)
+            .await
+            .context("insert timeline operations")?;
     }
+    if !changes.updated_ops.is_empty() {
+        update_operations(tx, session_uuid, &changes.updated_ops).await?;
+    }
+    let operations: Vec<_> = changes
+        .new_ops
+        .iter()
+        .chain(changes.updated_ops.iter().map(|(op, _)| op))
+        .collect();
+    if !operations.is_empty() {
+        refresh_operation_sources(tx, session_uuid, &operations).await?;
+    }
+    if !changes.touches.is_empty() {
+        replace_file_touches(tx, session_uuid, changes).await?;
+    }
+    Ok(())
+}
+
+async fn update_operations(
+    tx: &mut Transaction<'_, Postgres>,
+    session_uuid: Uuid,
+    updates: &[(OpRow, bool)],
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE timeline_operations op SET
+             input = CASE WHEN u.input_changed THEN u.input ELSE op.input END,
+             result_content = u.content, result_payload = u.payload, result_is_error = u.failed,
+             is_error = u.is_error, is_pending = u.pending, changed_at = u.changed_at,
+             call_error = u.call_error, running_cell = u.cell, finished_at = u.finished
+         FROM UNNEST($2::bigint[], $3::int[], $4::bool[], $5::jsonb[], $6::text[], $7::jsonb[],
+              $8::bool[], $9::bool[], $10::bool[], $11::bigint[], $12::bool[], $13::text[], $14::timestamptz[])
+              AS u(turn_id, ord, input_changed, input, content, payload, failed, is_error,
+                   pending, changed_at, call_error, cell, finished)
+         WHERE op.session_uuid = $1 AND op.turn_id = u.turn_id AND op.operation_ord = u.ord",
+    )
+    .bind(session_uuid)
+    .bind(column(updates, |(op, _)| op.turn_id))
+    .bind(column(updates, |(op, _)| op.operation_ord))
+    .bind(column(updates, |(_, changed)| *changed))
+    .bind(column(updates, |(op, _)| op.input.as_ref()))
+    .bind(column(updates, |(op, _)| op.result_content.as_deref()))
+    .bind(column(updates, |(op, _)| op.result_payload.as_ref()))
+    .bind(column(updates, |(op, _)| op.result_is_error))
+    .bind(column(updates, |(op, _)| op.is_error))
+    .bind(column(updates, |(op, _)| op.is_pending))
+    .bind(column(updates, |(op, _)| op.changed_at))
+    .bind(column(updates, |(op, _)| op.call_error))
+    .bind(column(updates, |(op, _)| op.running_cell.as_deref()))
+    .bind(column(updates, |(op, _)| op.finished_at))
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
 const TOUCHES_PER_OPERATION: usize = 1024;
 
-/// Refreshes the operation's retrieval sources from its stored row. The call
-/// and result texts are formed in SQL so their hashes match earlier ones.
+async fn replace_file_touches(
+    tx: &mut Transaction<'_, Postgres>,
+    session_uuid: Uuid,
+    changes: &Changes,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "DELETE FROM timeline_file_touches t USING UNNEST($2::bigint[], $3::int[]) AS u(turn_id,ord)
+          WHERE session_uuid = $1 AND t.turn_id = u.turn_id AND t.operation_ord = u.ord")
+        .bind(session_uuid)
+        .bind(column(&changes.touches, |r| r.0))
+        .bind(column(&changes.touches, |r| r.1))
+        .execute(&mut **tx).await?;
+    let rows: Vec<_> = changes
+        .touches
+        .iter()
+        .flat_map(|(turn, ord, touches)| {
+            touches
+                .iter()
+                .take(TOUCHES_PER_OPERATION)
+                .enumerate()
+                .map(move |(i, t)| (turn, ord, i, t))
+        })
+        .collect();
+    for chunk in rows.chunks(1000) {
+        let mut query = QueryBuilder::new(
+            "INSERT INTO timeline_file_touches
+                 (session_uuid, turn_id, touch_ord, operation_ord, repo_name, repo_rel_path,
+                  touch_kind, is_write) ",
+        );
+        query.push_values(chunk, |mut row, (turn, ord, index, touch)| {
+            row.push_bind(session_uuid)
+                .push_bind(**turn)
+                .push_bind(**ord * TOUCHES_PER_OPERATION as i32 + *index as i32)
+                .push_bind(**ord)
+                .push_bind(&touch.repo)
+                .push_bind(&touch.path)
+                .push_bind(&touch.touch_kind)
+                .push_bind(touch.is_write);
+        });
+        query.build().persistent(false).execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+/// Form and hash the same call/result text for every changed operation in one pass.
 async fn refresh_operation_sources(
     tx: &mut Transaction<'_, Postgres>,
     session_uuid: Uuid,
-    op: &OpRow,
+    operations: &[&OpRow],
 ) -> anyhow::Result<()> {
-    let (call_text, result_text): (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT \
+    sqlx::query(
+        "WITH texts AS (
+         SELECT turn_id, operation_ord, result_is_error OR is_error AS failed,
              CASE \
                WHEN input IS NOT NULL \
                 AND length(trim(concat_ws(' ', name, raw_name, operation_type, operation_category, input::TEXT))) > 0 \
                THEN concat_ws(' ', name, raw_name, operation_type, operation_category, left(input::TEXT, 300)) \
-             END, \
+             END AS call_text, \
              CASE \
                WHEN (result_content IS NOT NULL OR result_payload IS NOT NULL OR result_is_error OR is_error) \
                 AND length(trim(concat_ws(' ', name, result_content, result_payload::TEXT))) > 0 \
@@ -718,56 +744,22 @@ async fn refresh_operation_sources(
                       THEN left(concat_ws(' ', name, result_content, result_payload::TEXT), 1000) \
                       ELSE concat_ws(' ', name, result_content, result_payload::TEXT) \
                     END \
-             END \
-           FROM timeline_operations \
-          WHERE session_uuid = $1 AND turn_id = $2 AND operation_ord = $3",
-    )
-    .bind(session_uuid)
-    .bind(op.turn_id)
-    .bind(op.operation_ord)
-    .fetch_one(&mut **tx)
-    .await
-    .context("form operation retrieval text")?;
-
-    let base = format!(
-        "operation:{session_uuid}:{}:{}",
-        op.turn_id, op.operation_ord
-    );
-    if let Some(text) = call_text {
-        let key = format!("{base}:call");
-        upsert_operation_source(tx, "operation_call", "tool_call", &key, op, &text).await?;
-    }
-    if let Some(text) = result_text {
-        let kind = if op.result_is_error || op.is_error {
-            "tool_error"
-        } else {
-            "tool_result"
-        };
-        let key = format!("{base}:result");
-        upsert_operation_source(tx, "operation_result", kind, &key, op, &text).await?;
-    }
-    Ok(())
-}
-
-async fn upsert_operation_source(
-    tx: &mut Transaction<'_, Postgres>,
-    source_family: &str,
-    source_kind: &str,
-    source_key: &str,
-    op: &OpRow,
-    text: &str,
-) -> anyhow::Result<()> {
-    let session_uuid: Uuid = source_key
-        .split(':')
-        .nth(1)
-        .and_then(|id| Uuid::parse_str(id).ok())
-        .context("operation source key names its session")?;
-    sqlx::query(
-        "WITH changed_source AS ( \
-             INSERT INTO retrieval_embedding_sources \
-            (source_family, source_kind, source_key, session_uuid, turn_id, operation_ord, \
-             content_hash, index_status, index_error, last_seen_at, dirty_at, deleted_at, updated_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', NULL, NOW(), NOW(), NULL, NOW()) \
+             END AS result_text
+         FROM timeline_operations
+         JOIN UNNEST($2::bigint[], $3::int[]) AS u(turn_id,operation_ord) USING(turn_id,operation_ord)
+         WHERE session_uuid = $1
+        ), changed_source AS (
+         INSERT INTO retrieval_embedding_sources
+            (source_family, source_kind, source_key, session_uuid, turn_id, operation_ord,
+             content_hash, index_status, index_error, last_seen_at, dirty_at, deleted_at, updated_at)
+         SELECT family, kind, concat_ws(':','operation',$1::uuid,turn_id,operation_ord,suffix),
+                $1,turn_id,operation_ord,encode(sha256(convert_to(body,'UTF8')),'hex'),
+                'pending',NULL,NOW(),NOW(),NULL,NOW()
+         FROM texts CROSS JOIN LATERAL (VALUES
+           ('operation_call','tool_call','call',call_text),
+           ('operation_result',CASE WHEN failed THEN 'tool_error' ELSE 'tool_result' END,'result',result_text)
+         ) src(family,kind,suffix,body)
+         WHERE body IS NOT NULL
              ON CONFLICT (source_key) DO UPDATE SET \
                  source_family = EXCLUDED.source_family, \
                  source_kind = EXCLUDED.source_kind, \
@@ -799,16 +791,10 @@ async fn upsert_operation_source(
           USING changed_source changed \
           WHERE re.source_key = changed.source_key",
     )
-    .bind(source_family)
-    .bind(source_kind)
-    .bind(source_key)
     .bind(session_uuid)
-    .bind(op.turn_id)
-    .bind(op.operation_ord)
-    .bind(hash_text(text))
-    .execute(&mut **tx)
-    .await
-    .context("upsert operation retrieval source")?;
+    .bind(column(operations, |op| op.turn_id))
+    .bind(column(operations, |op| op.operation_ord))
+    .execute(&mut **tx).await.context("refresh operation retrieval sources")?;
     Ok(())
 }
 
@@ -839,12 +825,4 @@ async fn reconcile_operation_sources(
     .await
     .context("reconcile operation retrieval sources")?;
     Ok(())
-}
-
-fn hash_text(text: &str) -> String {
-    let hash = digest::digest(&digest::SHA256, text.as_bytes());
-    hash.as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }

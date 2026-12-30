@@ -10,19 +10,22 @@ mod rebuild;
 mod records;
 pub(super) use rebuild::rebuild_usage_projection;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum UsageMode {
+    #[default]
     Cumulative,
     Delta,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
 struct UsageUpdate {
+    #[sqlx(skip)]
     mode: UsageMode,
     /// API response id for Delta sources. Claude Code emits one JSONL line
     /// per content block and repeats the identical usage object on each, so
     /// deltas are counted once per message id, not once per line.
     message_id: Option<String>,
+    #[sqlx(skip)]
     model: Option<String>,
     /// Standard, non-cached input. Cache writes and reads stay separate so
     /// pricing never has to infer which provider rate applies.
@@ -39,102 +42,98 @@ struct UsageUpdate {
 
 #[derive(sqlx::FromRow)]
 struct StoredUsage {
-    input_tokens: i64,
-    cached_input_tokens: i64,
-    cache_write_input_tokens: i64,
-    cache_write_1h_input_tokens: i64,
-    output_tokens: i64,
-    last_usage_message_id: Option<String>,
+    #[sqlx(flatten)]
+    total: UsageUpdate,
     last_byte_offset: i64,
     codex_response_records: bool,
 }
 
-pub(super) async fn upsert_from_event(
+type Receipt = (i64, DateTime<Utc>, UsageUpdate);
+
+pub(super) async fn upsert_batch<'a>(
     tx: &mut Transaction<'_, Postgres>,
-    session_uuid: Uuid,
+    session: Uuid,
     source: TranscriptSource,
-    byte_offset: i64,
-    observed_at: DateTime<Utc>,
-    value: &Value,
-) -> Result<(), sqlx::Error> {
-    let Some(usage) = extract_usage(source, value) else {
-        return Ok(());
-    };
-    let previous: Option<StoredUsage> = sqlx::query_as(
-        "SELECT input_tokens, cached_input_tokens, cache_write_input_tokens, \
-                cache_write_1h_input_tokens, output_tokens, last_usage_message_id, \
-                last_byte_offset, codex_response_records \
-           FROM agent_session_usage WHERE session_uuid = $1 FOR UPDATE",
-    )
-    .bind(session_uuid)
-    .fetch_optional(&mut **tx)
-    .await?;
-    if previous
-        .as_ref()
-        .is_some_and(|row| byte_offset <= row.last_byte_offset)
-    {
-        return Ok(());
-    }
-    if source == TranscriptSource::ClaudeCode {
-        return claude::apply_response(tx, session_uuid, byte_offset, observed_at, &usage).await;
-    }
-    let response_record = source == TranscriptSource::Codex && usage.mode == UsageMode::Delta;
-    if source == TranscriptSource::Codex
-        && !response_record
-        && previous
-            .as_ref()
-            .is_some_and(|row| row.codex_response_records)
-    {
-        return records::update_context(tx, session_uuid, byte_offset, observed_at, &usage).await;
-    }
-    if let Some(message_id) = usage.message_id.as_deref() {
-        if !records::claim_response(tx, session_uuid, message_id).await? {
-            return Ok(());
+    events: impl IntoIterator<Item = (i64, DateTime<Utc>, &'a Value)>,
+) -> sqlx::Result<()> {
+    let mut receipts = Vec::new();
+    let mut model = None;
+    for (offset, time, value) in events {
+        if source == TranscriptSource::Codex
+            && super::canonical::codex_record_kind(value) == Some("turn_context")
+        {
+            if let Some(name) = string_at(value, &["payload", "model"]) {
+                model = Some(name.to_owned());
+            }
+        }
+        if let Some(mut usage) = extract_usage(source, value) {
+            usage.model = usage.model.or_else(|| model.clone());
+            receipts.push((offset, time, usage));
         }
     }
-    let daily_delta = usage.daily_delta(previous.as_ref());
-    let recorded_model: Option<String> =
-        if source == TranscriptSource::Codex && usage.model.is_none() {
-            sqlx::query_scalar(
-                "SELECT payload #>> '{payload,model}' FROM events \
-             WHERE session_uuid = $1 AND byte_offset <= $2 AND kind = 'turn_context' \
-               AND subtype IS DISTINCT FROM 'inherited_history' \
-               AND payload #>> '{payload,model}' IS NOT NULL \
-             ORDER BY byte_offset DESC LIMIT 1",
+    if receipts.is_empty() {
+        return Ok(());
+    }
+    let previous: Option<StoredUsage> = sqlx::query_as(
+        "SELECT *, last_usage_message_id AS message_id FROM agent_session_usage
+         WHERE session_uuid = $1 FOR UPDATE",
+    )
+    .bind(session)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some(row) = &previous {
+        receipts.retain(|(off, _, _)| *off > row.last_byte_offset);
+    }
+    if receipts.is_empty() {
+        return Ok(());
+    }
+    let modern = previous
+        .as_ref()
+        .is_some_and(|row| row.codex_response_records);
+    let total = previous.map(|row| row.total);
+    if source == TranscriptSource::ClaudeCode {
+        return claude::apply_batch(tx, session, receipts, total).await;
+    }
+    let ids: Vec<_> = receipts
+        .iter()
+        .filter_map(|(_, _, u)| u.message_id.as_deref())
+        .collect();
+    if !ids.is_empty() {
+        let mut claimed: std::collections::HashSet<String> = sqlx::query_scalar::<_, String>(
+            "INSERT INTO agent_usage_responses (session_uuid, response_id)
+             SELECT $1, UNNEST($2::text[]) ON CONFLICT DO NOTHING RETURNING response_id",
+        )
+        .bind(session)
+        .bind(ids)
+        .fetch_all(&mut **tx)
+        .await?
+        .into_iter()
+        .collect();
+        receipts.retain(|(_, _, u)| u.message_id.as_ref().is_none_or(|id| claimed.remove(id)));
+    }
+    let mut replay = records::Replay::new(total, modern);
+    if source == TranscriptSource::Codex {
+        if let Some((offset, _, _)) = receipts
+            .iter()
+            .find(|(_, _, u)| u.model.is_none() && (!modern || u.mode == UsageMode::Delta))
+        {
+            replay.model = sqlx::query_scalar(
+                "SELECT payload #>> '{payload,model}' FROM events
+                 WHERE session_uuid = $1 AND byte_offset <= $2 AND kind = 'turn_context'
+                   AND subtype IS DISTINCT FROM 'inherited_history'
+                   AND payload #>> '{payload,model}' IS NOT NULL
+                 ORDER BY byte_offset DESC LIMIT 1",
             )
-            .bind(session_uuid)
-            .bind(byte_offset)
+            .bind(session)
+            .bind(offset)
             .fetch_optional(&mut **tx)
-            .await?
-        } else {
-            None
-        };
-    let model = usage
-        .model
-        .as_deref()
-        .or(recorded_model.as_deref())
-        .unwrap_or("(unknown model)");
-    store_usage(
-        tx,
-        session_uuid,
-        source,
-        byte_offset,
-        observed_at,
-        &usage,
-        response_record,
-    )
-    .await?;
-    add_model_daily(
-        tx,
-        session_uuid,
-        source.agent_id(),
-        model,
-        observed_at,
-        daily_delta,
-        usage.message_id.as_deref(),
-    )
-    .await?;
-    snapshot_daily(tx, session_uuid, observed_at).await
+            .await?;
+        }
+    }
+    for (offset, time, usage) in receipts {
+        replay.apply(offset, time, usage, source == TranscriptSource::Codex);
+    }
+    replay.persist(tx, session, source).await
 }
 
 async fn store_usage(
@@ -146,67 +145,28 @@ async fn store_usage(
     usage: &UsageUpdate,
     response_record: bool,
 ) -> Result<(), sqlx::Error> {
-    let is_delta = usage.mode == UsageMode::Delta;
     sqlx::query(
         "INSERT INTO agent_session_usage \
             (session_uuid, agent, input_tokens, cached_input_tokens, \
              cache_write_input_tokens, cache_write_1h_input_tokens, output_tokens, \
              reasoning_output_tokens, total_tokens, context_tokens, model_context_window, \
              last_byte_offset, observed_at, last_usage_message_id, codex_response_records, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $15, $16, NOW()) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW()) \
          ON CONFLICT (session_uuid) DO UPDATE SET \
             agent = EXCLUDED.agent, \
-            input_tokens = CASE \
-                WHEN NOT $14 THEN EXCLUDED.input_tokens \
-                WHEN $15::TEXT IS NOT NULL \
-                    AND $15 = agent_session_usage.last_usage_message_id \
-                    THEN agent_session_usage.input_tokens \
-                ELSE agent_session_usage.input_tokens + EXCLUDED.input_tokens END, \
-            cached_input_tokens = CASE \
-                WHEN NOT $14 THEN EXCLUDED.cached_input_tokens \
-                WHEN $15::TEXT IS NOT NULL \
-                    AND $15 = agent_session_usage.last_usage_message_id \
-                    THEN agent_session_usage.cached_input_tokens \
-                ELSE agent_session_usage.cached_input_tokens + EXCLUDED.cached_input_tokens END, \
-            cache_write_input_tokens = CASE \
-                WHEN NOT $14 THEN EXCLUDED.cache_write_input_tokens \
-                WHEN $15::TEXT IS NOT NULL \
-                    AND $15 = agent_session_usage.last_usage_message_id \
-                    THEN agent_session_usage.cache_write_input_tokens \
-                ELSE agent_session_usage.cache_write_input_tokens \
-                    + EXCLUDED.cache_write_input_tokens END, \
-            cache_write_1h_input_tokens = CASE \
-                WHEN NOT $14 THEN EXCLUDED.cache_write_1h_input_tokens \
-                WHEN $15::TEXT IS NOT NULL \
-                    AND $15 = agent_session_usage.last_usage_message_id \
-                    THEN agent_session_usage.cache_write_1h_input_tokens \
-                ELSE agent_session_usage.cache_write_1h_input_tokens \
-                    + EXCLUDED.cache_write_1h_input_tokens END, \
-            output_tokens = CASE \
-                WHEN NOT $14 THEN EXCLUDED.output_tokens \
-                WHEN $15::TEXT IS NOT NULL \
-                    AND $15 = agent_session_usage.last_usage_message_id \
-                    THEN agent_session_usage.output_tokens \
-                ELSE agent_session_usage.output_tokens + EXCLUDED.output_tokens END, \
-            reasoning_output_tokens = CASE \
-                WHEN NOT $14 THEN EXCLUDED.reasoning_output_tokens \
-                WHEN $15::TEXT IS NOT NULL \
-                    AND $15 = agent_session_usage.last_usage_message_id \
-                    THEN agent_session_usage.reasoning_output_tokens \
-                ELSE agent_session_usage.reasoning_output_tokens \
-                    + EXCLUDED.reasoning_output_tokens END, \
-            total_tokens = CASE \
-                WHEN NOT $14 THEN EXCLUDED.total_tokens \
-                WHEN $15::TEXT IS NOT NULL \
-                    AND $15 = agent_session_usage.last_usage_message_id \
-                    THEN agent_session_usage.total_tokens \
-                ELSE agent_session_usage.total_tokens + EXCLUDED.total_tokens END, \
+            input_tokens = EXCLUDED.input_tokens, \
+            cached_input_tokens = EXCLUDED.cached_input_tokens, \
+            cache_write_input_tokens = EXCLUDED.cache_write_input_tokens, \
+            cache_write_1h_input_tokens = EXCLUDED.cache_write_1h_input_tokens, \
+            output_tokens = EXCLUDED.output_tokens, \
+            reasoning_output_tokens = EXCLUDED.reasoning_output_tokens, \
+            total_tokens = EXCLUDED.total_tokens, \
             context_tokens = COALESCE(EXCLUDED.context_tokens, agent_session_usage.context_tokens), \
             model_context_window = COALESCE( \
                 EXCLUDED.model_context_window, agent_session_usage.model_context_window \
             ), \
             last_byte_offset = EXCLUDED.last_byte_offset, \
-            codex_response_records = agent_session_usage.codex_response_records OR $16, \
+            codex_response_records = agent_session_usage.codex_response_records OR $15, \
             observed_at = EXCLUDED.observed_at, \
             last_usage_message_id = COALESCE( \
                 EXCLUDED.last_usage_message_id, agent_session_usage.last_usage_message_id \
@@ -227,7 +187,6 @@ async fn store_usage(
     .bind(usage.model_context_window)
     .bind(byte_offset)
     .bind(observed_at)
-    .bind(is_delta)
     .bind(usage.message_id.as_deref())
     .bind(response_record)
     .execute(&mut **tx)
@@ -236,14 +195,8 @@ async fn store_usage(
 }
 
 impl UsageUpdate {
-    fn daily_delta(&self, previous: Option<&StoredUsage>) -> UsageComponents {
+    fn daily_delta(&self, previous: Option<&UsageUpdate>) -> UsageComponents {
         if self.mode == UsageMode::Delta {
-            let duplicate = self.message_id.as_deref().is_some_and(|message_id| {
-                previous.and_then(|row| row.last_usage_message_id.as_deref()) == Some(message_id)
-            });
-            if duplicate {
-                return UsageComponents::default();
-            }
             return UsageComponents {
                 input_tokens: self.input_tokens.max(0),
                 cached_input_tokens: self.cached_input_tokens.max(0),
@@ -602,15 +555,13 @@ mod tests {
             context_tokens: None,
             model_context_window: None,
         };
-        let previous = StoredUsage {
+        let previous = UsageUpdate {
             input_tokens: 50_000,
             cached_input_tokens: 40_000,
             cache_write_input_tokens: 5_000,
             cache_write_1h_input_tokens: 0,
             output_tokens: 9_000,
-            last_usage_message_id: None,
-            last_byte_offset: 0,
-            codex_response_records: false,
+            ..update.clone()
         };
         let delta = update.daily_delta(Some(&previous));
         assert_eq!(delta.input_tokens, 0);

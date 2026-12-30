@@ -32,7 +32,26 @@ pub async fn upsert_from_event(
     agent: &str,
     value: &Value,
 ) -> anyhow::Result<()> {
-    let patch = extract_metadata(agent, value);
+    upsert_batch(pool, session_uuid, agent, [value]).await
+}
+
+pub(super) async fn upsert_batch<'a>(
+    pool: &Pool,
+    session_uuid: Uuid,
+    agent: &str,
+    values: impl IntoIterator<Item = &'a Value>,
+) -> anyhow::Result<()> {
+    let mut patch = MetadataPatch::default();
+    for value in values {
+        let next = extract_metadata(agent, value);
+        patch.model = next.model.or(patch.model);
+        patch.model_provider = next.model_provider.or(patch.model_provider);
+        patch.reasoning_effort = next.reasoning_effort.or(patch.reasoning_effort);
+        patch.cli_version = next.cli_version.or(patch.cli_version);
+        patch.cwd = next.cwd.or(patch.cwd);
+        patch.model_context_window = next.model_context_window.or(patch.model_context_window);
+        patch.raw.extend(next.raw);
+    }
     if patch.is_empty() {
         return Ok(());
     }

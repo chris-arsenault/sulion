@@ -42,3 +42,8 @@ pub use timeline::{
 };
 
 pub(crate) use projection::REDUCER_VERSION;
+
+/// Collect one positional column of a PostgreSQL UNNEST batch.
+fn column<'a, R, T>(rows: &'a [R], field: impl Fn(&'a R) -> T) -> Vec<T> {
+    rows.iter().map(field).collect()
+}

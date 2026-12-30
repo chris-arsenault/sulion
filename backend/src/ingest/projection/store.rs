@@ -4,14 +4,18 @@ use anyhow::Context;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx::{FromRow, Postgres, Transaction};
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 use crate::ingest::canonical::OperationCategory;
 use crate::ingest::timeline::reduce::{Backend, MessageUsage, OpRow, TurnRow};
+use crate::ingest::timeline::StoredEvent;
 
 pub(super) struct PgBackend {
     pub(super) tx: Transaction<'static, Postgres>,
-    pub(super) session_uuid: Uuid,
+    session_uuid: Uuid,
+    prompts: HashSet<String>,
+    usage: HashMap<String, MessageUsage>,
 }
 
 #[derive(FromRow)]
@@ -94,6 +98,63 @@ const OP_COLUMNS: &str = "turn_id, operation_ord, pair_id, name, raw_name, opera
 type OpQuery<'q> = sqlx::query::QueryAs<'q, Postgres, OpDbRow, sqlx::postgres::PgArguments>;
 
 impl PgBackend {
+    /// The reducer checks these keys even for a first sighting. Fetch the
+    /// committed matches once, including the common case of no matches.
+    pub(super) async fn for_batch(
+        mut tx: Transaction<'static, Postgres>,
+        session_uuid: Uuid,
+        events: &[StoredEvent],
+    ) -> sqlx::Result<Self> {
+        let ids: Vec<_> = events
+            .iter()
+            .filter_map(|e| e.event_uuid.as_deref())
+            .collect();
+        let mut prompts = HashSet::new();
+        if !ids.is_empty() {
+            prompts.extend(
+                sqlx::query_scalar::<_, String>(
+                    "SELECT prompt_event_uuid FROM timeline_turns
+                     WHERE session_uuid = $1 AND prompt_event_uuid = ANY($2::text[])",
+                )
+                .bind(session_uuid)
+                .bind(ids)
+                .fetch_all(&mut *tx)
+                .await?,
+            );
+        }
+        let messages: Vec<_> = events
+            .iter()
+            .filter_map(|e| e.usage_message_id.as_deref())
+            .collect();
+        let mut usage = HashMap::new();
+        if !messages.is_empty() {
+            let rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(
+                "SELECT message_id, turn_id, input_tokens, output_tokens FROM timeline_message_usage
+                 WHERE session_uuid = $1 AND message_id = ANY($2::text[])",
+            )
+            .bind(session_uuid)
+            .bind(messages)
+            .fetch_all(&mut *tx)
+            .await?;
+            for (id, turn_id, input_tokens, output_tokens) in rows {
+                usage.insert(
+                    id,
+                    MessageUsage {
+                        turn_id,
+                        input_tokens,
+                        output_tokens,
+                    },
+                );
+            }
+        }
+        Ok(Self {
+            tx,
+            session_uuid,
+            prompts,
+            usage,
+        })
+    }
+
     /// The session's operations matching `filter`, whose parameters start
     /// at `$2`.
     async fn ops(
@@ -156,34 +217,11 @@ impl Backend for PgBackend {
     }
 
     async fn prompt_seen(&mut self, event_uuid: &str) -> anyhow::Result<bool> {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM timeline_turns \
-                             WHERE session_uuid = $1 AND prompt_event_uuid = $2)",
-        )
-        .bind(self.session_uuid)
-        .bind(event_uuid)
-        .fetch_one(&mut *self.tx)
-        .await
-        .context("check projected prompt")
+        Ok(self.prompts.contains(event_uuid))
     }
 
     async fn message_usage(&mut self, message_id: &str) -> anyhow::Result<Option<MessageUsage>> {
-        let row: Option<(i64, i64, i64)> = sqlx::query_as(
-            "SELECT turn_id, input_tokens, output_tokens FROM timeline_message_usage \
-              WHERE session_uuid = $1 AND message_id = $2",
-        )
-        .bind(self.session_uuid)
-        .bind(message_id)
-        .fetch_optional(&mut *self.tx)
-        .await
-        .context("load response usage")?;
-        Ok(
-            row.map(|(turn_id, input_tokens, output_tokens)| MessageUsage {
-                turn_id,
-                input_tokens,
-                output_tokens,
-            }),
-        )
+        Ok(self.usage.get(message_id).cloned())
     }
 
     async fn exec_candidates(

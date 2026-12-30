@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::db::Pool;
 
-use super::{insert_event, load_codex_context, DirtyTranscriptFile, InsertError, TranscriptSource};
+use super::{load_codex_context, Batch, DirtyTranscriptFile, TranscriptSource};
 
 pub(super) async fn session_is_purged(pool: &Pool, session_uuid: Uuid) -> anyhow::Result<bool> {
     let purged: Option<bool> = sqlx::query_scalar(
@@ -90,29 +90,27 @@ pub async fn replay_session_lines(
         TranscriptSource::Codex => Some(load_codex_context(pool, session_uuid).await?),
         TranscriptSource::ClaudeCode | TranscriptSource::Antigravity => None,
     };
-    for line in &lines {
-        match insert_event(
-            pool,
-            session_uuid,
-            source,
-            line.byte_offset,
-            &line.payload,
-            codex_ctx.as_mut(),
-            line.related_tool_use_id.as_deref(),
-            Some(line.timestamp),
-        )
-        .await
-        {
-            Ok(true) => stats.events_inserted += 1,
-            Ok(false) => {}
-            Err(InsertError::ParseFailed) => stats.parse_errors += 1,
-            Err(InsertError::Db(err)) => {
-                return Err(anyhow::Error::new(err).context(format!(
-                    "replay {session_uuid} at offset {}",
-                    line.byte_offset
-                )));
+    let mut lines = lines.into_iter().peekable();
+    while let Some(first) = lines.peek() {
+        let offset = first.byte_offset;
+        let mut batch = Batch::new(session_uuid, source);
+        for line in lines.by_ref() {
+            batch.push(
+                line.byte_offset,
+                &line.payload,
+                codex_ctx.as_mut(),
+                line.related_tool_use_id.as_deref(),
+                Some(line.timestamp),
+            );
+            if batch.full() {
+                break;
             }
         }
+        stats.parse_errors += batch.parse_errors;
+        stats.events_inserted += batch
+            .commit(pool, None)
+            .await
+            .with_context(|| format!("replay {session_uuid} at offset {offset}"))?;
     }
     // A parent reads this session through its child references, so only
     // this session is rebuilt.

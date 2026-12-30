@@ -27,12 +27,18 @@ native step order to pair calls with results.
 
 ## Live projection
 
-Reading and projecting run side by side. Every 500 ms the ingester reads each
-transcript that grew, inserts at most 2,000 lines per file
-(`ADMIT_LINES_PER_TICK`), and queues the sessions it inserted into. A
-projection worker in the same process serves that queue one 500-event batch
-at a time, round robin, so a long backlog never holds a quiet session behind
-it. On start the worker queues every session whose events run past its cursor.
+Reading and projecting run side by side. The ingester polls every 500 ms
+when caught up and immediately takes another pass while backlogged. It parses
+complete lines in file order, flushing after 200 lines or 1 MiB of input.
+Events, canonical blocks, embedding sources, token accounting and the file
+offset commit together. A failed batch resumes at the last committed offset.
+The 250 ms time budget is checked between batches, with a maximum of 2,000
+lines per file per pass (`ADMIT_LINES_PER_TICK`).
+
+The ingester queues sessions with new events. A projection worker in the
+same process takes up to 500 events per session in round-robin order so a
+long backlog cannot keep a quiet session waiting for the entire drain.
+On startup it queues sessions whose events run past their projection cursor.
 
 A batch locks the session's `timeline_session_state` row, feeds the events
 after `projected_through` to the reducer (`backend/src/ingest/timeline/reduce.rs`),

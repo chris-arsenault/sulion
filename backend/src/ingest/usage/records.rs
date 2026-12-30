@@ -37,47 +37,6 @@ pub(super) fn extract_response(payload: &Value) -> Option<UsageUpdate> {
     })
 }
 
-pub(super) async fn claim_response(
-    tx: &mut Transaction<'_, Postgres>,
-    session_uuid: Uuid,
-    response_id: &str,
-) -> Result<bool, sqlx::Error> {
-    Ok(sqlx::query(
-        "INSERT INTO agent_usage_responses (session_uuid, response_id) VALUES ($1, $2) \
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(session_uuid)
-    .bind(response_id)
-    .execute(&mut **tx)
-    .await?
-    .rows_affected()
-        > 0)
-}
-
-pub(super) async fn update_context(
-    tx: &mut Transaction<'_, Postgres>,
-    session_uuid: Uuid,
-    byte_offset: i64,
-    observed_at: DateTime<Utc>,
-    usage: &UsageUpdate,
-) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE agent_session_usage SET \
-            context_tokens = COALESCE($2, context_tokens), \
-            model_context_window = COALESCE($3, model_context_window), \
-            last_byte_offset = $4, observed_at = $5, updated_at = NOW() \
-         WHERE session_uuid = $1 AND last_byte_offset < $4",
-    )
-    .bind(session_uuid)
-    .bind(usage.context_tokens)
-    .bind(usage.model_context_window)
-    .bind(byte_offset)
-    .bind(observed_at)
-    .execute(&mut **tx)
-    .await?;
-    snapshot_daily(tx, session_uuid, observed_at).await
-}
-
 #[derive(sqlx::FromRow)]
 struct ReplayEvent {
     byte_offset: i64,
@@ -86,15 +45,24 @@ struct ReplayEvent {
 }
 
 #[derive(Default)]
-struct Replay {
-    model: Option<String>,
+pub(super) struct Replay {
+    modern: bool,
+    pub(super) model: Option<String>,
     total: Option<UsageUpdate>,
     responses: HashSet<String>,
     days: BTreeMap<NaiveDate, (i64, DateTime<Utc>, UsageUpdate, bool)>,
-    models: BTreeMap<(NaiveDate, String), UsageComponents>,
+    models: BTreeMap<(NaiveDate, String), (UsageComponents, Option<String>)>,
 }
 
 impl Replay {
+    pub(super) fn new(total: Option<UsageUpdate>, modern: bool) -> Self {
+        Self {
+            total,
+            modern,
+            ..Self::default()
+        }
+    }
+
     fn observe(&mut self, event: ReplayEvent) {
         if super::super::canonical::codex_record_kind(&event.payload) == Some("turn_context") {
             if let Some(model) = string_at(&event.payload, &["payload", "model"]) {
@@ -109,29 +77,31 @@ impl Replay {
         if is_response && !self.responses.insert(usage.message_id.clone().unwrap()) {
             return;
         }
-        let context_only = !is_response && !self.responses.is_empty();
+        self.apply(event.byte_offset, event.timestamp, usage, true);
+    }
+
+    pub(super) fn apply(
+        &mut self,
+        offset: i64,
+        timestamp: DateTime<Utc>,
+        usage: UsageUpdate,
+        codex: bool,
+    ) {
+        let context_only = codex && self.modern && usage.mode == UsageMode::Cumulative;
+        self.modern |= codex && usage.mode == UsageMode::Delta;
         if !context_only {
-            let previous = self.total.as_ref().map(|total| StoredUsage {
-                input_tokens: total.input_tokens,
-                cached_input_tokens: total.cached_input_tokens,
-                cache_write_input_tokens: total.cache_write_input_tokens,
-                cache_write_1h_input_tokens: total.cache_write_1h_input_tokens,
-                output_tokens: total.output_tokens,
-                last_usage_message_id: total.message_id.clone(),
-                last_byte_offset: -1,
-                codex_response_records: !self.responses.is_empty(),
-            });
-            let delta = usage.daily_delta(previous.as_ref());
+            let delta = usage.daily_delta(self.total.as_ref());
             let model = usage
                 .model
                 .as_ref()
                 .or(self.model.as_ref())
                 .cloned()
                 .unwrap_or_else(|| "(unknown model)".to_owned());
-            let day = self
+            let (day, id) = self
                 .models
-                .entry((event.timestamp.date_naive(), model))
+                .entry((timestamp.date_naive(), model))
                 .or_default();
+            *id = usage.message_id.clone();
             day.input_tokens += delta.input_tokens;
             day.cached_input_tokens += delta.cached_input_tokens;
             day.cache_write_input_tokens += delta.cache_write_input_tokens;
@@ -145,18 +115,41 @@ impl Replay {
         let mut total = self.total.clone().unwrap();
         total.mode = UsageMode::Cumulative;
         self.days.insert(
-            event.timestamp.date_naive(),
-            (
-                event.byte_offset,
-                event.timestamp,
-                total,
-                !self.responses.is_empty(),
-            ),
+            timestamp.date_naive(),
+            (offset, timestamp, total, self.modern),
         );
+    }
+
+    pub(super) async fn persist(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        session: Uuid,
+        source: TranscriptSource,
+    ) -> sqlx::Result<()> {
+        let mut days: Vec<_> = self.days.values().collect();
+        days.sort_by_key(|day| day.0);
+        for (offset, timestamp, usage, modern) in days {
+            store_usage(tx, session, source, *offset, *timestamp, usage, *modern).await?;
+            snapshot_daily(tx, session, *timestamp).await?;
+        }
+        for ((date, model), (usage, id)) in &self.models {
+            let timestamp = date.and_hms_opt(0, 0, 0).unwrap().and_utc();
+            add_model_daily(
+                tx,
+                session,
+                source.agent_id(),
+                model,
+                timestamp,
+                *usage,
+                id.as_deref(),
+            )
+            .await?;
+        }
+        Ok(())
     }
 }
 
-fn accumulate(total: &mut UsageUpdate, next: &UsageUpdate, context_only: bool) {
+pub(super) fn accumulate(total: &mut UsageUpdate, next: &UsageUpdate, context_only: bool) {
     let context = next.context_tokens.or(total.context_tokens);
     let window = next.model_context_window.or(total.model_context_window);
     if !context_only {
@@ -236,25 +229,7 @@ async fn persist_replay(
             .execute(&mut **tx)
             .await?;
     }
-    let mut days: Vec<_> = replay.days.values().collect();
-    days.sort_by_key(|day| day.0);
-    for (offset, timestamp, usage, modern) in days {
-        store_usage(
-            tx,
-            session,
-            TranscriptSource::Codex,
-            *offset,
-            *timestamp,
-            usage,
-            *modern,
-        )
-        .await?;
-        snapshot_daily(tx, session, *timestamp).await?;
-    }
-    for ((date, model), usage) in replay.models {
-        let timestamp = date.and_hms_opt(0, 0, 0).unwrap().and_utc();
-        add_model_daily(tx, session, "codex", &model, timestamp, usage, None).await?;
-    }
+    replay.persist(tx, session, TranscriptSource::Codex).await?;
     let responses: Vec<_> = replay.responses.into_iter().collect();
     for chunk in responses.chunks(1000) {
         let mut query =

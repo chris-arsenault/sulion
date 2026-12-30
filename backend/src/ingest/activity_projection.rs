@@ -5,50 +5,43 @@ use super::ingester::TranscriptSource;
 use crate::activity::ActivityState;
 use crate::db::Pool;
 
-pub(super) async fn project_from_event_best_effort(
+pub(super) async fn project_latest<'a>(
     pool: &Pool,
     session_uuid: Uuid,
     source: TranscriptSource,
-    value: &Value,
-    byte_offset: i64,
+    newest_first: impl Iterator<Item = &'a Value>,
 ) {
-    if let Err(err) = project_from_event(pool, session_uuid, source, value).await {
-        tracing::warn!(
-            %err,
-            session = %session_uuid,
-            agent = source.agent_id(),
-            byte_offset,
-            "agent activity projection failed",
-        );
-    }
-}
-
-async fn project_from_event(
-    pool: &Pool,
-    session_uuid: Uuid,
-    source: TranscriptSource,
-    value: &Value,
-) -> anyhow::Result<()> {
-    let transition = match source {
+    let mut transitions = newest_first.filter_map(|value| match source {
         TranscriptSource::ClaudeCode => claude_transition(value),
         TranscriptSource::Codex => codex_transition(value),
         // The native title callback reports state even when no transcript step is written.
         TranscriptSource::Antigravity => None,
+    });
+    let Some(last) = transitions.next() else {
+        return;
     };
-    let Some((state, summary, confidence)) = transition else {
-        return Ok(());
+    // A stop alone cannot clear explicit agent attention. A new turn
+    // before that stop would have cleared it in the line-by-line path.
+    let prior = if last.0 == ActivityState::AwaitingPrompt {
+        transitions.find(|t| t.0 != ActivityState::AwaitingPrompt)
+    } else {
+        None
     };
-    crate::activity::set_for_current_agent_session(
-        pool,
-        session_uuid,
-        state,
-        summary.as_deref(),
-        None,
-        "ingester",
-        confidence,
-    )
-    .await?;
-    Ok(())
+    for (state, summary, confidence) in prior.into_iter().chain([last]) {
+        if let Err(err) = crate::activity::set_for_current_agent_session(
+            pool,
+            session_uuid,
+            state,
+            summary.as_deref(),
+            None,
+            "ingester",
+            confidence,
+        )
+        .await
+        {
+            tracing::warn!(%err, %session_uuid, "agent activity projection failed");
+        }
+    }
 }
 
 fn claude_transition(value: &Value) -> Option<(ActivityState, Option<String>, &'static str)> {

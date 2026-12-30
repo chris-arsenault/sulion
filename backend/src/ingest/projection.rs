@@ -33,8 +33,8 @@ use filters::apply_projection_filters;
 use items::load_projected_items;
 pub use write::{
     backfill_conversation_events, backfill_timeline_projection, project_batch,
-    project_until_caught_up, rebuild_session_projection, request_rebuild,
-    session_projection_current, store_turn_digests, BATCH_EVENTS, REDUCER_VERSION,
+    project_until_caught_up, rebuild_session_projection, session_projection_current,
+    store_turn_digests, BATCH_EVENTS, REDUCER_VERSION,
 };
 
 #[derive(FromRow)]

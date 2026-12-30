@@ -58,17 +58,15 @@ async fn rebuild_antigravity(tx: &mut Transaction<'_, Postgres>) -> Result<u64, 
         .bind(session)
         .fetch_all(&mut **tx)
         .await?;
-        for (offset, timestamp, payload) in events {
-            upsert_from_event(
-                tx,
-                *session,
-                TranscriptSource::Antigravity,
-                offset,
-                timestamp,
-                &payload,
-            )
-            .await?;
-        }
+        upsert_batch(
+            tx,
+            *session,
+            TranscriptSource::Antigravity,
+            events
+                .iter()
+                .map(|(offset, time, value)| (*offset, *time, value)),
+        )
+        .await?;
     }
     Ok(sessions.len() as u64)
 }

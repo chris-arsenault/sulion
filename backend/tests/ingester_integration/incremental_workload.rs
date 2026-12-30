@@ -216,3 +216,64 @@ async fn a_quiet_session_shows_while_a_busy_backlog_drains() {
     );
     assert!((visible - written) < Duration::from_secs(15));
 }
+
+#[tokio::test]
+async fn a_checkpoint_failure_retries_only_the_uncommitted_batch() {
+    let pool = fresh_pool().await;
+    let fx = Fixture::new();
+    let session = fx.session_uuid;
+    let ingester = Ingester::new();
+    for n in 0..202 {
+        line(
+            &fx,
+            serde_json::json!({"type":"assistant","timestamp":"2026-09-24T10:00:01Z",
+            "message":{"id":format!("m{n}"),"role":"assistant","model":"one",
+            "content":[{"type":"text","text":format!("response {n}")}],
+            "usage":{"input_tokens":1,"output_tokens":2}}}),
+        );
+    }
+    let data = std::fs::read_to_string(fx.jsonl_path()).unwrap();
+    let boundary = data.match_indices('\n').nth(199).unwrap().0 as i64 + 1;
+    // Fail at the last write, after blocks, embeddings and token accounting.
+    sqlx::query(&format!(
+        "ALTER TABLE ingester_state ADD CONSTRAINT fail_checkpoint
+        CHECK(session_uuid <> '{session}' OR last_committed_byte_offset <= {boundary})"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let first = ingester.tick(&pool, &fx.config()).await.unwrap();
+    // On slow machines the time budget may have deferred the second batch.
+    if first.backlogged {
+        ingester.tick(&pool, &fx.config()).await.unwrap();
+    }
+    sqlx::query("ALTER TABLE ingester_state DROP CONSTRAINT fail_checkpoint")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(committed_offset(&pool, session).await, boundary);
+    assert_eq!(event_count(&pool, session).await, 200);
+    let versions: i64 =
+        sqlx::query_scalar("SELECT count(DISTINCT xmin::text) FROM events WHERE session_uuid=$1")
+            .bind(session)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(versions, 1);
+    for expected in [200_i64, 202] {
+        let counts: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM event_blocks WHERE session_uuid=$1),
+                    (SELECT count(*) FROM retrieval_embedding_sources WHERE session_uuid=$1),
+                    (SELECT count(*) FROM timeline_items WHERE session_uuid=$1),
+                    (SELECT input_tokens FROM agent_session_usage WHERE session_uuid=$1)",
+        )
+        .bind(session)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(counts, (expected, expected, expected, expected));
+        let retry = ingester.tick(&pool, &fx.config()).await.unwrap();
+        assert_eq!(retry.events_inserted, (202 - expected) as u64);
+    }
+    assert_eq!(committed_offset(&pool, session).await, data.len() as i64);
+}

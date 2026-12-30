@@ -1,67 +1,70 @@
 use super::*;
+use std::collections::{BTreeMap, HashMap};
 
-pub(super) async fn apply_response(
+/// A Claude response can be repeated with revised counts, even on another
+/// day or model. Remove the previous committed receipts once per bucket and
+/// charge only the last receipt of each response in this batch.
+pub(super) async fn apply_batch(
     tx: &mut Transaction<'_, Postgres>,
     session_uuid: Uuid,
-    byte_offset: i64,
-    observed_at: DateTime<Utc>,
-    usage: &UsageUpdate,
-) -> Result<(), sqlx::Error> {
-    let prior: Option<(DateTime<Utc>, Value)> = if let Some(id) = &usage.message_id {
-        sqlx::query_as(
-            "SELECT timestamp, payload FROM events \
-             WHERE session_uuid=$1 AND agent='claude-code' AND kind='assistant' \
-               AND payload #>> '{message,id}'=$2 AND byte_offset<$3 \
-               AND jsonb_typeof(COALESCE(payload #> '{message,usage}', payload->'usage'))='object' \
-             ORDER BY byte_offset DESC LIMIT 1",
+    mut receipts: Vec<Receipt>,
+    mut total: Option<UsageUpdate>,
+) -> sqlx::Result<()> {
+    let mut latest = HashMap::new();
+    let mut window = None;
+    for (offset, time, u) in &receipts {
+        window = u.model_context_window.or(window);
+        if let Some(id) = &u.message_id {
+            latest.insert(id.clone(), (*offset, time.date_naive(), u.model.clone()));
+        }
+    }
+    let first = receipts[0].0;
+    receipts.retain(|(offset, _, u)| {
+        u.message_id
+            .as_ref()
+            .is_none_or(|id| latest[id].0 == *offset)
+    });
+    receipts.last_mut().unwrap().2.model_context_window = window;
+    let mut moved = false;
+    let mut changed_day = false;
+    let mut old = BTreeMap::new();
+    if total.is_some() && !latest.is_empty() {
+        let prior: Vec<(DateTime<Utc>, Value)> = sqlx::query_as(
+            "SELECT DISTINCT ON (payload #>> '{message,id}') timestamp, payload
+             FROM events WHERE session_uuid=$1 AND agent='claude-code' AND kind='assistant'
+               AND payload #>> '{message,id}' = ANY($2::text[]) AND byte_offset < $3
+               AND jsonb_typeof(COALESCE(payload #> '{message,usage}', payload->'usage'))='object'
+             ORDER BY payload #>> '{message,id}', byte_offset DESC",
         )
         .bind(session_uuid)
-        .bind(id)
-        .bind(byte_offset)
-        .fetch_optional(&mut **tx)
-        .await?
-    } else {
-        None
-    };
-    let previous = prior
-        .as_ref()
-        .and_then(|(_, value)| extract_claude_usage(value));
-    let mut delta = usage.clone();
-    if let Some(previous) = &previous {
-        delta.input_tokens -= previous.input_tokens;
-        delta.cached_input_tokens -= previous.cached_input_tokens;
-        delta.cache_write_input_tokens -= previous.cache_write_input_tokens;
-        delta.cache_write_1h_input_tokens -= previous.cache_write_1h_input_tokens;
-        delta.output_tokens -= previous.output_tokens;
-        delta.reasoning_output_tokens -= previous.reasoning_output_tokens;
-        delta.total_tokens -= previous.total_tokens;
+        .bind(latest.keys().collect::<Vec<_>>())
+        .bind(first)
+        .fetch_all(&mut **tx)
+        .await?;
+        for (time, value) in prior {
+            let Some(u) = extract_claude_usage(&value) else {
+                continue;
+            };
+            let Some((_, date, model)) = u.message_id.as_ref().and_then(|id| latest.get(id)) else {
+                continue;
+            };
+            changed_day |= *date != time.date_naive();
+            moved |= *model != u.model;
+            let day = (time.date_naive(), u.model.clone());
+            old.entry(day)
+                .and_modify(|sum| records::accumulate(sum, &u, false))
+                .or_insert(u);
+        }
     }
-    sqlx::query(
-        "INSERT INTO agent_session_usage (session_uuid,agent,last_byte_offset,observed_at) \
-         VALUES ($1,'claude-code',$2,$3) ON CONFLICT DO NOTHING",
-    )
-    .bind(session_uuid)
-    .bind(byte_offset)
-    .bind(observed_at)
-    .execute(&mut **tx)
-    .await?;
-    sqlx::query(
-        "UPDATE agent_session_usage SET input_tokens=input_tokens+$2, \
-         cached_input_tokens=cached_input_tokens+$3,cache_write_input_tokens=cache_write_input_tokens+$4, \
-         cache_write_1h_input_tokens=cache_write_1h_input_tokens+$5,output_tokens=output_tokens+$6, \
-         reasoning_output_tokens=reasoning_output_tokens+$7,total_tokens=total_tokens+$8, \
-         context_tokens=$9,model_context_window=COALESCE($10,model_context_window), \
-         last_byte_offset=$11,observed_at=$12,last_usage_message_id=$13,updated_at=NOW() \
-         WHERE session_uuid=$1",
-    ).bind(session_uuid).bind(delta.input_tokens).bind(delta.cached_input_tokens)
-        .bind(delta.cache_write_input_tokens).bind(delta.cache_write_1h_input_tokens)
-        .bind(delta.output_tokens).bind(delta.reasoning_output_tokens).bind(delta.total_tokens)
-        .bind(usage.context_tokens).bind(usage.model_context_window).bind(byte_offset)
-        .bind(observed_at).bind(&usage.message_id).execute(&mut **tx).await?;
-
-    // Remove the previous contribution before adding the replacement. Keeping
-    // the full old/new values handles downward corrections and day/model moves.
-    if let (Some((time, _)), Some(previous)) = (&prior, &previous) {
+    for ((date, model), previous) in old {
+        let total = total.as_mut().unwrap();
+        total.input_tokens -= previous.input_tokens;
+        total.cached_input_tokens -= previous.cached_input_tokens;
+        total.cache_write_input_tokens -= previous.cache_write_input_tokens;
+        total.cache_write_1h_input_tokens -= previous.cache_write_1h_input_tokens;
+        total.output_tokens -= previous.output_tokens;
+        total.reasoning_output_tokens -= previous.reasoning_output_tokens;
+        total.total_tokens -= previous.total_tokens;
         sqlx::query(
             "UPDATE agent_model_usage_daily SET \
                input_tokens=input_tokens-$4, cached_input_tokens=cached_input_tokens-$5, \
@@ -71,8 +74,8 @@ pub(super) async fn apply_response(
              WHERE session_uuid=$1 AND day=$2 AND model=$3",
         )
         .bind(session_uuid)
-        .bind(time.date_naive())
-        .bind(previous.model.as_deref().unwrap_or("(unknown model)"))
+        .bind(date)
+        .bind(model.as_deref().unwrap_or("(unknown model)"))
         .bind(previous.input_tokens)
         .bind(previous.cached_input_tokens)
         .bind(previous.cache_write_input_tokens)
@@ -81,22 +84,18 @@ pub(super) async fn apply_response(
         .execute(&mut **tx)
         .await?;
     }
-    add_model_daily(
-        tx,
-        session_uuid,
-        "claude-code",
-        usage.model.as_deref().unwrap_or("(unknown model)"),
-        observed_at,
-        usage.daily_delta(None),
-        usage.message_id.as_deref(),
-    )
-    .await?;
 
-    if let (Some((time, _)), Some(previous)) = (&prior, &previous) {
-        if time.date_naive() != observed_at.date_naive() || previous.model != usage.model {
-            // Remove a bucket whose only response moved to another day/model.
-            // Zero-token receipts still retain their bucket when they exist.
-            sqlx::query(
+    let mut replay = records::Replay::new(total, false);
+    for (offset, time, usage) in receipts {
+        replay.apply(offset, time, usage, false);
+    }
+    replay
+        .persist(tx, session_uuid, TranscriptSource::ClaudeCode)
+        .await?;
+    if moved || changed_day {
+        // Remove a bucket whose only response moved to another day/model.
+        // Zero-token receipts still retain their bucket when they exist.
+        sqlx::query(
                 "WITH receipts AS (SELECT DISTINCT ON (COALESCE(payload #>> '{message,id}',byte_offset::TEXT)) \
                     timestamp,payload FROM events WHERE session_uuid=$1 AND agent='claude-code' \
                     AND kind='assistant' AND jsonb_typeof(COALESCE(payload #> '{message,usage}',payload->'usage'))='object' \
@@ -105,17 +104,9 @@ pub(super) async fn apply_response(
                     (SELECT 1 FROM receipts r WHERE (r.timestamp AT TIME ZONE 'UTC')::DATE=d.day \
                      AND COALESCE(r.payload #>> '{message,model}','(unknown model)')=d.model)",
             ).bind(session_uuid).execute(&mut **tx).await?;
-        }
     }
-    if prior
-        .as_ref()
-        .is_some_and(|(time, _)| time.date_naive() != observed_at.date_naive())
-    {
-        // A response crossing midnight moves its contribution to the latest
-        // receipt's day, exactly as the rebuild's DISTINCT ON does.
+    if changed_day {
         rebuild_daily_snapshots(tx, session_uuid).await?;
-    } else {
-        snapshot_daily(tx, session_uuid, observed_at).await?;
     }
     Ok(())
 }

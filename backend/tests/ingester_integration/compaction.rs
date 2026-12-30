@@ -401,3 +401,38 @@ async fn upgrade_repairs_compaction_from_database_without_overwriting_explicit_a
     assert_eq!(repeated.canonical_events_backfilled, 0);
     assert_eq!(repeated.timeline_sessions_backfilled, 0);
 }
+
+#[tokio::test]
+async fn a_stop_only_clears_agent_attention_after_a_new_turn() {
+    let pool = fresh_pool().await;
+    let fx = Fixture::new();
+    let ingester = Ingester::new();
+    initial_turn(&fx);
+    ingester.tick(&pool, &fx.config()).await.unwrap();
+    let pty = associate(&pool, &fx).await;
+    activity::set(
+        &pool,
+        pty,
+        ActivityState::NeedsInput,
+        None,
+        None,
+        "agent",
+        "explicit",
+    )
+    .await
+    .unwrap();
+    append(&fx, json!({"type":"system","subtype":"turn_duration"}));
+    ingester.tick(&pool, &fx.config()).await.unwrap();
+    assert_eq!(
+        activity_record(&pool, pty).await.unwrap().unwrap().state,
+        "needs_input"
+    );
+
+    append(&fx, json!({"type":"user","message":{"content":"proceed"}}));
+    append(&fx, json!({"type":"system","subtype":"turn_duration"}));
+    ingester.tick(&pool, &fx.config()).await.unwrap();
+    assert_eq!(
+        activity_record(&pool, pty).await.unwrap().unwrap().state,
+        "awaiting_prompt"
+    );
+}
