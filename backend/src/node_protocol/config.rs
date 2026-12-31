@@ -190,25 +190,27 @@ fn is_env_file_safe(value: &str) -> bool {
 /// parameters. Single-line YAML values are validated by [`is_env_file_safe`]
 /// and trimmed before interpolation.
 fn render_kubeconfig(server: &str, ca_data: &str, token: &str) -> String {
-    format!(
-        "apiVersion: v1\n\
-         kind: Config\n\
-         clusters:\n\
-         - name: ahara-nas\n\
-           cluster:\n\
-             server: {server}\n\
-             certificate-authority-data: {ca_data}\n\
-         contexts:\n\
-         - name: ahara-nas-readonly\n\
-           context:\n\
-             cluster: ahara-nas\n\
-             user: sulion-agent-reader\n\
-         current-context: ahara-nas-readonly\n\
-         users:\n\
-         - name: sulion-agent-reader\n\
-           user:\n\
-             token: {token}\n"
-    )
+    [
+        "apiVersion: v1".to_string(),
+        "kind: Config".to_string(),
+        "clusters:".to_string(),
+        "- name: ahara-nas".to_string(),
+        "  cluster:".to_string(),
+        format!("    server: {server}"),
+        format!("    certificate-authority-data: {ca_data}"),
+        "contexts:".to_string(),
+        "- name: ahara-nas-readonly".to_string(),
+        "  context:".to_string(),
+        "    cluster: ahara-nas".to_string(),
+        "    user: sulion-agent-reader".to_string(),
+        "current-context: ahara-nas-readonly".to_string(),
+        "users:".to_string(),
+        "- name: sulion-agent-reader".to_string(),
+        "  user:".to_string(),
+        format!("    token: {token}"),
+        String::new(),
+    ]
+    .join("\n")
 }
 
 /// Materialises the delivered read-only K3s kubeconfig at `path` (mode `0600`)
@@ -486,9 +488,10 @@ mod tests {
         assert_eq!(written.as_deref(), Some(path.as_path()));
 
         let content = std::fs::read_to_string(&path).expect("read kubeconfig");
-        assert!(content.contains("server: https://192.168.66.3:6443\n"));
-        assert!(content.contains("certificate-authority-data: Q0FDQVRF\n"));
-        assert!(content.contains("token: eyJhbGciOiJSUzI1NiJ9.token\n"));
+        assert!(content.contains("\n  cluster:\n    server: https://192.168.66.3:6443\n"));
+        assert!(content.contains("\n    certificate-authority-data: Q0FDQVRF\n"));
+        assert!(content.contains("\n  context:\n    cluster: ahara-nas\n"));
+        assert!(content.contains("\n  user:\n    token: eyJhbGciOiJSUzI1NiJ9.token\n"));
 
         let mode = std::fs::metadata(&path)
             .expect("metadata")
