@@ -214,10 +214,12 @@ blue while following. Selecting a turn in the list or grid turns it off.
 
 The pinned header shows when the turn started, its recorded duration, and
 the time of the last assistant reply. Hover over either time for the date.
-Each assistant message shows local time and elapsed time since the turn
-started, such as `19:44:37 · +2m 19s`. Use **Timeline settings → Show →
-timestamps** to hide those lines and keep the pinned summary. Messages
-without a recorded time appear without a timestamp.
+Hover over the clock to the left of an assistant reply to see its local
+date, time and time zone, elapsed time since the turn started, and the gap
+from the previous reply. Click or tap to pin the details. Press Escape,
+click outside, or tap the clock again to dismiss them. Replies without a
+recorded time have no clock. **Timeline settings → Show → timestamps**
+hides the clocks while keeping the pinned summary.
 
 ![Timeline turn](screenshots/03-timeline-turn.png)
 

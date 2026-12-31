@@ -32,7 +32,7 @@ import {
 import { ToolHoverCard } from "./ToolHoverCard";
 import { ToolCallRenderer } from "./tools/renderers";
 import { planCommandSummary } from "./tools/planCommandData";
-import { MessageTime, TurnTiming } from "./TurnTiming";
+import { MessageClockGroup, MessageTime, TurnTiming } from "./TurnTiming";
 import { useTimelineControlsStore } from "../../state/TimelineControlsStore";
 import { blockKey, createItemGrouper, type AssistantPart } from "./turnDetailCache";
 import { TurnBlocks } from "./TurnBlocks";
@@ -437,79 +437,81 @@ export function TurnDetail({
             <Markdown source={turn.markdown} fileTarget={fileTarget} />
           </div>
         )}
-        <TurnBlocks key={turnIdentity} blocks={blocks} scroller={scroller} focusPairId={focusPairId} focusKey={focusKey}>{(chunk, idx) => {
-          if (chunk.kind === "assistant") {
-            return (
-              <AssistantBlock
-                key={blockKey(idx, chunk)}
-                items={chunk.items}
-                start={showTimestamps ? turn.start_timestamp : null}
-                pairById={pairById}
-                showThinking={showThinking}
-                onSaveReference={saveReferenceFireAndForget}
-                fileTarget={fileTarget}
-              />
-            );
-          }
+        <MessageClockGroup>
+          <TurnBlocks key={turnIdentity} blocks={blocks} scroller={scroller} focusPairId={focusPairId} focusKey={focusKey}>{(chunk, idx) => {
+            if (chunk.kind === "assistant") {
+              return (
+                <AssistantBlock
+                  key={blockKey(idx, chunk)}
+                  items={chunk.items}
+                  start={showTimestamps ? turn.start_timestamp : null}
+                  pairById={pairById}
+                  showThinking={showThinking}
+                  onSaveReference={saveReferenceFireAndForget}
+                  fileTarget={fileTarget}
+                />
+              );
+            }
 
-          if (chunk.kind === "tool") {
-            const pair = pairById.get(chunk.pair_id);
-            if (!pair) return null;
-            const isFocused =
-              focusPairId != null && pair.id === focusPairId;
-            return (
-              <ToolPairRow
-                key={`t-${pair.id || idx}`}
-                pair={pair}
-                session={turn.session_uuid ?? null}
-                turnId={turn.id}
-                generation={turn.generation}
-                expanded={isExpanded(pair)}
-                onToggle={toggleExpansion}
-                onOpenSubagent={onOpenSubagent ? openSubagent : undefined}
-                onEnter={openHover}
-                onLeave={scheduleDismiss}
-                hoverEnabled={!isMobile}
-                isFocused={isFocused}
-                focusToken={focusKey}
-              />
-            );
-          }
+            if (chunk.kind === "tool") {
+              const pair = pairById.get(chunk.pair_id);
+              if (!pair) return null;
+              const isFocused =
+                focusPairId != null && pair.id === focusPairId;
+              return (
+                <ToolPairRow
+                  key={`t-${pair.id || idx}`}
+                  pair={pair}
+                  session={turn.session_uuid ?? null}
+                  turnId={turn.id}
+                  generation={turn.generation}
+                  expanded={isExpanded(pair)}
+                  onToggle={toggleExpansion}
+                  onOpenSubagent={onOpenSubagent ? openSubagent : undefined}
+                  onEnter={openHover}
+                  onLeave={scheduleDismiss}
+                  hoverEnabled={!isMobile}
+                  isFocused={isFocused}
+                  focusToken={focusKey}
+                />
+              );
+            }
 
-          if (chunk.kind === "summary") {
+            if (chunk.kind === "summary") {
+              return (
+                <div key={blockKey(idx, chunk)} className="td__sub td__sub--summary">
+                  <span className="td__sub-label">summary</span>
+                  <span>{chunk.text}</span>
+                </div>
+              );
+            }
+
+            if (chunk.kind === "agent_message") {
+              return <AgentMessage key={blockKey(idx, chunk)} message={chunk} fileTarget={fileTarget} />;
+            }
+
+            if (chunk.kind === "system") {
+              return (
+                <div key={blockKey(idx, chunk)} className="td__sub td__sub--system">
+                  <span className="td__sub-label">system</span>
+                  <span>
+                    {chunk.subtype ?? "system"} {chunk.text}
+                  </span>
+                </div>
+              );
+            }
+
             return (
-              <div key={blockKey(idx, chunk)} className="td__sub td__sub--summary">
-                <span className="td__sub-label">summary</span>
-                <span>{chunk.text}</span>
+              <div key={blockKey(idx, chunk)} className="td__sub td__sub--generic">
+                <span className="td__sub-label">{chunk.label}</span>
+                <details>
+                  <summary>details</summary>
+                  <pre>{JSON.stringify(chunk.details, null, 2)}</pre>
+                </details>
               </div>
             );
-          }
-
-          if (chunk.kind === "agent_message") {
-            return <AgentMessage key={blockKey(idx, chunk)} message={chunk} fileTarget={fileTarget} />;
-          }
-
-          if (chunk.kind === "system") {
-            return (
-              <div key={blockKey(idx, chunk)} className="td__sub td__sub--system">
-                <span className="td__sub-label">system</span>
-                <span>
-                  {chunk.subtype ?? "system"} {chunk.text}
-                </span>
-              </div>
-            );
-          }
-
-          return (
-            <div key={blockKey(idx, chunk)} className="td__sub td__sub--generic">
-              <span className="td__sub-label">{chunk.label}</span>
-              <details>
-                <summary>details</summary>
-                <pre>{JSON.stringify(chunk.details, null, 2)}</pre>
-              </details>
-            </div>
-          );
-        }}</TurnBlocks>
+          }}</TurnBlocks>
+        </MessageClockGroup>
       </div>
 
       {hover && hoverPair && !isMobile && (
@@ -608,7 +610,9 @@ const AssistantBlock = memo(function AssistantBlock({
         if (item.kind === "tool" || (item.kind === "thinking" && !showThinking)) return null;
         return (
           <div key={index} className={item.kind === "thinking" ? "td__text td__text--thinking" : "td__text"}>
-            {start !== null && item.timestamp && <MessageTime timestamp={item.timestamp} start={start} />}
+            {start !== null && item.timestamp && (
+              <MessageTime timestamp={item.timestamp} start={start} previous={item.previousTimestamp} />
+            )}
             <Markdown source={stripAssistantAnnotations(item.text)} fileTarget={fileTarget} />
           </div>
         );

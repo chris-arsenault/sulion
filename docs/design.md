@@ -108,9 +108,11 @@ Timeline settings open from the prompt-bar toolbar: shared filters, text size,
 and list/grid/hidden turn navigation. Grid mode exposes a separate turn-grid
 flyout. The Follow latest arrow beside settings uses the same pressed color.
 The pinned prompt header shows start time, duration and last reply when
-available. The timestamps chip beside the speakers controls one muted line
-above each assistant message. Tool rows and thinking blocks keep their
-existing layout.
+available. The timestamps chip beside the speakers controls a small clock
+in the left gutter beside each timed assistant reply. Hover or focus to
+preview timing details and click or tap to pin them. Toggling the clocks
+preserves line wrapping and message height. Tool rows and thinking blocks
+keep their existing layout.
 These preferences apply to all timelines. Selected turns and open
 flyouts remain local. Flyouts use anchor positioning on wider screens and a
 bottom sheet on narrow screens. Terminal text size is independent.

@@ -61,6 +61,19 @@ describe("groupItems", () => {
     ]);
   });
 
+  it("carries reply times across tools and streamed batches, including missing timestamps", () => {
+    const group = createItemGrouper();
+    const time = "2026-12-30T17:11:22Z";
+    const initial = [{ ...assistant(1, "one", { tool: "a" }), timestamp: time }, system(2)];
+    group(initial);
+    const reply = { ...assistant(3, "two"), timestamp: "2026-12-30T17:12:00Z" };
+    const updated = [...initial, reply];
+    expect(group(updated).at(-1)).toMatchObject({ items: [{ previousTimestamp: time }] });
+    const next = [...updated, assistant(4, "no time"), { ...reply, offset: 5 }];
+    expect(group(next)).toEqual(groupItems(next));
+    expect(group(next).at(-1)).toMatchObject({ items: [{ previousTimestamp: time }, {}, { previousTimestamp: undefined }] });
+  });
+
   it("leaves out a block that only made calls", () => {
     expect(groupItems([assistant(1, { tool: "a" })])).toEqual([{ kind: "tool", pair_id: "a" }]);
   });

@@ -20,9 +20,29 @@ test("walks timeline details, filters, hover cards, and file trace links", async
   const timing = timelinePane.locator(".td__timing");
   await expect(timing).toContainText("Duration 8.0s");
   await expect(timing.locator("time").last()).toHaveAttribute("datetime", "2026-04-20T01:00:06Z");
-  const messageTime = output.nth(0).locator("time");
-  await expect(messageTime).toHaveAttribute("datetime", "2026-04-20T01:00:01Z");
-  await expect(messageTime).toContainText("+1.0s");
+  const clocks = output.getByRole("button", { name: "Message details" });
+  const preview = page.locator(".td__message-details");
+  const message = output.first().locator(".md");
+  const layout = () => message.evaluate((el: HTMLElement) => [
+    el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight,
+  ]);
+  const bounds = await layout();
+  await clocks.first().hover();
+  await expect(preview.locator("time")).toHaveAttribute("datetime", "2026-04-20T01:00:01Z");
+  await expect(preview).toContainText("1.0s");
+  await clocks.first().click();
+  await clocks.nth(1).hover();
+  await expect(preview.locator("time")).toHaveAttribute("datetime", "2026-04-20T01:00:01Z");
+  await timing.hover();
+  await expect(preview).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(preview).toBeHidden();
+  await clocks.nth(1).focus();
+  await page.keyboard.press("Enter");
+  await expect(preview).toContainText("Since previous message2.0s");
+  await timing.click();
+  await expect(preview).toBeHidden();
+  expect(await layout()).toEqual(bounds);
   await expect(output.nth(0).locator(".md")).toHaveText("Inspecting src/lib.rs before editing.");
   await expect(output.nth(1)).toHaveText("Need to confirm the old implementation first.");
 
@@ -34,11 +54,12 @@ test("walks timeline details, filters, hover cards, and file trace links", async
   });
   const timestamps = page.getByTestId("filter-chips").getByRole("button", { name: "timestamps" });
   await timestamps.click();
-  await expect(output.locator("time")).toHaveCount(0);
+  await expect(clocks).toHaveCount(0);
+  expect(await layout()).toEqual(bounds);
   await expect(timing).toContainText("Last reply");
   await expect(output.nth(0)).toHaveText("Inspecting src/lib.rs before editing.");
   await timestamps.click();
-  await expect(messageTime).toContainText("+1.0s");
+  await expect(clocks.first()).toBeVisible();
   const assistant = page.getByTestId("filter-chips").getByRole("button", { name: "assistant", exact: true });
   const planRow = page.locator('[data-testid="tool-pair-row"][data-tool-type="sulion_plan"]');
   await expect(planRow).toContainText("phase set · phase 2 · completed");

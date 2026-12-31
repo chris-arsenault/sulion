@@ -1,7 +1,7 @@
 import type { TimelineAssistantItem, TimelineChunk, TimelineItem } from "../../api/types";
 
 /** A rendered block of a turn: an item, or the row of one tool call. */
-export type AssistantPart = TimelineAssistantItem & { timestamp?: string };
+export type AssistantPart = TimelineAssistantItem & { timestamp?: string; previousTimestamp?: string };
 export type TurnBlock =
   | (Exclude<TimelineChunk, { kind: "assistant" }> & { timestamp?: string })
   | { kind: "assistant"; items: AssistantPart[] }
@@ -26,7 +26,7 @@ export function createItemGrouper() {
     if (append && items.length === previous.length) return blocks;
     const start = append ? tailStart : 0;
     const prefix = append ? blocks.slice(0, tailBlock) : [];
-    const next = groupItemsWithTail(items.slice(start));
+    const next = groupItemsWithTail(items.slice(start), previousReplyTime(items, start));
     blocks = [...prefix, ...next.blocks];
     tailStart = start + next.tailStart;
     tailBlock = blocks.length - (tailStart < items.length ? 1 : 0);
@@ -39,8 +39,18 @@ export function groupItems(items: TimelineItem[]): TurnBlock[] {
   return groupItemsWithTail(items).blocks;
 }
 
+/** An appended block can follow any number of tools or thinking events. */
+export function previousReplyTime(items: TimelineItem[], start = items.length) {
+  for (let i = start - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.kind === "assistant" && item.items.some((entry) => entry.kind === "text")) {
+      return item.timestamp;
+    }
+  }
+}
+
 /** Group consecutive prose, closing it at tool calls and at the event limit. */
-function groupItemsWithTail(items: TimelineItem[]) {
+function groupItemsWithTail(items: TimelineItem[], previousTimestamp?: string) {
   const blocks: TurnBlock[] = [];
   let parts: AssistantPart[] = [];
   let calls: string[] = [];
@@ -70,7 +80,7 @@ function groupItemsWithTail(items: TimelineItem[]) {
       ? [...item.thinking.map((text) => ({ kind: "thinking" as const, text })), ...item.items]
       : item.items;
     let hadCalls = false;
-    let timestamp = item.timestamp;
+    let firstText = true;
     for (const [partIndex, entry] of entries.entries()) {
       if (entry.kind !== "tool" && calls.length > 0) close();
       if (parts.length === 0) {
@@ -78,9 +88,10 @@ function groupItemsWithTail(items: TimelineItem[]) {
         openKey = `item:${item.offset}:${partIndex}`;
       }
       // Multiple text parts can belong to a single message.
-      if (entry.kind === "text" && timestamp) {
-        parts.push({ ...entry, timestamp });
-        timestamp = undefined;
+      if (entry.kind === "text" && firstText) {
+        parts.push({ ...entry, timestamp: item.timestamp, previousTimestamp });
+        previousTimestamp = item.timestamp;
+        firstText = false;
       } else {
         parts.push(entry);
       }

@@ -41,15 +41,11 @@
   gap: 8px;
 }
 
-.td__timing,
-.td__message-time {
+.td__timing {
   color: var(--text-mid);
   font-family: var(--font-mono);
   font-size: var(--timeline-t-meta);
   user-select: none;
-}
-
-.td__timing {
   display: flex;
   flex: 1;
   flex-wrap: wrap;
@@ -74,9 +70,73 @@
   }
 }
 
-.td__message-time {
-  display: block;
-  margin-bottom: 2px;
+/* Keep the clock inside the existing body padding, aligned with line one. */
+.td__message-clock {
+  position: absolute;
+  inset-inline-end: 100%;
+  top: calc(var(--timeline-t-body) * 0.8);
+  transform: translateY(-50%);
+  width: var(--td-gutter);
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--text-lo);
+  cursor: pointer;
+}
+
+.td__message-clock:hover,
+.td__message-clock:focus-visible,
+.td__message-clock[aria-expanded="true"] {
+  color: var(--accent-hi);
+  outline-offset: -2px;
+}
+
+.td__message-details {
+  z-index: var(--z-tooltip);
+  background: var(--canvas-2);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-2);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+  padding: 10px 12px;
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
+  font-size: var(--t-ui);
+  line-height: 1.5;
+  color: var(--text-mid);
+}
+
+.td__message-details time {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 2px 12px;
+  font-size: var(--t-meta);
+}
+
+.td__message-details strong {
+  color: var(--text-hi);
+  font-size: var(--t-body);
+  font-weight: 500;
+}
+
+.td__message-details dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 3px 16px;
+  margin: 6px 0 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--hairline);
+}
+
+.td__message-details dd {
+  margin: 0;
+  text-align: right;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
 }
 
 .td__prompt-preview {
@@ -229,10 +289,11 @@
 }
 
 .td__body {
+  --td-gutter: 14px;
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 12px 14px;
+  padding: 12px var(--td-gutter);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -267,6 +328,7 @@
 }
 
 .td__text {
+  position: relative;
   margin: 0 0 8px;
 }
 

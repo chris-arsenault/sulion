@@ -298,5 +298,12 @@ test("keeps large timestamps clear of the reader button on narrow screens", asyn
   const fullScreen = page.getByRole("button", { name: "Full screen" });
   await fullScreen.tap();
   const reader = page.getByRole("dialog", { name: "Turn output" });
-  await expect(reader.locator(".td__message-time").first()).toContainText("+1.0s");
+  const clock = reader.getByRole("button", { name: "Message details" }).first();
+  const preview = page.locator(".td__message-details");
+  await clock.tap();
+  await expect(preview).toContainText("Since turn started1.0s");
+  await expect(preview).toBeInViewport({ ratio: 0.999 });
+  await clock.tap();
+  await expect(preview).toBeHidden();
+  await expect(reader).toBeVisible();
 });

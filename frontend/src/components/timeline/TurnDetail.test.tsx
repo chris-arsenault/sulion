@@ -519,7 +519,7 @@ describe("TurnDetail", () => {
     expect(document.querySelectorAll(".td__tool-body")).toHaveLength(1);
   });
 
-  it("keeps one time per reply and excludes later tools and thinking from the last reply", () => {
+  it("opens one clock per reply and excludes later tools and thinking from the last reply", async () => {
     const first = "2025-01-01T00:00:03Z";
     const last = "2025-01-01T00:01:05Z";
     const turn = makeTurn({
@@ -533,16 +533,27 @@ describe("TurnDetail", () => {
       tool_pairs: [makePair()],
     });
     render(<TurnDetail turn={turn} showThinking />);
-    const clocks = screen.getByTestId("turn-detail").querySelectorAll("time");
-    expect(Array.from(clocks, (clock) => clock.dateTime)).toEqual([first, last]);
+    const user = userEvent.setup();
+    const clocks = screen.getAllByRole("button", { name: "Message details" });
+    expect(clocks).toHaveLength(2);
     expect(screen.getByText(/Last reply/).querySelector("time")?.dateTime).toBe(last);
     expect(screen.getByText("2m")).toBeDefined();
-    expect(clocks[0].textContent).toMatch(/\d{2}:\d{2}:\d{2} · \+3\.0s$/);
-    expect(clocks[1].textContent).toContain("+1m 05s");
+    expect(screen.getByTestId("turn-detail").querySelector("time")).toBeNull();
     expect(screen.getByText("three").closest(".td__text")?.firstChild).toBe(clocks[1]);
+    await user.click(clocks[0]);
+    expect(screen.getByRole("tooltip").querySelector("time")?.dateTime).toBe(first);
+    expect(screen.getByText("3.0s")).toBeDefined();
+    expect(screen.queryByText("Since previous message")).toBeNull();
+    await user.click(clocks[1]);
+    expect(screen.getByRole("tooltip").querySelector("time")?.dateTime).toBe(last);
+    expect(screen.getByText("1m 05s")).toBeDefined();
+    expect(screen.getByText("1m 02s")).toBeDefined();
+    expect(screen.getByText("Assistant")).toBeDefined();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
-  it("keeps replies without usable times and never shows a negative offset", () => {
+  it("keeps replies without usable times and never shows a negative offset", async () => {
     const turn = makeTurn({
       items: [
         { offset: 1, ...assistantChunk(assistantItems("missing")) },
@@ -552,8 +563,9 @@ describe("TurnDetail", () => {
     });
     render(<TurnDetail turn={turn} showThinking />);
     const detail = screen.getByTestId("turn-detail");
-    expect(detail.querySelectorAll("time")).toHaveLength(1);
-    expect(detail.querySelector("time")?.textContent).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Message details" }));
+    expect(screen.getByRole("tooltip").querySelector("time")?.dateTime).toBe("2024-12-31T23:59:59Z");
+    expect(screen.queryByText(/Since/)).toBeNull();
     expect(detail.querySelectorAll(".md")).toHaveLength(3);
   });
 
