@@ -11,6 +11,36 @@ fn parse_codex(v: Value) -> CanonicalEvent {
 }
 
 #[test]
+fn transcript_json_distinguishes_nuls_from_literal_escapes_and_preserves_fields() {
+    let raw = r#"[{"a\u0000":"left\u0000right","a␀":"literal","source":"\\u0000"}]"#;
+    let parsed = parse_transcript_json(raw.as_bytes()).unwrap();
+    assert_eq!(
+        parsed,
+        json!([{"a␀␀":"left␀right","a␀":"literal","source":r"\u0000"}])
+    );
+}
+
+#[test]
+fn encoded_tool_arguments_cannot_reintroduce_nuls() {
+    let command = r#""a\u0000b""#;
+    let antigravity = AntigravityParser.parse(&json!({
+        "source":"MODEL", "type":"PLANNER_RESPONSE", "step_index":1,
+        "tool_calls":[{"name":"run_command","args":{"CommandLine":command}}]
+    }));
+    let codex = parse_codex(json!({
+        "type":"response_item",
+        "payload":{"type":"function_call","name":"shell","call_id":"call-1",
+            "arguments":r#"{"command":"a\u0000b"}"#}
+    }));
+    for event in [antigravity, codex] {
+        assert_eq!(
+            event.blocks[0].tool_input.as_ref().unwrap()["command"],
+            "a␀b"
+        );
+    }
+}
+
+#[test]
 fn tool_names_canonicalise() {
     assert_eq!(canonicalize_tool_name("Read"), "read");
     assert_eq!(canonicalize_tool_name("Edit"), "edit");

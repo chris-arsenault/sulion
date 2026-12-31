@@ -25,6 +25,11 @@ still being written. This keeps event and turn IDs stable for resumed
 conversations. The parser strips the prompt envelope for display and uses the
 native step order to pair calls with results.
 
+Postgres rejects NUL characters in text and JSONB. The ingester represents
+each decoded NUL as `␀` in stored events and their projections, including when
+decoding JSON inside tool arguments. Literal `\u0000` text stays intact.
+Offsets always refer to the original transcript bytes.
+
 ## Live projection
 
 Reading and projecting run side by side. The ingester polls every 500 ms

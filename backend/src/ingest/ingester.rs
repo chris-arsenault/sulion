@@ -723,8 +723,8 @@ fn admission_closed(admitted: usize, started: Instant) -> bool {
 /// meta file (`agent-<id>.meta.json` beside `agent-<id>.jsonl`).
 fn read_subagent_tool_use_id(path: &Path) -> Option<String> {
     let meta_path = path.with_extension("meta.json");
-    let raw = std::fs::read_to_string(meta_path).ok()?;
-    let meta: Value = serde_json::from_str(&raw).ok()?;
+    let raw = std::fs::read(meta_path).ok()?;
+    let meta = super::canonical::parse_transcript_json(&raw).ok()?;
     meta.get("toolUseId")
         .and_then(Value::as_str)
         .map(|id| id.to_string())

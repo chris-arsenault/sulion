@@ -304,7 +304,7 @@ fn parse_json_string(value: Option<&Value>) -> Value {
     let Some(Value::String(raw)) = value else {
         return value.cloned().unwrap_or(Value::Null);
     };
-    serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.clone()))
+    super::parse_transcript_json(raw.as_bytes()).unwrap_or_else(|_| Value::String(raw.clone()))
 }
 
 fn value_to_text(value: &Value) -> Option<String> {

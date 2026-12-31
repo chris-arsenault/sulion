@@ -168,6 +168,67 @@ async fn antigravity_transcript_projects_native_history_and_rebuilds_usage() {
 }
 
 #[tokio::test]
+async fn antigravity_build_output_with_nul_does_not_block_the_final_reply() {
+    let pool = fresh_pool().await;
+    let session = Uuid::new_v4();
+    let brain = tempfile::tempdir().unwrap();
+    let logs = brain
+        .path()
+        .join(session.to_string())
+        .join(".system_generated/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let path = logs.join("transcript.jsonl");
+    let config = IngesterConfig::new(brain.path().join("unused-claude"))
+        .with_antigravity_brain_dir(brain.path().to_path_buf());
+    let prefix = concat!(
+        r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"Build it"}"#,
+        "\n",
+        r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","thinking":"Building","tool_calls":[{"name":"run_command","args":{"CommandLine":"npm run build"}}]}"#,
+        "\n",
+    );
+    std::fs::write(&path, prefix).unwrap();
+    assert_eq!(
+        Ingester::new()
+            .tick(&pool, &config)
+            .await
+            .unwrap()
+            .events_inserted,
+        2
+    );
+
+    let result = r#"{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","content":"transforming \u0000commonjsHelpers.js and literal \\u0000"}"#;
+    let reply = r#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Build passed."}"#;
+    let transcript = format!("{prefix}{result}\n{reply}\n");
+    std::fs::write(&path, &transcript).unwrap();
+    let tick = Ingester::new().tick(&pool, &config).await.unwrap();
+    assert_eq!(tick.events_inserted, 2);
+    assert_eq!(tick.parse_errors, 0);
+
+    let turn = sulion::ingest::load_timeline_turn_detail(&pool, session, 0, &Default::default())
+        .await
+        .unwrap()
+        .unwrap();
+    let output = turn.tool_pairs[0].result.as_ref().unwrap();
+    assert_eq!(
+        output.content.as_deref(),
+        Some(r"transforming ␀commonjsHelpers.js and literal \u0000")
+    );
+    assert_eq!(
+        turn.items.last().unwrap().offset,
+        (prefix.len() + result.len() + 1) as i64
+    );
+    assert!(turn.markdown.contains("Build passed."));
+    let offset: i64 = sqlx::query_scalar(
+        "SELECT last_committed_byte_offset FROM ingester_state WHERE session_uuid=$1",
+    )
+    .bind(session)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(offset, transcript.len() as i64);
+}
+
+#[tokio::test]
 async fn response_usage_includes_compaction_and_preserves_legacy_prefix_across_rebuild() {
     let pool = fresh_pool().await;
     let fx = CodexFixture::new();

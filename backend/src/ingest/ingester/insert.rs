@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::db::Pool;
 use crate::ingest::activity_projection::project_latest;
-use crate::ingest::canonical::{Block, BlockKind, CanonicalEvent, Speaker};
+use crate::ingest::canonical::{parse_transcript_json, Block, BlockKind, CanonicalEvent, Speaker};
 use crate::ingest::column;
 
 use super::canonical_backfill::{detect_compaction_parent, set_parent_session};
@@ -67,7 +67,7 @@ impl Batch {
             return;
         }
 
-        let value: Value = match serde_json::from_slice(line) {
+        let value = match parse_transcript_json(line) {
             Ok(v) => v,
             Err(err) => {
                 tracing::warn!(

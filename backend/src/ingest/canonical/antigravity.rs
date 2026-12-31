@@ -158,7 +158,7 @@ fn tool_args(args: &Value) -> Value {
         };
         let value = value
             .as_str()
-            .and_then(|string| serde_json::from_str(string).ok())
+            .and_then(|string| super::parse_transcript_json(string.as_bytes()).ok())
             .unwrap_or_else(|| value.clone());
         decoded.insert(name.to_string(), value);
     }

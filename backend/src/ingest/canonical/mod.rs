@@ -11,6 +11,8 @@
 //! as a forensic fallback and as the source for re-derivation should
 //! the block shape evolve.
 
+use serde_json::Value;
+
 mod antigravity;
 mod claude;
 mod claude_text;
@@ -34,5 +36,40 @@ pub(crate) use types::content_kind_of;
 
 pub trait EventParser: Send + Sync {
     fn agent_id(&self) -> &'static str;
-    fn parse(&self, value: &serde_json::Value) -> CanonicalEvent;
+    fn parse(&self, value: &Value) -> CanonicalEvent;
+}
+
+/// Postgres rejects NUL in both JSONB and text. Normalize after each JSON
+/// decode (including encoded tool arguments) so literal backslashes survive.
+pub(super) fn parse_transcript_json(bytes: &[u8]) -> serde_json::Result<Value> {
+    let mut value = serde_json::from_slice(bytes)?;
+    show_nuls(&mut value);
+    Ok(value)
+}
+
+fn show_nuls(value: &mut Value) {
+    match value {
+        Value::String(text) if text.contains('\0') => *text = text.replace('\0', "␀"),
+        Value::Array(items) => items.iter_mut().for_each(show_nuls),
+        Value::Object(fields) => {
+            let mut keys = Vec::new();
+            for (key, field) in fields.iter_mut() {
+                if key.contains('\0') {
+                    keys.push(key.clone());
+                }
+                show_nuls(field);
+            }
+            // Keys can contain NUL too. Keep both fields if a literal ␀
+            // already occupies the replacement key.
+            for key in keys {
+                let mut replacement = key.replace('\0', "␀");
+                while fields.contains_key(&replacement) {
+                    replacement.push('␀');
+                }
+                let field = fields.remove(&key).unwrap();
+                fields.insert(replacement, field);
+            }
+        }
+        _ => {}
+    }
 }
