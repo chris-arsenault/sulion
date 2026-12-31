@@ -43,10 +43,23 @@ pub const DEFAULT_DELIVERED_PATH: &str = "/var/lib/sulion-node/delivered.env";
 /// stay on TrueNAS and no node role reads them. So is the code-intelligence
 /// token, whose two ends both live on the node's own loopback — that host
 /// generates its own rather than sharing the control plane's.
+/// World-readable-never runtime kubeconfig written for the `sulion` user on
+/// the dedicated node when the control plane delivers read-only K3s cluster
+/// credentials. Owned by `sulion:sulion` mode `0600` on the shared `/run/sulion`
+/// volume so PTY shells inherit `KUBECONFIG=/run/sulion/kubeconfig`.
+pub const RUNTIME_KUBECONFIG_PATH: &str = "/run/sulion/kubeconfig";
+
+const K3S_SERVER_ENV: &str = "SULION_K3S_SERVER";
+const K3S_CA_DATA_ENV: &str = "SULION_K3S_CA_DATA";
+const K3S_TOKEN_ENV: &str = "SULION_K3S_TOKEN";
+
 const FORWARDED_KEYS: &[&str] = &[
     "SULION_DB_URL",
     "SULION_RETRIEVAL_TOKEN",
     "SULION_SECRET_BROKER_REGISTRATION_TOKEN",
+    K3S_SERVER_ENV,
+    K3S_CA_DATA_ENV,
+    K3S_TOKEN_ENV,
 ];
 
 /// Values the control plane hands to an approved node, plus the digest the
@@ -171,6 +184,96 @@ impl NodeRuntimeConfig {
 /// Rejects values that a quoted env-file line could not carry back intact.
 fn is_env_file_safe(value: &str) -> bool {
     !value.contains('\'') && !value.contains('\n') && !value.contains('\r')
+}
+
+/// Renders a read-only kubeconfig YAML from the delivered K3s connection
+/// parameters. Single-line YAML values are validated by [`is_env_file_safe`]
+/// and trimmed before interpolation.
+fn render_kubeconfig(server: &str, ca_data: &str, token: &str) -> String {
+    format!(
+        "apiVersion: v1\n\
+         kind: Config\n\
+         clusters:\n\
+         - name: ahara-nas\n\
+           cluster:\n\
+             server: {server}\n\
+             certificate-authority-data: {ca_data}\n\
+         contexts:\n\
+         - name: ahara-nas-readonly\n\
+           context:\n\
+             cluster: ahara-nas\n\
+             user: sulion-agent-reader\n\
+         current-context: ahara-nas-readonly\n\
+         users:\n\
+         - name: sulion-agent-reader\n\
+           user:\n\
+             token: {token}\n"
+    )
+}
+
+/// Materialises the delivered read-only K3s kubeconfig at `path` (mode `0600`)
+/// when `SULION_K3S_SERVER`, `SULION_K3S_CA_DATA`, and `SULION_K3S_TOKEN` are
+/// all present in the process environment. Removes any stale kubeconfig at
+/// `path` when any of those variables is absent or empty.
+pub fn write_runtime_kubeconfig_from_env(path: &Path) -> anyhow::Result<Option<PathBuf>> {
+    let server = std::env::var(K3S_SERVER_ENV).ok();
+    let ca_data = std::env::var(K3S_CA_DATA_ENV).ok();
+    let token = std::env::var(K3S_TOKEN_ENV).ok();
+    write_runtime_kubeconfig(
+        path,
+        server.as_deref(),
+        ca_data.as_deref(),
+        token.as_deref(),
+    )
+}
+
+fn write_runtime_kubeconfig(
+    path: &Path,
+    server: Option<&str>,
+    ca_data: Option<&str>,
+    token: Option<&str>,
+) -> anyhow::Result<Option<PathBuf>> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let (Some(server), Some(ca_data), Some(token)) = (
+        server.map(str::trim).filter(|v| !v.is_empty()),
+        ca_data.map(str::trim).filter(|v| !v.is_empty()),
+        token.map(str::trim).filter(|v| !v.is_empty()),
+    ) else {
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+        return Ok(None);
+    };
+
+    for (name, value) in [
+        (K3S_SERVER_ENV, server),
+        (K3S_CA_DATA_ENV, ca_data),
+        (K3S_TOKEN_ENV, token),
+    ] {
+        anyhow::ensure!(
+            is_env_file_safe(value),
+            "refusing to write kubeconfig: {name} contains unsafe characters"
+        );
+    }
+
+    let rendered = render_kubeconfig(server, ca_data, token);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension("kubeconfig.tmp");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&temporary)?;
+    file.write_all(rendered.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&temporary, path)?;
+    Ok(Some(path.to_path_buf()))
 }
 
 impl NodeRuntimeConfig {
@@ -364,5 +467,44 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o077, 0, "delivered credentials must stay root-only");
+    }
+
+    #[test]
+    fn runtime_kubeconfig_writes_owner_only_and_cleans_up_when_unset() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("kubeconfig");
+
+        let written = write_runtime_kubeconfig(
+            &path,
+            Some("https://192.168.66.3:6443"),
+            Some("Q0FDQVRF"),
+            Some("eyJhbGciOiJSUzI1NiJ9.token"),
+        )
+        .expect("write kubeconfig");
+        assert_eq!(written.as_deref(), Some(path.as_path()));
+
+        let content = std::fs::read_to_string(&path).expect("read kubeconfig");
+        assert!(content.contains("server: https://192.168.66.3:6443\n"));
+        assert!(content.contains("certificate-authority-data: Q0FDQVRF\n"));
+        assert!(content.contains("token: eyJhbGciOiJSUzI1NiJ9.token\n"));
+
+        let mode = std::fs::metadata(&path)
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o077,
+            0,
+            "kubeconfig must not be group/world readable"
+        );
+
+        // Removing any delivered value removes the stale runtime kubeconfig.
+        let cleared =
+            write_runtime_kubeconfig(&path, Some("https://192.168.66.3:6443"), None, None)
+                .expect("clear kubeconfig");
+        assert!(cleared.is_none());
+        assert!(!path.exists());
     }
 }

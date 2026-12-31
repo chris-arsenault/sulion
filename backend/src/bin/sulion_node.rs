@@ -44,6 +44,20 @@ async fn main() -> anyhow::Result<()> {
     .await;
     drop_node_privileges()?;
 
+    match sulion::node_protocol::write_runtime_kubeconfig_from_env(std::path::Path::new(
+        sulion::node_protocol::RUNTIME_KUBECONFIG_PATH,
+    )) {
+        Ok(Some(path)) => tracing::info!(
+            path = %path.display(),
+            "wrote read-only runtime kubeconfig for PTY shells"
+        ),
+        Ok(None) => {}
+        Err(error) => tracing::warn!(
+            %error,
+            "failed to write runtime kubeconfig; continuing without KUBECONFIG"
+        ),
+    }
+
     // The devenv server owns the PTY masters; this node only drives it. Wait
     // (bounded) for it to dial in and announce its inventory so the first
     // heartbeat to the control plane reports surviving sessions instead of

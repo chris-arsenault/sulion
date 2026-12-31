@@ -226,6 +226,25 @@ RUN arch="$(uname -m)" \
   && rm -f /tmp/terraform.zip \
   && chmod 0755 /usr/local/bin/terraform
 
+# kubectl for read-only inspection of the ahara-nas K3s cluster from PTYs
+# (paired with the node-delivered KUBECONFIG=/run/sulion/kubeconfig).
+ARG KUBECTL_VERSION=v1.35.10
+RUN arch="$(uname -m)" \
+  && case "${arch}" in \
+       x86_64) \
+         k8s_arch=amd64 \
+         k8s_sha=c49a28f1f4efc4d475ed05f47f2ce8e563bf7bef69ed77fe1b924ea6d83b6327 ;; \
+       aarch64) \
+         k8s_arch=arm64 \
+         k8s_sha=283f1be6a46b3695b625e25030106b8ffe18bd0d3a900f5b65c259ca407f04f5 ;; \
+       *) echo "unsupported kubectl arch: ${arch}" >&2; exit 1 ;; \
+     esac \
+  && curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${k8s_arch}/kubectl" \
+       -o /tmp/kubectl \
+  && printf '%s  %s\n' "${k8s_sha}" /tmp/kubectl | sha256sum --check \
+  && install -m 0755 /tmp/kubectl /usr/local/bin/kubectl \
+  && rm -f /tmp/kubectl
+
 # DuckDB for local data inspection from PTYs. Install both the Python
 # binding above and the standalone CLI here so `python3 -c 'import
 # duckdb'` and `duckdb <db>` work without a project virtualenv.

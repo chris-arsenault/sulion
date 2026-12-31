@@ -128,6 +128,12 @@ pub(crate) fn pty_environment(
     ] {
         forward_env(&mut env, key);
     }
+    if let Some(kubeconfig) = resolve_kubeconfig(
+        std::env::var("KUBECONFIG").ok().as_deref(),
+        Path::new(crate::node_protocol::RUNTIME_KUBECONFIG_PATH),
+    ) {
+        env.push(("KUBECONFIG".to_string(), kubeconfig));
+    }
     if let Some(path) = secret_broker_key_path {
         env.push((
             "SULION_SECRET_BROKER_KEY_PATH".to_string(),
@@ -151,6 +157,15 @@ fn forward_env(env: &mut Vec<(String, String)>, key: &str) {
     if let Ok(value) = std::env::var(key) {
         env.push((key.to_string(), value));
     }
+}
+
+fn resolve_kubeconfig(explicit: Option<&str>, runtime_path: &Path) -> Option<String> {
+    if let Some(value) = explicit.map(str::trim).filter(|v| !v.is_empty()) {
+        return Some(value.to_string());
+    }
+    runtime_path
+        .is_file()
+        .then(|| runtime_path.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
@@ -238,6 +253,23 @@ mod tests {
         assert_eq!(
             get("SULION_REPO_PATHS_JSON"),
             r#"["/repos/alpha","/repos/beta with space"]"#,
+        );
+    }
+
+    #[test]
+    fn kubeconfig_prefers_explicit_env_and_falls_back_to_runtime_file() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let runtime = directory.path().join("kubeconfig");
+        assert_eq!(resolve_kubeconfig(None, &runtime), None);
+
+        std::fs::write(&runtime, "apiVersion: v1\n").expect("write runtime kubeconfig");
+        assert_eq!(
+            resolve_kubeconfig(None, &runtime),
+            Some(runtime.to_string_lossy().into_owned())
+        );
+        assert_eq!(
+            resolve_kubeconfig(Some("/custom/kubeconfig"), &runtime),
+            Some("/custom/kubeconfig".to_string())
         );
     }
 }

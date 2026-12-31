@@ -398,7 +398,13 @@ port in 26001–26010. Use the host's `192.168.66.x` address from
 
 ## Infrastructure
 
-Terraform is installed globally as `terraform`.
+Terraform (`terraform`) and Kubernetes CLI (`kubectl`) are installed globally.
+
+On the dedicated development node, `KUBECONFIG=/run/sulion/kubeconfig` is
+pre-configured with read-only RBAC (`sulion-agent-reader`) against the
+`ahara-nas` K3s cluster so you can inspect pods, logs, deployments, services,
+and events directly (`kubectl get pods -A`, `kubectl logs ...`). Secrets and
+mutating operations are denied by cluster RBAC.
 
 Use repo-local Terraform commands from the repo that owns the infrastructure
 configuration. Do not infer or fetch cloud credentials directly; use Sulion

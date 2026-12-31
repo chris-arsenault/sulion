@@ -350,6 +350,8 @@ for logs, restart, stop and opening the owning terminal.
 
 ```sh
 sulion register process -- pnpm dev
+sulion register process -- pnpm --dir frontend dev
+sulion register process -- pnpm --filter @example/frontend run dev
 sulion register process docs -- python3 -m http.server '{port}' --bind 127.0.0.1
 sulion register process --path /api --port 5000
 sulion process list --json
@@ -364,16 +366,23 @@ route. The command runs as a Sulion job in the originating toolset. Sulion
 sets `HOST=127.0.0.1`, `PORT`, `SULION_DEV_URL` and the Vite allowed hostname.
 Use `{port}` in the command for servers that ignore `PORT`. Direct Vite and
 plain Vite package scripts get explicit loopback and strict port arguments.
+This includes pnpm's `--dir`, `-C` and single-package `--filter` forms. Sulion
+preserves explicit port arguments. If the job answers HTTP on another port
+during startup, Sulion reports both endpoints and keeps waiting for the
+assigned one. Check `sulion process logs` for the same warning during startup.
 Use `--port NUMBER` before `--` when a command needs a fixed port. With no
 command, it attaches a running checkout-owned HTTP listener reachable on
-IPv4 loopback. An attached process retains its own lifecycle and logs.
+IPv4 loopback. Check the server's identity first. Sulion skips known agent
+listeners during discovery and refuses to attach them, even with `--dup`.
+An attached process retains its own lifecycle and logs.
 Unregistering detaches it. For a managed job, unregistering stops the job.
 
 The default hostname follows the checkout. A Git worktree gets its own
 suffix. Repeating a registration for the same checkout, service name and
 path returns the current server, even from another terminal. Use `--dup`
-to allocate another name and port deliberately. Sulion warns about possible
-manual servers in the current toolset and leaves them alone. The same name
+to start a separate instance even if Sulion detects a manual server. It
+uses the base name when free, then the first available suffix starting at
+`-2`. Sulion leaves manual servers alone. The same name
 can route multiple paths in one checkout. The longest matching path wins
 and the application receives the original path. Use the same `--path`
 when managing a route. Use `--json` before the command separator for tools.
@@ -389,7 +398,13 @@ port in 26001–26010. Use the host's `192.168.66.x` address from
 
 ## Infrastructure
 
-Terraform is installed globally as `terraform`.
+Terraform (`terraform`) and Kubernetes CLI (`kubectl`) are installed globally.
+
+On the dedicated development node, `KUBECONFIG=/run/sulion/kubeconfig` is
+pre-configured with read-only RBAC (`sulion-agent-reader`) against the
+`ahara-nas` K3s cluster so you can inspect pods, logs, deployments, services,
+and events directly (`kubectl get pods -A`, `kubectl logs ...`). Secrets and
+mutating operations are denied by cluster RBAC.
 
 Use repo-local Terraform commands from the repo that owns the infrastructure
 configuration. Do not infer or fetch cloud credentials directly; use Sulion

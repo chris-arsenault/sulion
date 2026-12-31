@@ -23,7 +23,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot, watch, RwLock};
 use uuid::Uuid;
 
-pub use config::NodeRuntimeConfig;
+pub use config::{write_runtime_kubeconfig_from_env, NodeRuntimeConfig, RUNTIME_KUBECONFIG_PATH};
 pub use identity::ControlIdentity;
 pub use lan::{NodeLanGuard, NodeSourcePolicy, SourceRefusal};
 pub use model::{

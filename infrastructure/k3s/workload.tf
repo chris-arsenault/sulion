@@ -557,6 +557,18 @@ resource "kubernetes_deployment_v1" "backend" {
             value = "/ahara/sulion/code-intel-token"
           }
           env {
+            name  = "SULION_K3S_SERVER"
+            value = "https://192.168.66.3:6443"
+          }
+          env {
+            name  = "AWS_RA_BACKEND_SECRET_SULION_K3S_CA_DATA"
+            value = "/ahara/sulion/k3s-ca-data"
+          }
+          env {
+            name  = "AWS_RA_BACKEND_SECRET_SULION_K3S_TOKEN"
+            value = "/ahara/sulion/k3s-readonly-token"
+          }
+          env {
             name  = "SULION_LISTEN"
             value = "0.0.0.0:8080"
           }
