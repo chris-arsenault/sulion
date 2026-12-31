@@ -6,6 +6,7 @@ COPY docker-entrypoint.d/15-sulion-csp.envsh /docker-entrypoint.d/15-sulion-csp.
 COPY docker-entrypoint.d/40-sulion-config.sh /docker-entrypoint.d/40-sulion-config.sh
 ENV SULION_BACKEND_UPSTREAM=backend:8080 \
     SULION_BROKER_UPSTREAM=broker:8081 \
+    SULION_NGINX_RESOLVER=127.0.0.11 \
     SULION_COGNITO_CONNECT_ORIGIN= \
     SULION_UPLOAD_STORAGE_ORIGIN= \
     NGINX_ENVSUBST_FILTER=^SULION_ \
