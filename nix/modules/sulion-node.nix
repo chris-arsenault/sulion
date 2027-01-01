@@ -128,7 +128,15 @@ in
 
     networking.firewall.extraInputRules = ''
       ip saddr ${cfg.sshAdminSource} tcp dport 22 accept comment "Sulion SSH admin"
+      ip saddr 192.168.66.3 tcp dport 9100 accept comment "NAS vmagent node-exporter"
     '';
+
+    services.prometheus.exporters.node = {
+      enable = true;
+      port = 9100;
+      openFirewall = false;
+      enabledCollectors = [ "systemd" ];
+    };
 
     virtualisation.docker = {
       enable = true;
