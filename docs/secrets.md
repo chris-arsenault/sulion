@@ -69,7 +69,53 @@ Each secret also carries metadata:
 - optional `repo`
 - derived `env_keys`
 
-The broker stores the env map encrypted at rest. The UI lists metadata and env key names; it is not intended to act as a raw secret dump after creation.
+The broker encrypts static env maps and managed AWS sessions at rest. The UI lists metadata and env key names; it is not intended to act as a raw secret dump after creation.
+
+## AWS IAM Identity Center
+
+1. In **Secrets**, choose **Connect AWS** and name the bundle. To replace
+   pasted keys, select a saved bundle containing `AWS_ACCESS_KEY_ID`,
+   `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, then choose **Manage with
+   AWS SSO**. Save any other edits before converting. Conversion keeps the
+   ID, grants and other saved variables. Check which terminals will receive
+   the selected role, including any every-terminal programs.
+2. In the AWS access portal, open **Access keys** and find **IAM Identity
+   Center credentials**. Enter the SSO start URL and SSO region in Sulion
+   once. The directory region can differ from the workload region.
+3. Choose **Sign in with AWS**, verify the matching code and approve in AWS.
+   Complete JumpCloud or other identity provider sign-in as prompted. If
+   the browser blocks the tab, use **Open AWS sign-in**. Leave Secrets open.
+4. Return to Sulion, select the account and role and choose **Connect role**.
+   The broker verifies access before replacing any saved keys. For a new
+   bundle grant access through the usual terminal menu. Choose **Edit metadata
+   and additional variables** to manage other settings such as `AWS_REGION`.
+   The broker reserves the three role keys.
+
+Use `with-cred -- aws sts get-caller-identity` to check a grant in this
+environment. Each command receives the three temporary environment variables.
+A command starting within five minutes of expiry triggers renewal. The broker
+also refreshes its access token when necessary. It never changes the
+environment of a running process. Restart a long-running command if it
+outlives the issued keys.
+
+If AWS requires a new sign-in, redemption fails with a message identifying the
+bundle. Open **Secrets** and choose **Reauthenticate**. The desktop rail marks
+a sign-in request when Sulion detects it. The displayed expiration belongs to
+the current role keys. AWS determines when the underlying session ends.
+Reauthentication keeps the same account, role and active grants. Use a new
+bundle for another role.
+
+**Disconnect** clears Sulion's stored AWS session and revokes all grants for
+the bundle. The connection settings remain available for reauthentication.
+**Delete** removes the bundle too. Neither action invalidates keys already
+issued to processes or signs the user out of the AWS access portal.
+
+The broker holds an SSO authorization that can reach the user's assigned AWS
+accounts. Keep the broker and its encryption key within the trusted environment.
+Neither the browser management API nor the PTY receives the SSO access or
+refresh token. The browser visits the AWS verification URL directly. Setup
+requires the organization to permit device authorization and the broker to
+reach the regional AWS SSO and OIDC services over HTTPS.
 
 ## Grant model
 
@@ -94,8 +140,7 @@ renaming a repository does not transfer its permanent grants.
 
 A secret may have both a timed terminal grant and a permanent repository grant.
 Both appear in the menu and are revoked separately. Redemption injects each
-secret once. Repository grants do not renew or extend the upstream credential:
-if that credential expires, update its stored value normally.
+secret once. A grant does not extend the underlying sign-in. Update expired static values in Secrets. For managed AWS bundles follow the sign-in prompt.
 
 All-terminals grants carry `secret_id` and a non-empty list of program names:
 no terminal, repository, or expiry. They apply to every registered PTY,
@@ -255,6 +300,9 @@ Grants are managed from terminal/session context menus:
 
 Authenticated browser endpoints:
 
+- `POST /broker/v1/aws/start`, `poll`, `roles`, `finish` and `cancel` under
+  the same prefix. Pending attempts expire with the device code.
+- `POST /broker/v1/aws/:id/disconnect`
 - `GET /broker/v1/secrets`
 - `GET /broker/v1/secrets/:id`
 - `PUT /broker/v1/secrets/:id`

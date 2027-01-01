@@ -108,6 +108,10 @@ struct TestBroker {
 
 impl TestBroker {
     async fn start() -> Self {
+        Self::with_fixture(None).await
+    }
+
+    async fn with_fixture(endpoint: Option<std::net::SocketAddr>) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let key = tmp.path().join("master.key");
         tokio::fs::write(&key, [7_u8; 32]).await.unwrap();
@@ -130,6 +134,10 @@ impl TestBroker {
         })
         .await
         .unwrap();
+        let state = match endpoint {
+            Some(addr) => state.with_aws_fixture(addr),
+            None => state,
+        };
         Self {
             app: secret_broker::app(state.clone()),
             management: secret_broker::management_app_for_tests(state),
@@ -789,3 +797,6 @@ async fn authority_outage_preserves_login(state: &BrokerState, app: &Router, tok
     );
     assert_eq!(response.headers()["retry-after"], "30");
 }
+
+#[path = "secret_broker/aws.rs"]
+mod aws;

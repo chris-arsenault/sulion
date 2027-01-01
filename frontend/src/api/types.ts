@@ -675,7 +675,30 @@ export interface WorkspaceView {
   git: RepoGitSummary;
 }
 
+export interface AwsConnection {
+  account_id: string;
+  account_name: string;
+  role_name: string;
+  region: string;
+  status: "connected" | "renew_on_use" | "reauthenticate" | "disconnected";
+  credentials_expire_at: number | null;
+}
+
+export interface AwsChallenge {
+  attempt: string;
+  url: string;
+  user_code: string;
+  interval: number;
+  expires_in: number;
+}
+
+export type AwsProgress =
+  | { status: "pending"; interval: number }
+  | { status: "select"; accounts: { id: string; name: string }[] }
+  | { status: "reauthenticated" };
+
 export interface SecretMetadata {
+  aws?: AwsConnection;
   id: string;
   description: string;
   scope: string;
@@ -690,6 +713,7 @@ export interface SecretMetadata {
 }
 
 export interface SecretEnvelope {
+  aws_version?: string;
   description: string;
   scope: string;
   repo: string | null;

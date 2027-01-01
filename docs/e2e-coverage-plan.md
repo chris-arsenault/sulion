@@ -30,6 +30,7 @@ Current specs:
 
 | Feature Area | Status | Priority | Current Coverage | Next Test To Add |
 |---|---|---|---|---|
+| Secrets and AWS sign-in | Partial | High | `08` creates, grants, redeems and revokes a static bundle. It also checks AWS region validation through the broker and keeps the setup draft at phone width. Broker integration tests exercise renewal against an isolated AWS fixture. | Verify device approval and role selection with the organization's identity provider. |
 | Browser security policy | Partial | High | `10` exercises production nginx headers, retired/internal route denial, inline-script and framing rejection, exact S3-origin PUT permission with a storage response fixture, and Markdown/math/source/SVG rendering. All specs use the built frontend image. | Real Cognito MFA and real S3 IAM/CORS remain deployed acceptance checks. |
 | Stack boot: backend + frontend + Postgres + seeded ingest | Covered | High | All specs run on the real stack, with Postgres and the backend now isolated in Docker. Claude/Codex JSONL is written, correlated, ingested, and then exercised through the UI. | Add one explicit seed-health smoke assertion so stack failures fail earlier and more readably. |
 | Session discovery and navigation | Covered | High | `01`, `03`, `04`, `05` cover command-palette open, sidebar selection, compact session search, Open/Sessions/Full switching, and saved view preferences. | Add direct repo-jump and session unread-state assertions once that behavior is stable enough to test. |

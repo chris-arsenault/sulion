@@ -3,6 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 
 import { appCommands } from "../state/AppCommands";
 import { stalenessFor, useRepos } from "../state/RepoStore";
+import { useSecretStore } from "../state/SecretStore";
 import { useSessions } from "../state/SessionStore";
 import { Icon } from "../icons";
 import { Tooltip } from "./ui";
@@ -42,6 +43,9 @@ export function Rail({
   const openNotificationCount = useMemo(
     () => notifications.filter((item) => item.state === "open").length,
     [notifications],
+  );
+  const awsSignIn = useSecretStore((store) =>
+    store.secrets.find((item) => item.aws?.status === "reauthenticate")?.id,
   );
   const repoStates = useRepos((store) => store.repos);
 
@@ -189,14 +193,15 @@ export function Rail({
         </button>
       </Tooltip>
 
-      <Tooltip label="Secrets" placement="right">
+      <Tooltip label={awsSignIn ? `AWS sign-in required for ${awsSignIn}` : "Secrets"} placement="right">
         <button
           type="button"
-          className="rail__icon"
+          className="rail__icon rail__icon--badged"
           onClick={onOpenSecrets}
-          aria-label="Open secrets manager"
+          aria-label={awsSignIn ? "Open secrets manager · AWS sign-in required" : "Open secrets manager"}
         >
           <Icon name="settings" size={14} />
+          {awsSignIn && <span className="rail__badge" aria-hidden="true">!</span>}
         </button>
       </Tooltip>
 

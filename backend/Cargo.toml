@@ -115,6 +115,8 @@ zstd = "0.13"
 tempfile = "3"
 aws-config = { version = "1", features = ["behavior-version-latest"] }
 aws-sdk-s3 = "1"
+aws-sdk-sso = "1"
+aws-sdk-ssooidc = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

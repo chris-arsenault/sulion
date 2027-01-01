@@ -1,21 +1,14 @@
-import {
-  type ChangeEvent,
-  useCallback,
-  useEffect,
-  useState,
-} from "react";
+import { type ChangeEvent, useCallback, useEffect, useState } from "react";
 
-import {
-  deleteSecret,
-  getSecret,
-  listSecrets,
-  upsertSecret,
-} from "../api/client";
+import { deleteSecret, getSecret, upsertSecret } from "../api/client";
 import type { SecretEnvelope, SecretMetadata } from "../api/types";
 import { Icon } from "../icons";
 import { AllTerminalsPrograms } from "./AllTerminalsPrograms";
 import { useSecretStore } from "../state/SecretStore";
+import { AwsConnectionEditor } from "./AwsConnectionEditor";
 import "./SecretsTab.css";
+
+const AWS_KEYS = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"];
 
 const EMPTY_SECRET: SecretEnvelope = {
   description: "",
@@ -27,7 +20,9 @@ const EMPTY_SECRET: SecretEnvelope = {
 export function SecretsTab() {
   const refreshSecretStore = useSecretStore((store) => store.refreshSecrets);
   const setAllTerminals = useSecretStore((store) => store.setAllTerminals);
-  const [secrets, setSecrets] = useState<SecretMetadata[]>([]);
+  const secrets = useSecretStore((store) => store.secrets);
+  const [editingAws, setEditingAws] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draftId, setDraftId] = useState("");
   const [draft, setDraft] = useState<SecretEnvelope>(EMPTY_SECRET);
@@ -37,50 +32,102 @@ export function SecretsTab() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const selected = secrets.find((item) => item.id === selectedId);
+  const managed = !!selected?.aws;
+  const showAws = connecting || (managed && !editingAws);
+  const convertible = !managed && AWS_KEYS.every((key) => selected?.env_keys.includes(key));
+
   const loadSecrets = useCallback(async () => {
     setLoading(true);
     try {
-      const items = await listSecrets();
-      setSecrets(items);
-      setSelectedId((prev) => prev ?? items[0]?.id ?? null);
+      await refreshSecretStore();
+      const items = useSecretStore.getState().secrets;
+      const pending = items.find((item) => item.aws?.status === "reauthenticate");
+      setSelectedId((prev) => prev ?? pending?.id ?? items[0]?.id ?? null);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "secret load failed");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [refreshSecretStore]);
 
   useEffect(() => {
     void loadSecrets();
   }, [loadSecrets]);
 
   useEffect(() => {
-    if (!selectedId) {
+    if (!selectedId || showAws) {
+      setLoadingDetail(false);
       setDraftId("");
       setDraft(EMPTY_SECRET);
       return;
     }
     setLoadingDetail(true);
+    let stale = false;
     void getSecret(selectedId)
       .then((secret) => {
+        if (stale) return;
         setDraftId(selectedId);
+        if (secret.aws_version) {
+          for (const key of AWS_KEYS) delete secret.env[key];
+        }
         setDraft(secret);
         setError(null);
       })
       .catch((err) => {
+        if (stale) return;
         setError(err instanceof Error ? err.message : "secret load failed");
       })
-      .finally(() => setLoadingDetail(false));
-  }, [selectedId]);
+      .finally(() => {
+        if (!stale) setLoadingDetail(false);
+      });
+    return () => {
+      stale = true;
+    };
+  }, [showAws, selectedId]);
+
+  const awsChanged = useCallback(
+    async (id: string | null, message: string) => {
+      const store = useSecretStore.getState();
+      await refreshSecretStore();
+      setSelectedId(id);
+      setConnecting(false);
+      setNotice(message);
+      setError(null);
+      await Promise.allSettled(Object.keys(store.grantsBySession).map(store.refreshGrants));
+    },
+    [refreshSecretStore],
+  );
+  const editAws = useCallback(() => {
+    setNotice(null);
+    setEditingAws(true);
+  }, []);
+  const doneEditing = useCallback(() => {
+    setError(null);
+    setEditingAws(false);
+  }, []);
+  const cancelAws = useCallback(() => setConnecting(false), []);
+  const convertAws = useCallback(() => {
+    setError(null);
+    setNotice(null);
+    setConnecting(true);
+  }, []);
 
   const startNew = useCallback(() => {
+    setConnecting(false);
+    setEditingAws(false);
     setSelectedId(null);
     setDraftId("");
     setDraft(EMPTY_SECRET);
     setNotice(null);
     setError(null);
   }, []);
+
+  const newAws = useCallback(() => {
+    startNew();
+    setConnecting(true);
+  }, [startNew]);
 
   const saveSecret = useCallback(async () => {
     const id = draftId.trim();
@@ -89,7 +136,7 @@ export function SecretsTab() {
       setError("secret id is required");
       return;
     }
-    if (Object.keys(env).length === 0) {
+    if (!managed && Object.keys(env).length === 0) {
       setError("at least one env entry is required");
       return;
     }
@@ -100,14 +147,15 @@ export function SecretsTab() {
     setSaving(true);
     try {
       await upsertSecret(id, {
+        aws_version: draft.aws_version,
         description: draft.description.trim(),
         scope: draft.scope.trim() || "global",
         repo: draft.repo?.trim() || null,
         env,
       });
       await loadSecrets();
-      await refreshSecretStore();
       setSelectedId(id);
+      setEditingAws(false);
       setNotice(`Saved ${id}`);
       setError(null);
     } catch (err) {
@@ -115,14 +163,13 @@ export function SecretsTab() {
     } finally {
       setSaving(false);
     }
-  }, [draft, draftId, loadSecrets, refreshSecretStore, selectedId]);
+  }, [draft, draftId, loadSecrets, managed, selectedId]);
 
   const removeSecret = useCallback(async () => {
     if (!draftId) return;
     try {
       await deleteSecret(draftId);
       await loadSecrets();
-      await refreshSecretStore();
       setNotice(`Deleted ${draftId}`);
       setSelectedId(null);
       setDraftId("");
@@ -131,15 +178,13 @@ export function SecretsTab() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "secret delete failed");
     }
-  }, [draftId, loadSecrets, refreshSecretStore]);
-  const allTerminalPrograms =
-    secrets.find((secret) => secret.id === selectedId)?.all_terminal_programs ?? null;
+  }, [draftId, loadSecrets]);
+  const allTerminalPrograms = selected?.all_terminal_programs ?? null;
   const applyAllTerminals = useCallback(
     async (programs: string[] | null) => {
       if (!selectedId) return;
       try {
         await setAllTerminals(selectedId, programs);
-        await loadSecrets();
         setNotice(
           programs
             ? `${selectedId} is injected into ${programs.join(", ")} in every terminal`
@@ -150,9 +195,15 @@ export function SecretsTab() {
         setError(err instanceof Error ? err.message : "grant change failed");
       }
     },
-    [loadSecrets, selectedId, setAllTerminals],
+    [selectedId, setAllTerminals],
   );
-  const selectSecret = useCallback((id: string) => setSelectedId(id), []);
+  const selectSecret = useCallback((id: string) => {
+    setEditingAws(false);
+    setSelectedId(id);
+    setConnecting(false);
+    setError(null);
+    setNotice(null);
+  }, []);
   const onDraftIdChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => setDraftId(event.target.value),
     [],
@@ -194,6 +245,16 @@ export function SecretsTab() {
     setDraft((prev) => ({ ...prev, env: removeEnvKey(prev.env, key) }));
   }, []);
 
+  const programsEditor =
+    selectedId && selected?.aws?.status !== "disconnected" ? (
+      <AllTerminalsPrograms
+        key={`${selectedId}:${(allTerminalPrograms ?? []).join("\n")}`}
+        programs={allTerminalPrograms}
+        disabled={loadingDetail}
+        onApply={applyAllTerminals}
+      />
+    ) : null;
+
   return (
     <div className="secrets-tab">
       <header className="secrets-tab__bar">
@@ -204,7 +265,10 @@ export function SecretsTab() {
           </span>
         ) : null}
         <div className="secrets-tab__bar-spacer" />
-        <button type="button" className="secrets-tab__button" onClick={startNew}>
+        <button type="button" className="secrets-tab__button" disabled={loading} onClick={newAws}>
+          Connect AWS
+        </button>
+        <button type="button" className="secrets-tab__button" disabled={loading} onClick={startNew}>
           <Icon name="plus" size={14} />
           <span>New bundle</span>
         </button>
@@ -222,7 +286,7 @@ export function SecretsTab() {
                 <SecretListItem
                   key={secret.id}
                   secret={secret}
-                  active={secret.id === draftId}
+                  active={secret.id === selectedId}
                   onSelect={selectSecret}
                 />
               ))}
@@ -232,114 +296,132 @@ export function SecretsTab() {
 
         <section className="secrets-tab__editor">
           <div className="secrets-tab__editor-scroll">
-            <div className="secrets-tab__form">
-              <h3 className="secrets-tab__editor-title">
-                {draftId || "New bundle"}
-              </h3>
-              <div className="secrets-tab__field-row secrets-tab__field-row--id">
-                <label className="secrets-tab__field">
-                  <span>ID</span>
-                  <input
-                    className="secrets-tab__input--mono"
-                    value={draftId}
-                    onChange={onDraftIdChange}
-                    placeholder="claude-api"
-                    disabled={selectedId != null}
-                  />
-                </label>
-                <label className="secrets-tab__field">
-                  <span>Description</span>
-                  <input
-                    value={draft.description}
-                    onChange={onDescriptionChange}
-                    placeholder="Anthropic API key"
-                  />
-                </label>
-              </div>
-              <div className="secrets-tab__field-row">
-                <label className="secrets-tab__field">
-                  <span>Scope</span>
-                  <input
-                    value={draft.scope}
-                    onChange={onScopeChange}
-                    placeholder="global"
-                  />
-                </label>
-                <label className="secrets-tab__field">
-                  <span>Repo</span>
-                  <input
-                    value={draft.repo ?? ""}
-                    onChange={onRepoChange}
-                    placeholder="optional repo"
-                  />
-                </label>
-              </div>
-              {selectedId ? (
-                <AllTerminalsPrograms
-                  key={`${selectedId}:${(allTerminalPrograms ?? []).join("\n")}`}
-                  programs={allTerminalPrograms}
-                  disabled={loadingDetail}
-                  onApply={applyAllTerminals}
-                />
-              ) : null}
-
-              <div className="secrets-tab__env-head">
-                <div>
-                  <h3>Environment</h3>
-                  {selectedId ? (
-                    <span className="secrets-tab__field-hint">
-                      Blank existing values are kept; enter a value to overwrite.
-                    </span>
-                  ) : null}
-                </div>
-                <button
-                  type="button"
-                  className="secrets-tab__button secrets-tab__button--ghost"
-                  onClick={addEnvPair}
-                >
-                  <Icon name="plus" size={14} />
-                  <span>Add pair</span>
+            {showAws ? (
+              <AwsConnectionEditor
+                key={selectedId ?? ""}
+                secret={selected}
+                onCancel={cancelAws}
+                onChanged={awsChanged}
+              >
+                <button type="button" className="secrets-tab__button" onClick={editAws}>
+                  Edit metadata and additional variables
                 </button>
+                {programsEditor}
+              </AwsConnectionEditor>
+            ) : (
+              <div className="secrets-tab__form">
+                {convertible && !loadingDetail && (
+                  <button
+                    type="button"
+                    className="secrets-tab__button aws-editor__convert"
+                    onClick={convertAws}
+                  >
+                    Manage with AWS SSO
+                  </button>
+                )}
+                <h3 className="secrets-tab__editor-title">{draftId || "New bundle"}</h3>
+                <div className="secrets-tab__field-row secrets-tab__field-row--id">
+                  <label className="secrets-tab__field">
+                    <span>ID</span>
+                    <input
+                      className="secrets-tab__input--mono"
+                      value={draftId}
+                      onChange={onDraftIdChange}
+                      placeholder="claude-api"
+                      disabled={selectedId != null}
+                    />
+                  </label>
+                  <label className="secrets-tab__field">
+                    <span>Description</span>
+                    <input
+                      value={draft.description}
+                      onChange={onDescriptionChange}
+                      placeholder="Anthropic API key"
+                    />
+                  </label>
+                </div>
+                <div className="secrets-tab__field-row">
+                  <label className="secrets-tab__field">
+                    <span>Scope</span>
+                    <input value={draft.scope} onChange={onScopeChange} placeholder="global" />
+                  </label>
+                  <label className="secrets-tab__field">
+                    <span>Repo</span>
+                    <input
+                      value={draft.repo ?? ""}
+                      onChange={onRepoChange}
+                      placeholder="optional repo"
+                    />
+                  </label>
+                </div>
+                {!managed && programsEditor}
+                <div className="secrets-tab__env-head">
+                  <div>
+                    <h3>{managed ? "Additional variables" : "Environment"}</h3>
+                    {selectedId ? (
+                      <span className="secrets-tab__field-hint">
+                        Blank existing values are kept; enter a value to overwrite.
+                      </span>
+                    ) : null}
+                  </div>
+                  <button
+                    type="button"
+                    className="secrets-tab__button secrets-tab__button--ghost"
+                    onClick={addEnvPair}
+                  >
+                    <Icon name="plus" size={14} />
+                    <span>Add pair</span>
+                  </button>
+                </div>
+                <div className="secrets-tab__env-list">
+                  {Object.entries(draft.env).map(([key, value], index) => (
+                    <EnvRow
+                      key={index}
+                      name={key}
+                      value={value}
+                      existing={selectedId != null}
+                      onRename={renameEnv}
+                      onChange={updateEnv}
+                      onRemove={removeEnv}
+                    />
+                  ))}
+                </div>
               </div>
-              <div className="secrets-tab__env-list">
-                {Object.entries(draft.env).map(([key, value], index) => (
-                  <EnvRow
-                    key={index}
-                    name={key}
-                    value={value}
-                    existing={selectedId != null}
-                    onRename={renameEnv}
-                    onChange={updateEnv}
-                    onRemove={removeEnv}
-                  />
-                ))}
-              </div>
-            </div>
+            )}
           </div>
 
-          <footer className="secrets-tab__footer">
-            <button
-              type="button"
-              className="secrets-tab__button secrets-tab__button--primary"
-              onClick={saveSecret}
-              disabled={saving || loadingDetail}
-            >
-              Save
-            </button>
-            <div className="secrets-tab__footer-status">
-              {notice ? <span className="secrets-tab__notice">{notice}</span> : null}
-              {error ? <span className="secrets-tab__error">{error}</span> : null}
-            </div>
-            {selectedId ? (
-              <button
-                type="button"
-                className="secrets-tab__button secrets-tab__button--danger"
-                onClick={removeSecret}
-              >
-                Delete
-              </button>
-            ) : null}
-          </footer>
+          {(!showAws || notice || error) && (
+            <footer className="secrets-tab__footer">
+              {!showAws && (
+                <button
+                  type="button"
+                  className="secrets-tab__button secrets-tab__button--primary"
+                  onClick={saveSecret}
+                  disabled={saving || loadingDetail || (!!selectedId && selectedId !== draftId)}
+                >
+                  Save
+                </button>
+              )}
+              <div className="secrets-tab__footer-status">
+                {notice ? <span className="secrets-tab__notice">{notice}</span> : null}
+                {error ? <span className="secrets-tab__error">{error}</span> : null}
+              </div>
+              {editingAws && (
+                <button type="button" className="secrets-tab__button" onClick={doneEditing}>
+                  Cancel
+                </button>
+              )}
+              {selectedId && !managed && !showAws ? (
+                <button
+                  type="button"
+                  className="secrets-tab__button secrets-tab__button--danger"
+                  onClick={removeSecret}
+                >
+                  Delete
+                </button>
+              ) : null}
+            </footer>
+          )}
         </section>
       </div>
     </div>
@@ -365,11 +447,21 @@ function SecretListItem({
       >
         <span className="secrets-tab__list-title">{secret.id}</span>
         <span className="secrets-tab__list-meta">
-          {secret.description || secret.scope}
+          {secret.aws ? `AWS · ${secret.aws.role_name}` : secret.description || secret.scope}
           {secret.all_terminal_programs ? " · every terminal" : ""}
         </span>
         <span className="secrets-tab__list-keys">
-          {secret.env_keys.join(", ")}
+          {secret.aws ? (
+            <span data-status={secret.aws.status}>
+              {secret.aws.status === "reauthenticate"
+                ? "Sign-in required"
+                : secret.aws.status === "disconnected"
+                  ? "Disconnected"
+                  : secret.aws.account_id}
+            </span>
+          ) : (
+            secret.env_keys.join(", ")
+          )}
         </span>
       </button>
     </li>

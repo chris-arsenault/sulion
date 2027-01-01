@@ -14,31 +14,7 @@ pub(super) async fn use_secret(
     Json(body): Json<SignedUseSecretRequest>,
 ) -> Result<Json<UseSecretResponse>, BrokerError> {
     verify_signed_use_request(&state, &body).await?;
-    let rows = sqlx::query(
-        "SELECT DISTINCT ON (s.id) s.id, s.ciphertext, s.nonce, g.precedence \
-         FROM secret_broker.effective_grants g \
-         JOIN secret_broker.secrets s ON s.id = g.secret_id \
-         WHERE g.pty_session_id = $1 \
-           AND (g.programs IS NULL OR $2 = ANY(g.programs)) \
-         ORDER BY s.id, g.precedence DESC, g.expires_at DESC",
-    )
-    .bind(body.pty_session_id)
-    .bind(&body.program)
-    .fetch_all(&state.pool)
-    .await?;
-    let mut redeemed = Vec::with_capacity(rows.len());
-    for row in rows {
-        let ciphertext: Vec<u8> = row.get("ciphertext");
-        let nonce: Vec<u8> = row.get("nonce");
-        redeemed.push(RedeemedSecret {
-            secret_id: row.get("id"),
-            precedence: row.get("precedence"),
-            env: state.crypto.decrypt_env(&ciphertext, &nonce)?,
-        });
-    }
-    let (env, granted_secret_ids) = merge_by_precedence(redeemed).map_err(|key| {
-        BrokerError::bad_request(format!("conflicting env var {key} across unlocked secrets"))
-    })?;
+    let (env, granted_secret_ids) = resolve(&state, &body).await?;
     if granted_secret_ids.is_empty() {
         return Err(BrokerError::forbidden(
             "no secret is unlocked for this terminal",
@@ -56,6 +32,83 @@ pub(super) async fn use_secret(
         .await?;
     }
     Ok(Json(UseSecretResponse { env }))
+}
+
+// Resolve precedence before contacting AWS. A lower-ranked provider must
+// never supply part of a credential triplet or renew a shadowed session.
+async fn resolve(
+    state: &BrokerState,
+    body: &SignedUseSecretRequest,
+) -> Result<(HashMap<String, String>, Vec<String>), BrokerError> {
+    for refreshed in [false, true] {
+        let rows = sqlx::query(
+            "SELECT DISTINCT ON (s.id) s.id, s.ciphertext, s.nonce, s.updated_at, g.precedence \
+         FROM secret_broker.effective_grants g \
+         JOIN secret_broker.secrets s ON s.id = g.secret_id \
+         WHERE g.pty_session_id = $1 \
+           AND (g.programs IS NULL OR $2 = ANY(g.programs)) \
+         ORDER BY s.id, g.precedence DESC, g.expires_at DESC",
+        )
+        .bind(body.pty_session_id)
+        .bind(&body.program)
+        .fetch_all(&state.pool)
+        .await?;
+        let mut redeemed = Vec::with_capacity(rows.len());
+        let mut managed = Vec::new();
+        let mut highest_aws = None;
+        for row in rows {
+            let secret_id: String = row.get("id");
+            let precedence: i32 = row.get("precedence");
+            let payload = state.crypto.open(&row)?;
+            let supplies_aws = match &payload {
+                Payload::Aws(bundle) => {
+                    managed.push((redeemed.len(), row.get("updated_at"), bundle.credentials()));
+                    true
+                }
+                Payload::Static(env) => aws::KEYS.iter().any(|key| env.contains_key(*key)),
+            };
+            let env = payload.into_env();
+            if supplies_aws {
+                highest_aws = highest_aws.max(Some(precedence));
+            }
+            redeemed.push(RedeemedSecret {
+                secret_id,
+                precedence,
+                env,
+            });
+        }
+        let mut renew = None;
+        for (index, version, credentials) in managed {
+            let secret = &mut redeemed[index];
+            if highest_aws != Some(secret.precedence) {
+                continue;
+            }
+            // Reserve the entire triplet during conflict detection. Never return
+            // placeholders: a missing credential forces a refresh and a new read.
+            if let Some(credentials) = credentials {
+                secret.env.extend(credentials);
+            } else {
+                secret
+                    .env
+                    .extend(aws::KEYS.map(|key| (key.to_string(), String::new())));
+                renew = Some((secret.secret_id.clone(), version));
+            }
+        }
+        let result = merge_by_precedence(redeemed).map_err(|key| {
+            BrokerError::bad_request(format!("conflicting env var {key} across unlocked secrets"))
+        })?;
+        let Some((id, version)) = renew else {
+            return Ok(result);
+        };
+        if refreshed {
+            break;
+        }
+        aws::refresh(state, &id, version).await?;
+        // Read effective grants again after the network round trip.
+    }
+    Err(BrokerError::forbidden(
+        "AWS credentials unavailable. Check Secrets.",
+    ))
 }
 
 pub(super) struct RedeemedSecret {

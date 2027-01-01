@@ -105,3 +105,19 @@ test("creates single-line and multiline secret values, redeems them, and revokes
   );
   await expectTerminalToContain(page, "credential-helper: broker denied access");
 });
+
+test("AWS setup validates SSO configuration at the broker and keeps the draft", async ({ page }) => {
+  await gotoApp(page);
+  await page.getByRole("button", { name: "Open secrets manager" }).click();
+  await page.getByRole("button", { name: "Connect AWS" }).click();
+  await page.getByLabel("Bundle ID").fill("example-aws");
+  await page.getByLabel("SSO start URL").fill("https://example.awsapps.com/start");
+  await page.getByLabel("SSO region").fill("bad/region");
+  await page.getByRole("button", { name: "Sign in with AWS" }).click();
+  await expect(page.getByRole("alert")).toContainText("Enter an AWS SSO region");
+  await page.setViewportSize({ width: 390, height: 780 });
+  await expect(page.getByLabel("SSO start URL")).toHaveValue("https://example.awsapps.com/start");
+  await expect(page.getByRole("button", { name: "Sign in with AWS" })).toBeInViewport();
+  await page.locator(".aws-editor").getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("heading", { name: "New bundle" })).toBeVisible();
+});

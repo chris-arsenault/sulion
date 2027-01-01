@@ -221,7 +221,7 @@ The **plan modal** keeps fetched plan detail and edit state local. Open plan
 summaries are ambient app state because the sidebar, overview, command palette,
 and sessions all consume them.
 
-The **secrets tab** is the env-bundle setup surface. Timed terminal grants and
+The **secrets tab** manages static bundles and AWS IAM Identity Center connections. Timed terminal grants and
 permanent repository grants live in terminal/session context menus. The broker
 owns unlock state and storage, and uses node-registered repository identity for
 permanent access. See [`secrets.md`](secrets.md).
@@ -473,7 +473,7 @@ The broker is a separate Rust service and container. It stores encrypted secret 
 
 Its responsibilities are intentionally narrow:
 
-- store env-bundle secrets
+- store static bundles and renew managed AWS role credentials on demand ([ADR 0045](adrs/0045-managed-aws-credentials.md))
 - manage timed PTY grants, permanent repository grants, and every-terminal grants
 - redeem active grants through `with-cred --`
 

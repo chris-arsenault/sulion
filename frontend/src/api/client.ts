@@ -65,6 +65,8 @@ import type {
   RepoView,
   SaveLibraryInput,
   SessionView,
+  AwsChallenge,
+  AwsProgress,
   SecretEnvelope,
   SecretGrantMetadata,
   SecretGrantScope,
@@ -675,6 +677,25 @@ export function revokeBrowserSessions(): Promise<void> {
     signal: AbortSignal.timeout(5000),
   });
 }
+
+function awsPost<T>(action: string, body: object): Promise<T> {
+  return brokerRequest<T>(`/broker/v1/aws/${action}`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export const awsLogin = {
+  start: (id: string, updated_at?: string, start_url?: string, region?: string) =>
+    awsPost<AwsChallenge>("start", { id, updated_at, start_url, region }),
+  poll: (attempt: string) => awsPost<AwsProgress>("poll", { attempt }),
+  roles: (attempt: string, account_id: string) =>
+    awsPost<string[]>("roles", { attempt, account_id }),
+  finish: (attempt: string, account_id: string, role_name: string) =>
+    awsPost<void>("finish", { attempt, account_id, role_name }),
+  cancel: (attempt: string) => awsPost<void>("cancel", { attempt }),
+  disconnect: (id: string) => awsPost<void>(`${encodeURIComponent(id)}/disconnect`, {}),
+};
 
 export function getSecret(id: string): Promise<SecretEnvelope> {
   return brokerRequest<SecretEnvelope>(`/broker/v1/secrets/${encodeURIComponent(id)}`);

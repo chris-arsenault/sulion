@@ -3709,6 +3709,8 @@ dependencies = [
  "async-stream",
  "aws-config",
  "aws-sdk-s3",
+ "aws-sdk-sso",
+ "aws-sdk-ssooidc",
  "axum",
  "axum-server",
  "base64 0.22.1",

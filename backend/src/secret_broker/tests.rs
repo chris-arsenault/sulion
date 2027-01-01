@@ -16,14 +16,17 @@ fn secret_crypto_round_trips_encrypted_env_payloads() {
         ),
     ]);
 
-    let (ciphertext, nonce) = crypto.encrypt_env(&env).expect("encrypt env");
+    let (ciphertext, nonce) = crypto
+        .encrypt(&Payload::Static(env.clone()))
+        .expect("encrypt env");
 
     assert_eq!(nonce.len(), 12);
     assert_ne!(ciphertext, serde_json::to_vec(&env).expect("serialize env"));
     assert_eq!(
         crypto
-            .decrypt_env(&ciphertext, &nonce)
-            .expect("decrypt env"),
+            .decrypt(&ciphertext, &nonce)
+            .expect("decrypt env")
+            .into_env(),
         env
     );
 }

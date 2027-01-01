@@ -26,6 +26,7 @@ use crate::secret_protocol::{
     canonical_use_payload, RegisterPtyCredentialRequest, SignedUseSecretRequest, UseSecretResponse,
 };
 
+mod aws;
 mod browser_auth;
 mod redeem;
 use browser_auth::{check_browser_authority, revoke_browser_principal, revoke_browser_session};
@@ -79,6 +80,7 @@ pub struct BrokerState {
     pub pool: Pool,
     auth: Arc<AuthState>,
     crypto: Arc<SecretCrypto>,
+    aws: Arc<aws::Logins>,
     registration_token: String,
 }
 
@@ -95,6 +97,7 @@ impl BrokerState {
             pool,
             auth,
             crypto,
+            aws: Default::default(),
             registration_token: config.registration_token.clone(),
         }))
     }
@@ -102,6 +105,7 @@ impl BrokerState {
 
 fn user_routes() -> Router<Arc<BrokerState>> {
     Router::new()
+        .merge(aws::routes())
         .route("/v1/session/revoke", post(revoke_browser_session))
         .route("/v1/secrets", get(list_secrets))
         .route(
@@ -216,14 +220,50 @@ async fn require_registration_auth(
 
 #[derive(Debug, Deserialize, Serialize)]
 struct SecretEnvelope {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    aws_version: Option<chrono::DateTime<chrono::Utc>>,
     description: String,
     scope: String,
     repo: Option<String>,
     env: HashMap<String, String>,
 }
 
-#[derive(Debug, Serialize)]
+// Legacy payloads are flat maps of strings. Managed payloads always
+// contain nested objects and cannot deserialize as an environment.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Payload {
+    Static(HashMap<String, String>),
+    Aws(Box<aws::Bundle>),
+}
+
+impl Payload {
+    fn into_env(self) -> HashMap<String, String> {
+        match self {
+            Self::Static(env) => env,
+            Self::Aws(bundle) => bundle.env,
+        }
+    }
+
+    fn keys(&self) -> Vec<String> {
+        let mut keys: Vec<_> = match self {
+            Self::Static(env) => env.keys().cloned().collect(),
+            Self::Aws(bundle) => bundle
+                .env
+                .keys()
+                .cloned()
+                .chain(aws::KEYS.map(str::to_owned))
+                .collect(),
+        };
+        keys.sort();
+        keys
+    }
+}
+
+#[derive(Serialize)]
 struct SecretMetadata {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    aws: Option<aws::Metadata>,
     id: String,
     description: String,
     scope: String,
@@ -250,12 +290,13 @@ async fn list_secrets(
     .await?;
     let mut items = Vec::with_capacity(rows.len());
     for row in rows {
-        let ciphertext: Vec<u8> = row.get("ciphertext");
-        let nonce: Vec<u8> = row.get("nonce");
-        let env = state.crypto.decrypt_env(&ciphertext, &nonce)?;
-        let mut env_keys = env.into_keys().collect::<Vec<_>>();
-        env_keys.sort();
+        let payload = state.crypto.open(&row)?;
+        let env_keys = payload.keys();
         items.push(SecretMetadata {
+            aws: match payload {
+                Payload::Static(_) => None,
+                Payload::Aws(b) => Some(b.metadata()),
+            },
             id: row.get("id"),
             description: row.get("description"),
             scope: row.get("scope"),
@@ -274,14 +315,43 @@ async fn upsert_secret(
     Json(body): Json<SecretEnvelope>,
 ) -> Result<StatusCode, BrokerError> {
     validate_secret_id(&id)?;
-    if body.env.is_empty() {
-        return Err(BrokerError::bad_request("env set must not be empty"));
-    }
-    let existing = load_secret_env(&state, &id).await?;
+    let mut tx = state.pool.begin().await?;
+    let row = sqlx::query(
+        "SELECT ciphertext, nonce, updated_at FROM secret_broker.secrets WHERE id=$1 FOR UPDATE",
+    )
+    .bind(&id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let mut payload = row
+        .as_ref()
+        .map(|row| state.crypto.open(row))
+        .transpose()?
+        .unwrap_or_else(|| Payload::Static(HashMap::new()));
+    let existing = match &mut payload {
+        Payload::Aws(bundle) => {
+            let version = row.as_ref().map(|row| row.get("updated_at"));
+            if body.aws_version != version
+                || aws::KEYS.iter().any(|key| body.env.contains_key(*key))
+            {
+                return Err(BrokerError::bad_request(
+                    "Reload Secrets to edit only the additional variables in this AWS bundle.",
+                ));
+            }
+            &mut bundle.env
+        }
+        Payload::Static(env) => {
+            if body.aws_version.is_some() || body.env.is_empty() {
+                return Err(BrokerError::bad_request(
+                    "Expected a nonempty static bundle.",
+                ));
+            }
+            env
+        }
+    };
     let mut env = HashMap::with_capacity(body.env.len());
     for (key, value) in body.env {
         if value.is_empty() {
-            if let Some(existing_value) = existing.as_ref().and_then(|items| items.get(&key)) {
+            if let Some(existing_value) = existing.get(&key) {
                 env.insert(key, existing_value.clone());
                 continue;
             }
@@ -291,30 +361,29 @@ async fn upsert_secret(
         }
         env.insert(key, value);
     }
-    if env.is_empty() {
-        return Err(BrokerError::bad_request("env set must not be empty"));
+    *existing = env;
+    let (ciphertext, nonce) = state.crypto.encrypt(&payload)?;
+    let query = if row.is_some() {
+        "UPDATE secret_broker.secrets SET description=$2, scope=$3, repo=$4, ciphertext=$5, nonce=$6, updated_at=clock_timestamp() WHERE id=$1"
+    } else {
+        "INSERT INTO secret_broker.secrets (id, description, scope, repo, ciphertext, nonce)
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING"
+    };
+    if sqlx::query(query)
+        .bind(id)
+        .bind(body.description)
+        .bind(body.scope)
+        .bind(body.repo)
+        .bind(ciphertext)
+        .bind(nonce)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+        != 1
+    {
+        return Err(BrokerError::bad_request("Secret already exists"));
     }
-    let (ciphertext, nonce) = state.crypto.encrypt_env(&env)?;
-    sqlx::query(
-        "INSERT INTO secret_broker.secrets \
-         (id, description, scope, repo, ciphertext, nonce, updated_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, NOW()) \
-         ON CONFLICT (id) DO UPDATE SET \
-           description = EXCLUDED.description, \
-           scope = EXCLUDED.scope, \
-           repo = EXCLUDED.repo, \
-           ciphertext = EXCLUDED.ciphertext, \
-           nonce = EXCLUDED.nonce, \
-           updated_at = NOW()",
-    )
-    .bind(id)
-    .bind(body.description)
-    .bind(body.scope)
-    .bind(body.repo)
-    .bind(ciphertext)
-    .bind(nonce)
-    .execute(&state.pool)
-    .await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -324,7 +393,7 @@ async fn get_secret(
 ) -> Result<Json<SecretEnvelope>, BrokerError> {
     validate_secret_id(&id)?;
     let row = sqlx::query(
-        "SELECT description, scope, repo, ciphertext, nonce \
+        "SELECT description, scope, repo, ciphertext, nonce, updated_at \
          FROM secret_broker.secrets WHERE id = $1",
     )
     .bind(id)
@@ -336,36 +405,19 @@ async fn get_secret(
             message: "secret not found".to_string(),
         });
     };
-    let ciphertext: Vec<u8> = row.get("ciphertext");
-    let nonce: Vec<u8> = row.get("nonce");
-    let env = state
-        .crypto
-        .decrypt_env(&ciphertext, &nonce)?
-        .into_keys()
+    let payload = state.crypto.open(&row)?;
+    let env = payload
+        .keys()
+        .into_iter()
         .map(|key| (key, String::new()))
         .collect();
     Ok(Json(SecretEnvelope {
+        aws_version: matches!(payload, Payload::Aws(_)).then(|| row.get("updated_at")),
         description: row.get("description"),
         scope: row.get("scope"),
         repo: row.get("repo"),
         env,
     }))
-}
-
-async fn load_secret_env(
-    state: &BrokerState,
-    id: &str,
-) -> Result<Option<HashMap<String, String>>, BrokerError> {
-    let row = sqlx::query("SELECT ciphertext, nonce FROM secret_broker.secrets WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&state.pool)
-        .await?;
-    let Some(row) = row else {
-        return Ok(None);
-    };
-    let ciphertext: Vec<u8> = row.get("ciphertext");
-    let nonce: Vec<u8> = row.get("nonce");
-    Ok(Some(state.crypto.decrypt_env(&ciphertext, &nonce)?))
 }
 
 async fn delete_secret(
@@ -565,6 +617,18 @@ async fn unlock_grant(
     };
     let target = GrantTarget::resolve(&state, body.scope, body.pty_session_id).await?;
     let mut tx = state.pool.begin().await?;
+    // Serialize grant creation with disconnect, including stale menu actions.
+    let secret =
+        sqlx::query("SELECT ciphertext, nonce FROM secret_broker.secrets WHERE id=$1 FOR SHARE")
+            .bind(&body.secret_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| BrokerError::bad_request("Secret no longer exists"))?;
+    if matches!(state.crypto.open(&secret)?, Payload::Aws(b) if b.disconnected) {
+        return Err(BrokerError::bad_request(
+            "Reconnect AWS before granting access.",
+        ));
+    }
     target.revoke(&mut *tx, &body.secret_id).await?;
     sqlx::query(
         "INSERT INTO secret_broker.grants \
@@ -680,7 +744,7 @@ impl SecretCrypto {
         })
     }
 
-    fn encrypt_env(&self, env: &HashMap<String, String>) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
+    fn encrypt(&self, env: &Payload) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
         let nonce = ChaCha20Poly1305::generate_nonce(&mut OsRng);
         let plaintext = serde_json::to_vec(env)?;
         let ciphertext = self
@@ -690,11 +754,11 @@ impl SecretCrypto {
         Ok((ciphertext, nonce.to_vec()))
     }
 
-    fn decrypt_env(
-        &self,
-        ciphertext: &[u8],
-        nonce: &[u8],
-    ) -> anyhow::Result<HashMap<String, String>> {
+    fn open(&self, row: &sqlx::postgres::PgRow) -> anyhow::Result<Payload> {
+        self.decrypt(row.get("ciphertext"), row.get("nonce"))
+    }
+
+    fn decrypt(&self, ciphertext: &[u8], nonce: &[u8]) -> anyhow::Result<Payload> {
         if nonce.len() != 12 {
             return Err(anyhow!("invalid nonce length"));
         }

@@ -19,6 +19,7 @@ import {
   useSessionNavigation,
 } from "../hooks/useSessionNavigation";
 import { appCommands, useAppCommand } from "../state/AppCommands";
+import { useSecretStore } from "../state/SecretStore";
 import { useTabs } from "../state/TabStore";
 import { useSessions } from "../state/SessionStore";
 import {
@@ -91,6 +92,20 @@ export function Layout() {
     url.searchParams.delete("plan");
     url.searchParams.delete("phase");
     window.history.replaceState(window.history.state, "", url);
+  }, []);
+
+  // A denied AWS refresh can happen while the Secrets tab is closed.
+  useEffect(() => {
+    const refresh = () => void useSecretStore.getState().refreshSecrets().catch(() => {});
+    refresh();
+    const timer = window.setInterval(() => {
+      if (!document.hidden && useSecretStore.getState().secrets.some((item) => item.aws)) refresh();
+    }, 60_000);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+    };
   }, []);
 
   const pinned = useDisplay((store) => store.sidebarPinned);

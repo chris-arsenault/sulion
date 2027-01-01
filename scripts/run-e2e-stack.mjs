@@ -337,6 +337,7 @@ function startAuthFixture() {
       sub: "sulion-e2e-user",
       client_id: E2E_AUTH_CLIENT_ID,
       token_use: "access",
+      ahara_apps: ["sulion"],
       username: "sulion-e2e",
       exp: Math.floor(Date.now() / 1000) + 60 * 60,
       iat: Math.floor(Date.now() / 1000),

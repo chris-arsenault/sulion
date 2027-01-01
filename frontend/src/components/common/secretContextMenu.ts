@@ -64,6 +64,14 @@ export function buildSecretContextMenu({
                 },
               ]
             : secrets.map((secret) => {
+                if (secret.aws?.status === "disconnected" || secret.aws?.status === "reauthenticate") {
+                  return {
+                    kind: "item" as const,
+                    id: "reconnect-" + secret.id,
+                    label: secret.id + " · sign in to AWS",
+                    onSelect: onOpenManager,
+                  };
+                }
                 const conflict = activeGrantConflict(secret, secrets, grants);
                 return {
                   kind: "submenu" as const,
