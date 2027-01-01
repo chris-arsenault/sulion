@@ -1107,6 +1107,57 @@ describe("TimelinePane", () => {
     expect(detailCalls).toBe(2);
   });
 
+  it("shows a reply that arrived while the pane was hidden mid-stream", async () => {
+    const turn = { ...timelinePayload().turns[0]!, session_agent: "antigravity", items: [] };
+    const snapshot = { turn_id: 1, generation: "fixture", since: -1, through: 10,
+      item_after: -1, operation_after: -1, items_done: false };
+    const partial = { ...snapshot, items_done: true };
+    const complete = { ...snapshot, since: 10, item_after: 10, through: null };
+    const header = { kind: "header", turn, archived_at: null, cursor: snapshot, reset: false };
+    const batch = { kind: "batch", items: [], operations: [], cursor: partial };
+    const line = (record: unknown) => JSON.stringify(record) + "\n";
+    const requests: unknown[] = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (!url.includes("/stream")) {
+        return new Response(timelineBody({ session_agent: "antigravity", turns: [turn] }));
+      }
+      const raw = new URL(url, window.location.origin).searchParams.get("cursor");
+      const cursor = raw && JSON.parse(raw);
+      requests.push(cursor);
+      if (!cursor) {
+        return new Response(new ReadableStream({
+          start(controller) {
+            const first = { ...header, reset: true, turn: { ...turn, event_count: 1 } };
+            controller.enqueue(new TextEncoder().encode(line(first) + line(batch)));
+            init.signal?.addEventListener("abort", () => controller.error(init.signal?.reason));
+          },
+        }));
+      }
+      // Resuming finishes the original snapshot, even though the header is newer.
+      if (cursor.through != null) {
+        return new Response(line({ ...header, cursor }) + line({ kind: "complete", cursor: complete }));
+      }
+      const next = { ...complete, through: 20 };
+      const reply = { kind: "assistant", offset: 20, items: [{ kind: "text", text: "Final reply" }] };
+      return new Response([
+        { ...header, cursor: next },
+        { ...batch, items: [reply], cursor: { ...next, item_after: 20, items_done: true } },
+        { kind: "complete", cursor: { ...complete, since: 20, item_after: 20 } },
+      ].map(line).join(""));
+    });
+    const pane = (active: boolean) => <TimelinePaneRaw sessionId="abc" active={active} focusTurnId={1} focusKey="latest" />;
+    const { rerender, unmount } = render(pane(true));
+    const cached = () => useTurnDetailStore.getState().entries.get(`${transcriptSessionUuid}:1`);
+    await waitFor(() => expect(cached()?.cursor).toEqual(partial));
+    rerender(pane(false));
+    act(() => useSessionStore.setState({ sessions: [sessionView(2)] }));
+    rerender(pane(true));
+    expect(await screen.findByText("Final reply")).toBeDefined();
+    await waitFor(() => expect(cached()?.revision).toBe(2));
+    expect(requests).toEqual([null, partial, complete]);
+    unmount();
+  });
+
   it("fetches the repo timeline endpoint in repo mode", async () => {
     const urls: string[] = [];
     stubFetch((url) => {

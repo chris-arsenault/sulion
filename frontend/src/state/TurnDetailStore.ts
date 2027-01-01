@@ -107,6 +107,9 @@ export function refreshTurn(session: string, turn: number, revision: number, ret
       while (!controller.signal.aborted) {
         const requested = reader.desired;
         let current = useTurnDetailStore.getState().entries.get(key) ?? { revision: -1, loading: true };
+        // A resumed scan ends at its original checkpoint. Read the delta from
+        // there before crediting any revision observed while we were away.
+        const resuming = current.cursor?.through != null;
         current = { ...current, loading: true, error: undefined };
         put(key, current);
         let reset = false;
@@ -115,10 +118,12 @@ export function refreshTurn(session: string, turn: number, revision: number, ret
           reset ||= record.kind === "reset";
           put(key, current);
         });
+        if (controller.signal.aborted) return;
         if (reset) {
           if (++resets > 2) throw new Error("Timeline is rebuilding; retry shortly");
           continue;
         }
+        if (resuming) continue;
         put(key, { ...current, revision: requested, loading: reader.desired !== requested });
         if (reader.desired === requested) break;
       }
