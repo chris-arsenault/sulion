@@ -17,13 +17,13 @@ async fn operations(pool: &db::Pool, session: Uuid) -> Vec<Value> {
 async fn claude_plans_filter_and_stream_with_metadata_and_error_evidence() {
     let pool = fresh_pool().await;
     let fx = Fixture::new();
-    let command = "sulion plan phase set 2 completed --note 'Checks passed'";
+    let command = "sulion plan edit abcdef12 --state done --note 'Checks passed'";
     claude_calls(
         &fx,
         &[
             ("plan", command),
             ("mixed", "sulion plan current && git status"),
-            ("example", "echo 'sulion plan close --completed'"),
+            ("example", "echo 'sulion plan edit abcdef12 --state done'"),
         ],
     );
     fx.append(&format!("{}\n", json!({"type":"user","uuid":"results","timestamp":"2026-10-01T01:00:02Z","message":{"content":[{"type":"tool_result","tool_use_id":"plan","content":"No current plan","is_error":true}]}})));
@@ -35,7 +35,7 @@ async fn claude_plans_filter_and_stream_with_metadata_and_error_evidence() {
     assert_eq!(plan["input"]["command"], command);
     assert_eq!(
         plan["input"]["plan_commands"][0],
-        json!({"action":"phase set","phase":"2","status":"completed","note":"Checks passed"})
+        json!({"action":"edit","node_id":"abcdef12","state":"done","note":"Checks passed"})
     );
     assert_eq!(plan["result_content"], "No current plan");
     assert_eq!(plan["is_error"], true);
@@ -96,7 +96,8 @@ async fn claude_plans_filter_and_stream_with_metadata_and_error_evidence() {
     }
     let compact = streamed.iter().find(|row| row["id"] == "plan").unwrap();
     assert_eq!(compact["category"], "plan");
-    assert_eq!(compact["input"]["plan_commands"][0]["phase"], "2");
+    assert_eq!(compact["input"]["plan_commands"][0]["node_id"], "abcdef12");
+    assert_eq!(compact["input"]["plan_commands"][0]["state"], "done");
     assert!(compact["input"]["plan_commands"][0].get("note").is_none());
     let body = turn_stream::operation_body(&pool, fx.session_uuid, turn_id, "plan")
         .await
@@ -110,7 +111,7 @@ async fn codex_code_mode_plans_preserve_mixed_edit_classification() {
     let pool = fresh_pool().await;
     let fx = CodexFixture::new();
     for (id, code) in [
-        ("pure", "text(await tools.exec_command({cmd: \"sulion plan start 'Visible plans' --phase 'Verify|Tests|m'\"}));"),
+        ("pure", "text(await tools.exec_command({cmd: \"sulion plan add 'Visible plans' --under '#1' --state ready --size m\"}));"),
         ("mixed", r#"text(await tools.exec_command({cmd: 'sulion plan current'})); text(await tools.apply_patch("*** Begin Patch\n*** Add File: /repo/new.txt\n+content\n*** End Patch"));"#),
     ] {
         fx.append(&format!("{}\n", json!({"type":"response_item","timestamp":"2026-10-01T02:00:00Z","payload":{"type":"custom_tool_call","name":"exec","call_id":id,"input":code}})));
@@ -120,7 +121,8 @@ async fn codex_code_mode_plans_preserve_mixed_edit_classification() {
     let pure = rows.iter().find(|row| row["pair_id"] == "pure").unwrap();
     assert_eq!(pure["operation_category"], "plan");
     assert_eq!(pure["input"]["plan_commands"][0]["title"], "Visible plans");
-    assert_eq!(pure["input"]["plan_commands"][0]["phase_count"], 1);
+    assert_eq!(pure["input"]["plan_commands"][0]["state"], "ready");
+    assert_eq!(pure["input"]["plan_commands"][0]["size"], "m");
     let mixed = rows.iter().find(|row| row["pair_id"] == "mixed").unwrap();
     assert_eq!(mixed["operation_category"], "create_content");
     assert_eq!(mixed["input"]["plan_commands"][0]["action"], "current");

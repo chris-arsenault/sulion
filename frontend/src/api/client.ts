@@ -53,13 +53,23 @@ import type {
   DoraMetricsView,
   MonitorTimelineResponse,
   MetaRepoView,
-  BranchPlanRequest,
-  CreatePlanInput,
-  NewPlanPhaseInput,
+  CreatePlanEntryInput,
+  CreatePlanNodeInput,
+  DispatchPlanNodeInput,
+  DispatchResult,
+  EditPlanEntryInput,
+  EditPlanNodeInput,
+  IntegratePlanNodeInput,
+  IntegrateResult,
+  MovePlanNodeInput,
+  OpenQuestionView,
+  PlanEntryView,
   PlanEventView,
-  PlanTreeNodeView,
-  PlanAuthoringPatch,
-  PlanView,
+  PlanEvidenceView,
+  PlanNodeSummary,
+  PlanNodeView,
+  PlanTreeNode,
+  RecordPlanEvidenceInput,
   RenameRepoRequest,
   RepoDirtyPathsResponse,
   RepoView,
@@ -77,9 +87,9 @@ import type {
   SessionTurnsResponse,
   UpdateSessionRequest,
   UpdateFuturePromptInput,
-  UpdatePlanInput,
-  UpdatePlanPhaseInput,
   AgentLaunchType,
+  WorkerSessionView,
+  WorkerStatusView,
   WorkspaceDirtyPathsResponse,
 } from "./types";
 
@@ -468,64 +478,142 @@ export function getJobs(): Promise<JobsResponse> {
   return request<JobsResponse>("/api/jobs");
 }
 
-export function listRepoPlans(
+export function listRepoPlanNodes(
   repo: string,
   includeClosed = false,
-): Promise<PlanView[]> {
+): Promise<PlanNodeSummary[]> {
   const query = includeClosed ? "?include_closed=true" : "";
-  return request<PlanView[]>(
-    `/api/repos/${encodeURIComponent(repo)}/plans${query}`,
+  return request<PlanNodeSummary[]>(
+    `/api/repos/${encodeURIComponent(repo)}/plan-nodes${query}`,
   );
 }
 
-export function createPlan(
+export function createPlanNode(
   repo: string,
-  body: CreatePlanInput,
-): Promise<PlanView> {
-  return request<PlanView>(`/api/repos/${encodeURIComponent(repo)}/plans`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+  body: CreatePlanNodeInput,
+): Promise<PlanNodeView> {
+  return request<PlanNodeView>(
+    `/api/repos/${encodeURIComponent(repo)}/plan-nodes`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
 }
 
-export function getPlan(id: string): Promise<PlanView> {
-  return request<PlanView>(`/api/plans/${encodeURIComponent(id)}`);
+export function getRepoPlanTree(
+  repo: string,
+  opts: { rootId?: string; includeClosed?: boolean } = {},
+): Promise<PlanTreeNode[]> {
+  const params = new URLSearchParams();
+  if (opts.rootId) params.set("root_id", opts.rootId);
+  if (opts.includeClosed) params.set("include_closed", "true");
+  const qs = params.toString();
+  const suffix = qs ? `?${qs}` : "";
+  return request<PlanTreeNode[]>(
+    `/api/repos/${encodeURIComponent(repo)}/plan-nodes/tree${suffix}`,
+  );
 }
 
-export function updatePlan(
+export function listRepoReadyNodes(
+  repo: string,
+  rootId?: string,
+): Promise<PlanNodeSummary[]> {
+  const suffix = rootId ? `?root_id=${encodeURIComponent(rootId)}` : "";
+  return request<PlanNodeSummary[]>(
+    `/api/repos/${encodeURIComponent(repo)}/plan-nodes/ready${suffix}`,
+  );
+}
+
+export function listRepoOpenQuestions(
+  repo: string,
+  rootId?: string,
+): Promise<OpenQuestionView[]> {
+  const suffix = rootId ? `?root_id=${encodeURIComponent(rootId)}` : "";
+  return request<OpenQuestionView[]>(
+    `/api/repos/${encodeURIComponent(repo)}/plan-nodes/questions${suffix}`,
+  );
+}
+
+export function listRepoPlanWorkers(
+  repo: string,
+  rootId?: string,
+): Promise<WorkerSessionView[]> {
+  const suffix = rootId ? `?root_id=${encodeURIComponent(rootId)}` : "";
+  return request<WorkerSessionView[]>(
+    `/api/repos/${encodeURIComponent(repo)}/plan-nodes/workers${suffix}`,
+  );
+}
+
+export function getPlanNode(id: string): Promise<PlanNodeView> {
+  return request<PlanNodeView>(`/api/plan-nodes/${encodeURIComponent(id)}`);
+}
+
+export function editPlanNode(
   id: string,
-  body: UpdatePlanInput,
-): Promise<PlanView> {
-  return request<PlanView>(`/api/plans/${encodeURIComponent(id)}`, {
+  body: EditPlanNodeInput,
+): Promise<PlanNodeView> {
+  return request<PlanNodeView>(`/api/plan-nodes/${encodeURIComponent(id)}`, {
     method: "PATCH",
     body: JSON.stringify(body),
   });
 }
 
-export function patchPlanAuthoring(id: string, body: PlanAuthoringPatch): Promise<PlanView> {
-  return request<PlanView>(`/api/plans/${encodeURIComponent(id)}/authoring`, {
-    method: "PATCH",
-    body: JSON.stringify(body),
-  });
-}
-
-export function addPlanPhase(
+export function movePlanNode(
   id: string,
-  body: NewPlanPhaseInput,
-): Promise<PlanView> {
-  return request<PlanView>(`/api/plans/${encodeURIComponent(id)}/phases`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+  body: MovePlanNodeInput,
+): Promise<PlanNodeView> {
+  return request<PlanNodeView>(
+    `/api/plan-nodes/${encodeURIComponent(id)}/move`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
 }
 
-export function updatePlanPhase(
-  planId: string,
-  phaseId: string,
-  body: UpdatePlanPhaseInput,
-): Promise<PlanView> {
-  return request<PlanView>(
-    `/api/plans/${encodeURIComponent(planId)}/phases/${encodeURIComponent(phaseId)}`,
+export function addPlanDependency(
+  nodeId: string,
+  dependsOnId: string,
+): Promise<PlanNodeView> {
+  return request<PlanNodeView>(
+    `/api/plan-nodes/${encodeURIComponent(nodeId)}/dependencies`,
+    {
+      method: "POST",
+      body: JSON.stringify({ depends_on_id: dependsOnId }),
+    },
+  );
+}
+
+export function removePlanDependency(
+  nodeId: string,
+  depId: string,
+): Promise<PlanNodeView> {
+  return request<PlanNodeView>(
+    `/api/plan-nodes/${encodeURIComponent(nodeId)}/dependencies/${encodeURIComponent(depId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function addPlanEntry(
+  nodeId: string,
+  body: CreatePlanEntryInput,
+): Promise<PlanEntryView> {
+  return request<PlanEntryView>(
+    `/api/plan-nodes/${encodeURIComponent(nodeId)}/entries`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function editPlanEntry(
+  entryId: string,
+  body: EditPlanEntryInput,
+): Promise<PlanEntryView> {
+  return request<PlanEntryView>(
+    `/api/plan-entries/${encodeURIComponent(entryId)}`,
     {
       method: "PATCH",
       body: JSON.stringify(body),
@@ -533,35 +621,38 @@ export function updatePlanPhase(
   );
 }
 
-export function attachPlan(
-  planId: string,
-  ptySessionId: string,
-): Promise<PlanView> {
-  return request<PlanView>(
-    `/api/plans/${encodeURIComponent(planId)}/attachments`,
+export function retirePlanEntry(
+  entryId: string,
+  supersededBy?: string,
+): Promise<PlanEntryView> {
+  return request<PlanEntryView>(
+    `/api/plan-entries/${encodeURIComponent(entryId)}/retire`,
     {
       method: "POST",
-      body: JSON.stringify({ pty_session_id: ptySessionId }),
+      body: JSON.stringify(supersededBy ? { superseded_by: supersededBy } : {}),
     },
   );
 }
 
-export function detachPlan(
-  planId: string,
-  ptySessionId: string,
-): Promise<PlanView> {
-  return request<PlanView>(
-    `/api/plans/${encodeURIComponent(planId)}/attachments/${encodeURIComponent(ptySessionId)}`,
-    { method: "DELETE" },
+export function setPlanBasis(
+  nodeId: string,
+  entryIds: string[],
+): Promise<PlanNodeView> {
+  return request<PlanNodeView>(
+    `/api/plan-nodes/${encodeURIComponent(nodeId)}/basis`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ entry_ids: entryIds }),
+    },
   );
 }
 
-export function branchPlan(
-  parentPlanId: string,
-  body: BranchPlanRequest,
-): Promise<PlanView> {
-  return request<PlanView>(
-    `/api/plans/${encodeURIComponent(parentPlanId)}/branches`,
+export function recordPlanEvidence(
+  nodeId: string,
+  body: RecordPlanEvidenceInput,
+): Promise<PlanEvidenceView> {
+  return request<PlanEvidenceView>(
+    `/api/plan-nodes/${encodeURIComponent(nodeId)}/evidence`,
     {
       method: "POST",
       body: JSON.stringify(body),
@@ -569,15 +660,73 @@ export function branchPlan(
   );
 }
 
-export function getPlanTree(id: string): Promise<PlanTreeNodeView[]> {
-  return request<PlanTreeNodeView[]>(
-    `/api/plans/${encodeURIComponent(id)}/tree`,
+export function attachPlanNode(
+  nodeId: string,
+  ptySessionId: string,
+): Promise<PlanNodeView> {
+  return request<PlanNodeView>(
+    `/api/plan-nodes/${encodeURIComponent(nodeId)}/attach`,
+    {
+      method: "POST",
+      body: JSON.stringify({ pty_session_id: ptySessionId }),
+    },
   );
 }
 
-export function getPlanEvents(id: string): Promise<PlanEventView[]> {
+export function detachPlanNode(
+  nodeId: string,
+  ptySessionId: string,
+): Promise<PlanNodeView> {
+  return request<PlanNodeView>(
+    `/api/plan-nodes/${encodeURIComponent(nodeId)}/attach/${encodeURIComponent(ptySessionId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function getPlanNodeEvents(id: string): Promise<PlanEventView[]> {
   return request<PlanEventView[]>(
-    `/api/plans/${encodeURIComponent(id)}/events`,
+    `/api/plan-nodes/${encodeURIComponent(id)}/events`,
+  );
+}
+
+export function dispatchPlanNode(
+  nodeId: string,
+  body: DispatchPlanNodeInput,
+): Promise<DispatchResult> {
+  return request<DispatchResult>(
+    `/api/plan-nodes/${encodeURIComponent(nodeId)}/dispatch`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function integratePlanNode(
+  nodeId: string,
+  body: IntegratePlanNodeInput = {},
+): Promise<IntegrateResult> {
+  return request<IntegrateResult>(
+    `/api/plan-nodes/${encodeURIComponent(nodeId)}/integrate`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function getPlanWorkerStatus(ptyId: string): Promise<WorkerStatusView> {
+  return request<WorkerStatusView>(
+    `/api/plan-workers/${encodeURIComponent(ptyId)}`,
+  );
+}
+
+export function interruptPlanWorker(
+  ptyId: string,
+): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(
+    `/api/plan-workers/${encodeURIComponent(ptyId)}/interrupt`,
+    { method: "POST" },
   );
 }
 

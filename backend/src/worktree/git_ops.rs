@@ -97,6 +97,48 @@ pub(super) async fn run_git_checked(repo_path: &Path, args: &[&str]) -> anyhow::
     run_git_capture(repo_path, args).await.map(|_| ())
 }
 
+pub(super) async fn dirty_files(repo_path: &Path) -> anyhow::Result<Vec<String>> {
+    let out = run_git_capture(repo_path, &["status", "--porcelain"]).await?;
+    Ok(out
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+        .collect())
+}
+
+pub(super) async fn merge_branch_no_edit(repo_path: &Path, branch: &str) -> anyhow::Result<()> {
+    let repo_path = repo_path.to_path_buf();
+    let branch = branch.to_string();
+    tokio::task::spawn_blocking(move || {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo_path)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(["merge", "--no-edit", &branch])
+            .output()?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let _ = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo_path)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args(["merge", "--abort"])
+            .output();
+        let detail = match (stdout.is_empty(), stderr.is_empty()) {
+            (false, false) => format!("{stdout}\n{stderr}"),
+            (false, true) => stdout,
+            (true, false) => stderr,
+            (true, true) => "git merge exited with non-zero status".to_string(),
+        };
+        anyhow::bail!("{detail}")
+    })
+    .await?
+}
+
 pub(super) fn status_fingerprint(status: &GitStatus) -> String {
     let mut parts = Vec::new();
     parts.push(format!("branch={}", status.branch.as_deref().unwrap_or("")));

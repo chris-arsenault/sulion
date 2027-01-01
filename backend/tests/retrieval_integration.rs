@@ -37,7 +37,8 @@ async fn fresh_pool() -> db::Pool {
          brain_memories, brain_episodes, brain_inquiries, brain_recall_events, \
          brain_reviewed_turns, brain_reviewed_plan_events, brain_reviewed_deployments, \
          brain_backfill_state, brain_cognition_sessions, \
-         plan_events, plan_attachments, plan_phases, plans, session_activity_state, \
+         plan_events, plan_attachments, plan_node_diagrams, plan_evidence, plan_node_basis, \
+         plan_entries, plan_dependencies, plan_embeddings, plan_nodes, session_activity_state, \
          events, event_blocks, timeline_turns, \
          timeline_operations, timeline_file_touches, timeline_items, timeline_child_links, \
          timeline_session_state, claude_sessions, pty_sessions, workspaces \

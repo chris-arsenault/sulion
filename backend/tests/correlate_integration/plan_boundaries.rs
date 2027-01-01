@@ -1,5 +1,5 @@
 use super::*;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 async fn cli(sock: &Path, pty: Uuid, args: &[&str], code: i32) -> (String, String) {
     cli_with_input(sock, pty, args, code, "").await
@@ -48,11 +48,17 @@ async fn cli_with_input(
 }
 
 #[tokio::test]
-async fn every_plan_command_recovers_boundaries_and_preserves_json_output() {
+async fn plan_cli_recovers_boundaries_and_questions_and_preserves_json_output() {
     let pool = fresh_pool().await;
     let pty = Uuid::new_v4();
-    sqlx::query("INSERT INTO pty_sessions (id, repo, working_dir, state, created_at) VALUES ($1, 'bounds', '/tmp', 'live', NOW())")
-        .bind(pty).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO pty_sessions (id, repo, working_dir, state, created_at) \
+         VALUES ($1, 'bounds', '/tmp', 'live', NOW())",
+    )
+    .bind(pty)
+    .execute(&pool)
+    .await
+    .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("control.sock");
     let listener_pool = pool.clone();
@@ -60,624 +66,363 @@ async fn every_plan_command_recovers_boundaries_and_preserves_json_output() {
     let listener = tokio::spawn(async move { correlate::run(listener_pool, listener_sock).await });
     wait_for_socket(&sock).await;
 
-    let (out, err) = cli(
+    let (out, _) = cli(
         &sock,
         pty,
         &[
             "--json",
-            "start",
+            "add",
             "Landscape",
-            "--phase",
-            "Compose",
-            "--outcome",
+            "--body",
             "Compose interesting landscapes",
-            "--boundary",
-            "requirement|Browser only",
-            "--boundary",
-            "correction|Smooth curves alone do not establish success",
+            "--attach",
         ],
         0,
     )
     .await;
     let root: Value = serde_json::from_str(&out).unwrap();
     let root_id = root["id"].as_str().unwrap();
-    assert!(err.contains("[User requirement] Browser only"));
-    assert!(err.contains("[User correction] Smooth curves alone do not establish success"));
 
-    for args in [
-        vec!["help"],
-        vec!["current"],
-        vec!["show", root_id],
-        vec!["list"],
-        vec!["history", root_id],
-        vec!["tree", root_id],
-        vec!["status", "paused"],
-        vec!["status", "active"],
-        vec!["update", "--summary", "Refined scope"],
-        vec!["phase", "add", "Verify"],
-        vec!["step", "set", "2", "completed"],
-    ] {
-        let (out, _) = cli(&sock, pty, &args, 0).await;
-        assert!(
-            out.contains("Compose interesting landscapes"),
-            "{args:?}: {out}"
-        );
-        assert!(
-            out.contains("[User correction] Smooth curves alone do not establish success"),
-            "{args:?}: {out}"
-        );
-    }
-    for (args, code) in [
-        (vec!["close", "--completed"], 66),
-        (vec!["update", "--bogus"], 64),
-        (vec![], 64),
-    ] {
-        let (out, err) = cli(&sock, pty, &args, code).await;
-        assert!(format!("{out}{err}").contains("[User requirement] Browser only"));
-    }
     let (out, _) = cli(
         &sock,
         pty,
         &[
             "--json",
-            "branch",
-            "Terrain",
-            "--phase",
-            "Fit",
-            "--outcome",
-            "Connect passes",
-            "--boundary",
-            "proposal|Demonstrate one range first",
+            "entry",
+            "add",
+            "boundary",
+            "Browser only",
+            "--attribution",
+            "user_requirement",
         ],
         0,
     )
     .await;
-    let branch: Value = serde_json::from_str(&out).unwrap();
-    let branch_id = branch["id"].as_str().unwrap();
-    let (out, _) = cli_with_input(
+    let boundary_req: Value = serde_json::from_str(&out).unwrap();
+    let boundary_req_id = boundary_req["id"].as_str().unwrap();
+
+    cli(
         &sock,
         pty,
-        &["--json", "patch", "-"],
+        &[
+            "--json",
+            "entry",
+            "add",
+            "boundary",
+            "Smooth curves alone do not establish success",
+            "--attribution",
+            "user_correction",
+        ],
         0,
-        "phase edit 1 --basis 2\nphase evidence 1 'Checked parent requirements'",
     )
     .await;
-    let checked: Value = serde_json::from_str(&out).unwrap();
-    let details = &checked["authoring"]["phases"][checked["phases"][0]["id"].as_str().unwrap()];
-    assert_eq!(details["basis"][0], root["authoring"]["entries"][0]["id"]);
-    assert!(details["evidence"][0]["ancestors"][root_id].is_number());
-    for args in [
-        vec!["current"],
-        vec!["list"],
-        vec!["tree"],
-        vec!["history"],
-        vec!["phase", "set", "1", "completed"],
-    ] {
-        let (out, _) = cli(&sock, pty, &args, 0).await;
-        assert!(out.contains("[User requirement] Browser only"));
-        assert!(out.contains("[Agent proposal] Demonstrate one range first"));
-    }
-    // An explicitly requested root uses its own context even while attached to a branch.
-    for command in ["history", "tree", "show"] {
-        let (out, err) = cli(&sock, pty, &["--json", command, root_id], 0).await;
-        serde_json::from_str::<Value>(&out).unwrap();
-        assert!(err.contains("Browser only"));
-        assert!(!err.contains("Demonstrate one range first"));
-    }
-    let (out, _) = cli(&sock, pty, &["return", "--completed"], 0).await;
-    assert!(out.contains("[User correction] Smooth curves alone do not establish success"));
-    let (out, _) = cli(&sock, pty, &["current"], 0).await;
-    assert!(!out.contains("[Agent proposal] Demonstrate one range first"));
 
-    let (out, _) = cli(&sock, pty, &["detach"], 0).await;
-    assert!(out.contains("Browser only"));
-    let (out, _) = cli(&sock, pty, &["attach", root_id], 0).await;
-    assert!(out.contains("Browser only"));
     let (out, _) = cli(
         &sock,
         pty,
         &[
-            "update",
-            "--boundary",
-            "correction|No publication-side substitute",
-            "--note",
-            "User corrected architecture",
+            "--json",
+            "entry",
+            "add",
+            "question",
+            "Which terrain shader should we target?",
         ],
         0,
     )
     .await;
-    assert!(out.contains("[User correction] No publication-side substitute"));
-    assert!(!out.contains("Browser only"));
-    let (out, _) = cli(&sock, pty, &["show", branch_id], 0).await;
-    assert!(out.contains("[User correction] No publication-side substitute"));
-    let (out, _) = cli(&sock, pty, &["history"], 0).await;
-    assert!(out.contains("Browser only") && out.contains("No publication-side substitute"));
-    let (out, _) = cli(&sock, pty, &["update", "--clear-boundaries"], 0).await;
-    assert!(out.contains("Boundaries: not set. Existing user instructions still apply."));
-    let (out, _) = cli(&sock, pty, &["close", "--completed", "--skip-remaining"], 0).await;
-    assert!(out.contains("Compose interesting landscapes"));
-    let (out, err) = cli(&sock, pty, &["--json", "list"], 0).await;
-    assert_eq!(
-        serde_json::from_str::<Value>(&out).unwrap(),
-        serde_json::json!([])
+    let question: Value = serde_json::from_str(&out).unwrap();
+    let question_id = question["id"].as_str().unwrap();
+
+    // Create a ready leaf child under Landscape and attach to it.
+    let (out, err) = cli(
+        &sock,
+        pty,
+        &[
+            "--json", "add", "Terrain", "--under", root_id, "--state", "ready", "--size", "m",
+            "--role", "engine", "--attach",
+        ],
+        0,
+    )
+    .await;
+    let leaf: Value = serde_json::from_str(&out).unwrap();
+    let leaf_id = leaf["id"].as_str().unwrap();
+    assert!(
+        err.contains("boundary [user_requirement]: Browser only"),
+        "{err}"
     );
-    assert!(err.contains("no plan is attached"));
-    let (_, err) = cli(&sock, pty, &["help"], 0).await;
-    assert!(err.contains("no plan is attached"));
+    assert!(
+        err.contains("boundary [user_correction]: Smooth curves alone do not establish success"),
+        "{err}"
+    );
+    assert!(
+        err.contains("blocking question: Which terrain shader should we target?"),
+        "{err}"
+    );
+    assert_eq!(leaf["dispatchable"], false);
+
+    // Human-readable commands surface the inherited boundaries and blocking question.
+    for args in [
+        vec!["help"],
+        vec!["current"],
+        vec!["show", leaf_id],
+        vec!["tree", root_id],
+        vec!["ready"],
+        vec!["questions"],
+        vec!["history", leaf_id],
+    ] {
+        let (out, err) = cli(&sock, pty, &args, 0).await;
+        let combined = format!("{out}{err}");
+        assert!(combined.contains("Browser only"), "{args:?}: {combined}");
+        assert!(
+            combined.contains("Smooth curves alone do not establish success"),
+            "{args:?}: {combined}"
+        );
+    }
+
+    // Usage / service errors still print reminders to stderr.
+    for (args, code) in [
+        (vec!["edit", "--bogus"], 64),
+        (vec![], 64),
+        (vec!["entry", "add", "boundary", "Missing attribution"], 66),
+    ] {
+        let (out, err) = cli(&sock, pty, &args, code).await;
+        assert!(
+            format!("{out}{err}").contains("Browser only"),
+            "{args:?}: {out}\n{err}"
+        );
+    }
+
+    // Ready list is empty while the ancestor blocking question is open.
+    let (out, _) = cli(&sock, pty, &["--json", "ready"], 0).await;
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), json!([]));
+
+    // Answer the blocking question with a decision -> leaf becomes ready.
+    let (out, _) = cli(
+        &sock,
+        pty,
+        &[
+            "--json",
+            "entry",
+            "add",
+            "--node",
+            root_id,
+            "decision",
+            "Target WebGPU with WebGL2 fallback",
+        ],
+        0,
+    )
+    .await;
+    let decision: Value = serde_json::from_str(&out).unwrap();
+    let decision_id = decision["id"].as_str().unwrap();
+
+    cli(
+        &sock,
+        pty,
+        &[
+            "--json",
+            "entry",
+            "edit",
+            question_id,
+            "--answer",
+            decision_id,
+        ],
+        0,
+    )
+    .await;
+
+    let (out, _) = cli(&sock, pty, &["--json", "ready"], 0).await;
+    let ready: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(ready.as_array().unwrap().len(), 1);
+    assert_eq!(ready[0]["id"], leaf_id);
+
+    // Basis + evidence over CLI.
+    cli(
+        &sock,
+        pty,
+        &["--json", "basis", leaf_id, boundary_req_id],
+        0,
+    )
+    .await;
+    let (out, _) = cli(
+        &sock,
+        pty,
+        &[
+            "--json",
+            "evidence",
+            "Verified WebGPU render pass",
+            "--ref",
+            "shaders/terrain.wgsl",
+        ],
+        0,
+    )
+    .await;
+    let ev: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(ev["observation"], "Verified WebGPU render pass");
+    assert_eq!(ev["reference"], "shaders/terrain.wgsl");
+    assert!(ev["ancestor_revisions"][root_id].is_number());
+
+    // Retire the decision -> question reopens and ready becomes empty again.
+    cli(&sock, pty, &["--json", "entry", "retire", decision_id], 0).await;
+    let (out, _) = cli(&sock, pty, &["--json", "ready"], 0).await;
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), json!([]));
+    let (out, _) = cli(&sock, pty, &["--json", "questions"], 0).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()[0]["entry"]["id"],
+        question_id
+    );
+
+    // Diagram register / list / attach / detach via CLI.
+    let workspace_file = dir.path().join("arconis.json");
+    let diagram_ws = Uuid::new_v4();
+    let room = "c".repeat(48);
+    std::fs::write(
+        &workspace_file,
+        json!({"structuredContent": {"workspace_id": diagram_ws, "room_id": room, "title": "Terrain graph"}})
+            .to_string(),
+    )
+    .unwrap();
+    let (out, _) = cli(
+        &sock,
+        pty,
+        &[
+            "--json",
+            "diagram",
+            "register",
+            workspace_file.to_str().unwrap(),
+        ],
+        0,
+    )
+    .await;
+    let reg: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(reg["diagram"]["workspace_id"], diagram_ws.to_string());
+
+    let (out, _) = cli(
+        &sock,
+        pty,
+        &[
+            "--json",
+            "diagram",
+            "attach",
+            "Terrain graph",
+            "--object",
+            "heightmap",
+        ],
+        0,
+    )
+    .await;
+    let attached_diag: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(attached_diag["diagrams"][0]["object_id"], "heightmap");
+
+    let (out, _) = cli(
+        &sock,
+        pty,
+        &["--json", "diagram", "detach", "Terrain graph"],
+        0,
+    )
+    .await;
+    let detached_diag: Value = serde_json::from_str(&out).unwrap();
+    assert!(detached_diag.get("diagrams").is_none());
+
+    // Detach and re-attach.
+    cli(&sock, pty, &["detach"], 0).await;
+    cli(&sock, pty, &["attach", root_id], 0).await;
+    let (out, _) = cli(&sock, pty, &["--json", "current"], 0).await;
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["id"], root_id);
+
     listener.abort();
 }
 
 #[tokio::test]
-async fn cli_patches_full_plan_atomically_and_rejects_stale_edits() {
-    use serde_json::json;
+async fn plan_cli_patch_applies_atomically_and_rejects_stale_revisions() {
     let pool = fresh_pool().await;
     let pty = Uuid::new_v4();
-    sqlx::query("INSERT INTO pty_sessions (id, repo, working_dir, state) VALUES ($1, 'drafts', '/tmp', 'live')")
-        .bind(pty).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO pty_sessions (id, repo, working_dir, state) VALUES ($1, 'drafts', '/tmp', 'live')",
+    )
+    .bind(pty)
+    .execute(&pool)
+    .await
+    .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("control.sock");
     let listener_sock = sock.clone();
     let listener = tokio::spawn(async move { correlate::run(pool, listener_sock).await });
     wait_for_socket(&sock).await;
-    let (initial, _) = cli(
-        &sock,
-        pty,
-        &[
-            "--json",
-            "start",
-            "City refinement",
-            "--phase",
-            "Develop city",
-            "--all-pending",
-            "--boundary",
-            "requirement|Keep the existing refinement process",
-        ],
-        0,
-    )
-    .await;
-    let initial: Value = serde_json::from_str(&initial).unwrap();
-    let phase = &initial["phases"][0]["id"];
-    let boundary = &initial["authoring"]["entries"][0]["id"];
-    let example = Uuid::new_v4();
-    let test = Uuid::new_v4();
-    let patch = json!({"revision": initial["authoring"]["revision"], "reason": "Clarify the design", "operations": [
-        {"op": "put_entry", "id": boundary, "entry": {"kind": "boundary", "attribution": "user_requirement", "text": "Keep the existing refinement path"}},
-        {"op": "put_entry", "id": test, "entry": {"kind": "hypothesis", "text": "A seed raises population nearby", "goal": boundary, "test": "Compare the resulting population field to an unseeded cell"}},
-        {"op": "put_entry", "id": example, "entry": {"kind": "example", "text": "An inn grows neighboring streets", "source": "user turn", "generalization": "Site conditions choose a seed for city-scale development"}},
-        {"op": "edit_phase", "id": phase, "implementation": "Use the owner's people-field operations", "acceptance": "The next refinement round reads the changed fields", "basis": [boundary]}
-    ]}).to_string();
-    let (edited, _) = cli(&sock, pty, &["--json", "patch", &patch], 0).await;
-    let edited: Value = serde_json::from_str(&edited).unwrap();
-    assert_eq!(edited["authoring"]["entries"][0]["id"], *boundary);
-    assert_eq!(
-        edited["boundaries"][0]["text"],
-        "Keep the existing refinement path"
-    );
-    assert_eq!(
-        edited["authoring"]["phases"][phase.as_str().unwrap()]["basis"],
-        json!([boundary])
-    );
-    assert_eq!(edited["phases"][0]["status"], "pending");
-    assert!(cli(&sock, pty, &["patch", &patch], 66)
-        .await
-        .1
-        .contains("revision conflict"));
-    let invalid = json!({"operations": [
-        {"op": "edit_plan", "summary": "Must roll back"},
-        {"op": "edit_phase", "id": Uuid::new_v4(), "implementation": "Missing phase"}
-    ]})
-    .to_string();
-    cli_with_input(&sock, pty, &["patch", "-"], 66, &invalid).await;
-    let (current, _) = cli(&sock, pty, &["--json", "current"], 0).await;
-    assert_eq!(serde_json::from_str::<Value>(&current).unwrap(), edited);
-    let (history, _) = cli(&sock, pty, &["--json", "history"], 0).await;
-    let history: Value = serde_json::from_str(&history).unwrap();
-    let changes: Vec<_> = history
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|event| event["event_type"] == "authoring_changed")
-        .collect();
-    assert_eq!(changes.len(), 1);
-    assert_eq!(changes[0]["authoring_change"]["client"], "pty");
-    assert_eq!(
-        changes[0]["authoring_change"]["changes"][0]["before"]["text"],
-        "Keep the existing refinement process"
-    );
-    let result = json!({"reason": "Record the experiment and clarify the mechanism", "operations": [
-        {"op": "put_entry", "id": test, "entry": {"kind": "hypothesis", "text": "A seed raises population nearby", "goal": boundary, "test": "Compare the resulting population field to an unseeded cell", "result": "supported", "evidence": "One seeded cell gained population"}},
-        {"op": "put_entry", "id": example, "entry": {"kind": "example", "text": "An inn grows neighboring streets", "source": "user turn", "generalization": "Site conditions and the template choose a seed that affects city-scale fabric and fields consumed by the next round"}},
-        {"op": "edit_plan", "summary": "Extend the existing city refinement loop", "technical_details": "Extend the field update in the refinement owner, then pass its output into the existing next-round input."}
-    ]}).to_string();
-    let (receipt, _) = cli_with_input(&sock, pty, &["patch", "-"], 0, &result).await;
-    assert!(receipt.contains("Applied 3 plan edits"));
-    let (review, _) = cli(&sock, pty, &["--json", "review", "--phase", "1"], 0).await;
-    let review: Value = serde_json::from_str(&review).unwrap();
-    assert_eq!(review["focus_phase"], *phase);
-    assert_eq!(review["plan"]["phases"][0]["status"], "pending");
-    assert_eq!(
-        review["plan"]["authoring"]["entries"][1]["result"],
-        "supported"
-    );
-    assert_eq!(
-        review["plan"]["authoring"]["entries"][2]["source"],
-        "user turn"
-    );
-    assert_eq!(
-        review["plan"]["authoring"]["phases"],
-        edited["authoring"]["phases"]
-    );
 
-    let (help, _) = cli(&sock, pty, &["phase", "edit", "--help"], 0).await;
-    let (same_help, _) = cli(&sock, pty, &["help", "phase", "edit"], 0).await;
-    assert_eq!(help, same_help);
-    assert!(help.contains("sulion plan phase edit 5 --acceptance"));
-    assert!(help.contains("Edits apply to current state by default"));
-    assert!(!help.contains("--revision"));
-    assert!(!help.contains("phase retire"));
-    let (_, error) = cli(&sock, pty, &["phase", "edit"], 64).await;
-    assert!(error.contains("next: sulion plan help phase edit"));
-    let (schema, _) = cli(&sock, pty, &["patch", "--schema"], 0).await;
-    let schema: Value = serde_json::from_str(&schema).unwrap();
+    let (schema_out, _) = cli(&sock, pty, &["patch", "--schema"], 0).await;
+    let schema: Value = serde_json::from_str(&schema_out).unwrap();
     assert_eq!(schema["required"], json!(["operations"]));
 
-    let (receipt, _) = cli(
-        &sock,
-        pty,
-        &[
-            "phase",
-            "edit",
-            "1",
-            "--acceptance",
-            "Field changes persist when the map is reopened",
-        ],
-        0,
-    )
-    .await;
-    assert!(receipt.contains("Edited phase 1 (acceptance)"));
-    assert!(receipt.contains("[User requirement] Keep the existing refinement path"));
-    assert!(!receipt.contains("Extend the field update"));
-    assert!(!receipt.contains("A seed raises population nearby"));
-    cli(
-        &sock,
-        pty,
-        &["update", "--summary", "Refine and reopen the saved map"],
-        0,
-    )
-    .await;
-    cli(
-        &sock,
-        pty,
-        &["phase", "set", "1", "--title", "Refine the city"],
-        0,
-    )
-    .await;
-    let (current, _) = cli(&sock, pty, &["--json", "current"], 0).await;
-    let current: Value = serde_json::from_str(&current).unwrap();
-    assert_eq!(current["summary"], "Refine and reopen the saved map");
-    assert_eq!(current["phases"][0]["id"], *phase);
-    assert_eq!(current["phases"][0]["title"], "Refine the city");
-    assert_eq!(
-        current["authoring"]["phases"][phase.as_str().unwrap()]["acceptance"],
-        "Field changes persist when the map is reopened"
-    );
-    assert_eq!(
-        current["authoring"]["phases"][phase.as_str().unwrap()]["implementation"],
-        "Use the owner's people-field operations"
-    );
-    let revision = edited["authoring"]["revision"].to_string();
-    let (_, error) = cli(
-        &sock,
-        pty,
-        &[
-            "phase",
-            "edit",
-            "1",
-            "--acceptance",
-            "Stale",
-            "--revision",
-            &revision,
-        ],
-        66,
-    )
-    .await;
-    assert!(error.contains("revision conflict"));
-
-    cli(&sock, pty, &["phase", "add", "Verify saved map"], 0).await;
-    cli(&sock, pty, &["phase", "edit", "2", "--depends-on", "1"], 0).await;
-    cli(&sock, pty, &["phase", "move", "1", "--after", "2"], 0).await;
-    let (current, _) = cli(&sock, pty, &["--json", "current"], 0).await;
-    let current: Value = serde_json::from_str(&current).unwrap();
-    let moved = current["phases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|item| item["position"] == 1)
-        .unwrap();
-    assert_eq!(moved["title"], "Verify saved map");
-    assert_eq!(
-        current["authoring"]["phases"][moved["id"].as_str().unwrap()]["depends_on"],
-        json!([phase])
-    );
-    cli(
-        &sock,
-        pty,
-        &[
-            "patch",
-            "update",
-            "--summary",
-            "Requirements in Git",
-            "--",
-            "phase",
-            "edit",
-            "1",
-            "--acceptance",
-            "Review the diff",
-        ],
-        0,
-    )
-    .await;
-    cli(
-        &sock,
-        pty,
-        &[
-            "patch",
-            "update --summary 'Must roll back'\nentry retire 9999",
-        ],
-        66,
-    )
-    .await;
-    cli(
-        &sock,
-        pty,
-        &["entry", "set", "1", "--rationale", "Product documentation"],
-        0,
-    )
-    .await;
-    cli_with_input(
-        &sock,
-        pty,
-        &["patch", "-"],
-        0,
-        "entry add decision 'Check in the file'\nphase evidence 1 'Verified the working-tree diff'",
-    )
-    .await;
-    let (plan, _) = cli(
-        &sock,
-        pty,
-        &["--json", "show", current["title"].as_str().unwrap()],
-        0,
-    )
-    .await;
-    let plan: Value = serde_json::from_str(&plan).unwrap();
-    assert_eq!(plan["summary"], "Requirements in Git");
-    assert_eq!(
-        plan["authoring"]["entries"][0]["rationale"],
-        "Product documentation"
-    );
-    assert_eq!(
-        plan["authoring"]["phases"][moved["id"].as_str().unwrap()]["acceptance"],
-        "Review the diff"
-    );
-    listener.abort();
-}
-
-#[tokio::test]
-async fn rollover_keeps_phase_identity_and_history_across_sprints_and_backlog() {
-    let pool = fresh_pool().await;
-    let pty = Uuid::new_v4();
-    sqlx::query("INSERT INTO pty_sessions (id, repo, working_dir, state) VALUES ($1, 'game', '/tmp', 'live')")
-        .bind(pty).execute(&pool).await.unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let sock = dir.path().join("control.sock");
-    let path = sock.clone();
-    let db = pool.clone();
-    let listener = tokio::spawn(async move { correlate::run(db, path).await });
-    wait_for_socket(&sock).await;
-    let run = |args, code| cli(&sock, pty, args, code);
-    let as_json = |s: &str| serde_json::from_str::<Value>(s).unwrap();
-    run(
-        &["start", "Backlog", "--phase", "Ideas", "--all-pending"],
-        0,
-    )
-    .await;
-    run(&["status", "paused"], 0).await;
-    run(&["start", "Next sprint", "--phase", "New work"], 0).await;
-    let (out, _) = run(
-        &[
-            "--json",
-            "start",
-            "Old sprint",
-            "--all-pending",
-            "--phase",
-            "Demo",
-            "--phase",
-            "Test|Exact question|m",
-            "--phase",
-            "Done",
-            "--phase",
-            "Support",
-        ],
-        0,
-    )
-    .await;
-    let initial = as_json(&out);
-    let old = initial["id"].as_str().unwrap();
-    let test_id = initial["phases"][1]["id"].as_str().unwrap();
-    let support_id = initial["phases"][3]["id"].as_str().unwrap();
-    run(&["phase", "set", "3", "completed"], 0).await;
-    run(&["phase", "assign", "2", "play-tester"], 0).await;
-    run(
-        &["phase", "set", "4", "blocked", "--note", "Waiting on art"],
-        0,
-    )
-    .await;
-    run(
-        &[
-            "phase",
-            "edit",
-            "2",
-            "--implementation",
-            "Start here",
-            "--depends-on",
-            "4",
-        ],
-        0,
-    )
-    .await;
-    run(&["phase", "evidence", "2", "Observed before rollover"], 0).await;
-    let before = as_json(&run(&["--json", "current"], 0).await.0);
-    for (repo, tenant) in [("game", "testament"), ("other", "personal")] {
-        let other = Uuid::new_v4();
-        sqlx::query("INSERT INTO session_owners(id, tenant_id) VALUES ($1,$2)")
-            .bind(other)
-            .bind(tenant)
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query(
-            "INSERT INTO pty_sessions (id, repo, working_dir, state) VALUES ($1,$2,'/tmp','live')",
-        )
-        .bind(other)
-        .bind(repo)
-        .execute(&pool)
-        .await
-        .unwrap();
-        let (out, _) = cli(
-            &sock,
-            other,
-            &["--json", "start", "Foreign", "--phase", "Existing"],
-            0,
-        )
-        .await;
-        let foreign = as_json(&out);
-        let (_, err) = cli(
-            &sock,
-            pty,
-            &[
-                "rollover",
-                "--to",
-                foreign["id"].as_str().unwrap(),
-                "--phases",
-                "1",
-            ],
-            66,
-        )
-        .await;
-        assert!(err.contains("repository and tenant"), "{err}");
-    }
-    for (selection, reason) in [
-        ("1,3", "completed"),
-        ("1,1", "twice"),
-        ("2", "linked"),
-        ("4", "linked"),
-        ("1,20", "not found"),
-    ] {
-        let (_, err) = cli(
-            &sock,
-            pty,
-            &["rollover", "--to", "Backlog", "--phases", selection],
-            66,
-        )
-        .await;
-        assert!(err.contains(reason), "{err}");
-    }
-    run(
-        &[
-            "rollover",
-            "--to",
-            "Backlog",
-            "--phases",
-            "1",
-            "--revision",
-            "0",
-        ],
-        66,
-    )
-    .await;
-    run(&["rollover", "--to", "Old sprint", "--phases", "1"], 66).await;
-    run(&["rollover", "--to", "Backlog"], 64).await;
-    run(&["rollover", "--to", "Backlog", "--phases", "0"], 64).await;
-    assert_eq!(before, as_json(&run(&["--json", "current"], 0).await.0));
     let (out, _) = cli(
         &sock,
         pty,
-        &[
-            "--json",
-            "rollover",
-            "--to",
-            "Backlog",
-            "--phases",
-            &format!("4,{test_id}"),
-        ],
+        &["--json", "add", "City refinement", "--attach"],
         0,
     )
     .await;
-    let receipt = as_json(&out);
-    assert_eq!(receipt["status"], "paused");
-    assert_eq!(receipt["moved"][0]["id"], support_id);
-    assert_eq!(receipt["moved"][1]["id"], test_id);
-    assert_eq!(receipt["moved"][1]["position"], 3);
-    let source = as_json(&run(&["--json", "current"], 0).await.0);
-    assert_eq!(source["id"], old);
-    assert_eq!(source["phases"][1]["title"], "Done");
-    assert_eq!(source["phases"][1]["position"], 2);
-    assert!(source["authoring"]["phases"].get(test_id).is_none());
-    let (out, _) = run(
-        &[
-            "rollover",
-            "--plan",
-            "Backlog",
-            "--to",
-            "Next sprint",
-            "--phases",
-            "3,2",
-        ],
-        0,
-    )
-    .await;
-    assert!(
-        out.contains("3 → 2") && out.contains("play-tester"),
-        "{out}"
-    );
-    let target = as_json(&run(&["--json", "show", "Next sprint"], 0).await.0);
-    let test = &target["phases"][1];
-    assert_eq!(test["id"], test_id);
-    assert_eq!(test["assigned_role"], "play-tester");
-    assert_eq!(test["description"], "Exact question");
-    assert_eq!(test["size"], "m");
-    assert_eq!(target["phases"][2]["status"], "blocked");
-    assert_eq!(target["phases"][2]["status_note"], "Waiting on art");
-    let details = &target["authoring"]["phases"][test_id];
-    assert_eq!(details["depends_on"][0], support_id);
-    assert_eq!(details["implementation"], "Start here");
-    assert_eq!(details["evidence"][0]["observed_plan_id"], old);
-    assert_eq!(
-        details["evidence"][0]["observation"],
-        "Observed before rollover"
-    );
-    for title in ["Old sprint", "Backlog", "Next sprint"] {
-        let history = as_json(&cli(&sock, pty, &["--json", "history", title], 0).await.0);
-        assert!(history
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["authoring_change"]["changes"][0]["op"] == "rollover"));
-    }
-    run(&["phase", "set", "1", "completed"], 0).await;
-    run(&["close", "--completed"], 0).await;
-    run(
-        &[
-            "rollover",
-            "--plan",
-            "Next sprint",
-            "--to",
-            "Old sprint",
-            "--phases",
-            "1",
-        ],
-        66,
-    )
-    .await;
+    let root: Value = serde_json::from_str(&out).unwrap();
+    let root_id = root["id"].as_str().unwrap();
+
+    // Atomic patch creating nested nodes with temp_id/parent_ref and editing root with revision check.
+    let patch = json!({
+        "reason": "Clarify design",
+        "operations": [
+            {
+                "op": "edit_node",
+                "node_id": root_id,
+                "body": "Extend the existing refinement loop",
+                "revision": root["revision"]
+            },
+            {
+                "op": "create_node",
+                "temp_id": "sub",
+                "parent_id": root_id,
+                "title": "Develop city",
+                "state": "ready",
+                "size": "m"
+            },
+            {
+                "op": "create_node",
+                "parent_ref": "sub",
+                "title": "Grow streets",
+                "state": "ready",
+                "size": "s"
+            }
+        ]
+    })
+    .to_string();
+
+    let (out, _) = cli_with_input(&sock, pty, &["--json", "patch", "-"], 0, &patch).await;
+    let res: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(res["applied"], 3);
+    assert!(res["created_node_ids"]["sub"].is_string());
+
+    // Re-applying the same patch fails with revision conflict (exit 66).
+    let (_, err) = cli_with_input(&sock, pty, &["patch", "-"], 66, &patch).await;
+    assert!(err.contains("revision conflict"), "{err}");
+
+    // Partial failure rolls back the entire batch.
+    let failing = json!({
+        "operations": [
+            {
+                "op": "edit_node",
+                "node_id": root_id,
+                "title": "Must roll back"
+            },
+            {
+                "op": "edit_node",
+                "node_id": Uuid::new_v4(),
+                "title": "Missing target"
+            }
+        ]
+    })
+    .to_string();
+    cli_with_input(&sock, pty, &["patch", "-"], 66, &failing).await;
+
+    let (out, _) = cli(&sock, pty, &["--json", "current"], 0).await;
+    let current: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(current["title"], "City refinement");
+    assert_eq!(current["body"], "Extend the existing refinement loop");
+
     listener.abort();
 }

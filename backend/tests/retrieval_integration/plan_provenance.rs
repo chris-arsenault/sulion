@@ -31,14 +31,15 @@ async fn plans_rank_before_transcripts_and_expose_phase_sources_and_audit() {
     assert_eq!(found["results"][1]["source_kind"], "assistant_text");
 
     let phase_hit = search(&h, "regional depletion", "sulion", None).await;
-    assert_eq!(phase_hit["results"][0]["phase_id"], second.to_string());
+    assert_eq!(phase_hit["results"][0]["plan_id"], second.to_string());
+    assert_eq!(phase_hit["results"][0]["root_plan_id"], plan.to_string());
     let other_repo = search(&h, "society magic ebb flow", "other", None).await;
     assert_eq!(other_repo["results"], json!([]));
     let other_session = search(&h, "society magic ebb flow", "sulion", Some(unrelated)).await;
     assert_eq!(other_session["results"][0]["source_kind"], "assistant_text");
     assert_eq!(other_session["results"].as_array().unwrap().len(), 1);
 
-    let complete = record(&h, plan, None).await;
+    let complete = record(&h, plan).await;
     let sources = complete["turns"].as_array().unwrap();
     let linked_ids: std::collections::BTreeSet<_> = sources
         .iter()
@@ -46,36 +47,39 @@ async fn plans_rank_before_transcripts_and_expose_phase_sources_and_audit() {
         .collect();
     assert_eq!(linked_ids, [7, 19, 26, 33, 46, 67].into_iter().collect());
     assert!(sources.iter().any(|source| source["turn_id"] == 7
-        && source["phase_id"].is_null()
+        && source["node_id"] == plan.to_string()
         && source["kinds"] == json!(["planning_context"])));
     assert!(sources.iter().any(|source| source["turn_id"] == 26
-        && source["phase_id"] == first.to_string()
+        && source["node_id"] == first.to_string()
         && source["kinds"] == json!(["execution"])));
     assert!(sources.iter().any(|source| source["turn_id"] == 33
-        && source["phase_id"].is_null()
+        && source["node_id"] == second.to_string()
         && source["kinds"]
             .as_array()
             .unwrap()
-            .contains(&json!("execution"))));
+            .contains(&json!("change"))));
 
-    let phase = record(&h, plan, Some(second)).await;
-    assert_eq!(phase["plan"]["phases"].as_array().unwrap().len(), 1);
-    assert_eq!(phase["plan"]["phases"][0]["id"], second.to_string());
-    assert_eq!(phase["turns"].as_array().unwrap().len(), 1);
-    assert_eq!(phase["turns"][0]["turn_id"], 33);
-    assert_eq!(phase["turns"][0]["kinds"], json!(["change"]));
-    assert_eq!(phase["turns"][0]["event_ids"][0], phase["history"][1]["id"]);
-    assert_eq!(phase["history"][1]["event_type"], "authoring_changed");
-    let change = &phase["history"][1]["authoring_change"]["changes"][0];
-    assert_eq!(change["before"]["description"], "Local rules");
-    assert_eq!(change["after"]["description"], "Regional depletion");
+    let child_record = record(&h, second).await;
+    assert_eq!(child_record["plan"]["id"], second.to_string());
+    assert_eq!(child_record["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(child_record["turns"][0]["turn_id"], 33);
+    assert_eq!(child_record["turns"][0]["kinds"], json!(["change"]));
+    let edit_event = child_record["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["event_type"] == "node_edited")
+        .unwrap();
+    assert_eq!(child_record["turns"][0]["event_ids"][0], edit_event["id"]);
+    assert_eq!(
+        edit_event["change_detail"]["after"]["body"],
+        "Regional depletion"
+    );
 
     let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_sulion"))
         .args([
             "retrieve",
             "plan",
-            &plan.to_string(),
-            "--phase",
             &second.to_string(),
             "--history",
             "--json",
@@ -93,7 +97,7 @@ async fn plans_rank_before_transcripts_and_expose_phase_sources_and_audit() {
     );
     assert_eq!(
         serde_json::from_slice::<Value>(&output.stdout).unwrap(),
-        phase
+        child_record
     );
 }
 
@@ -112,14 +116,11 @@ async fn search(h: &Harness, text: &str, repo: &str, session: Option<Uuid>) -> V
     get(h, request).await
 }
 
-async fn record(h: &Harness, plan_id: Uuid, phase_id: Option<Uuid>) -> Value {
-    let mut request = h
+async fn record(h: &Harness, node_id: Uuid) -> Value {
+    let request = h
         .client
         .get(format!("{}/v1/plans", h.base))
-        .query(&json!({"plan_id": plan_id, "history": true}));
-    if let Some(phase_id) = phase_id {
-        request = request.query(&json!({"phase_id": phase_id}));
-    }
+        .query(&json!({"plan_id": node_id, "history": true}));
     get(h, request).await
 }
 
@@ -143,11 +144,12 @@ async fn seed_plan(pool: &db::Pool, session: Uuid) -> (Uuid, Uuid, Uuid) {
             .await
             .unwrap();
     sqlx::query(
-        "INSERT INTO plans (id, root_plan_id, repo_name, title, summary, created_by_pty_id, \
-             created_by_agent_session_uuid, created_at, updated_at) \
-         VALUES ($1, $1, 'sulion', 'World systems', 'Connect world systems', $3, $4, \
-                 to_timestamp(20), to_timestamp(70)), \
-                ($2, $2, 'sulion', 'Earlier plan', '', $3, $4, to_timestamp(0), to_timestamp(5))",
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, state, \
+             created_by_pty_id, created_by_agent_session_uuid, created_at, updated_at) \
+         VALUES ($1, 'sulion', NULL, 1, 'World systems', 'Connect world systems', 'in_progress', \
+                 $3, $4, to_timestamp(20), to_timestamp(70)), \
+                ($2, 'sulion', NULL, 2, 'Earlier plan', '', 'done', \
+                 $3, $4, to_timestamp(0), to_timestamp(5))",
     )
     .bind(plan)
     .bind(old)
@@ -157,14 +159,22 @@ async fn seed_plan(pool: &db::Pool, session: Uuid) -> (Uuid, Uuid, Uuid) {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_attachments (id, plan_id, pty_session_id, agent_session_uuid, attached_at, detached_at) \
-         VALUES (gen_random_uuid(), $1, $3, $4, to_timestamp(20), to_timestamp(70)), \
+        "INSERT INTO plan_attachments (id, node_id, pty_session_id, agent_session_uuid, attached_at, detached_at) \
+         VALUES (gen_random_uuid(), $1, $3, $4, to_timestamp(20), to_timestamp(50)), \
+                (gen_random_uuid(), $1, $3, $4, to_timestamp(60), to_timestamp(70)), \
                 (gen_random_uuid(), $2, $3, $4, to_timestamp(0), to_timestamp(5))",
-    ).bind(plan).bind(old).bind(pty).bind(session).execute(pool).await.unwrap();
+    )
+    .bind(plan)
+    .bind(old)
+    .bind(pty)
+    .bind(session)
+    .execute(pool)
+    .await
+    .unwrap();
     sqlx::query(
-        "INSERT INTO plan_phases (id, plan_id, position, title, description, status) \
-         VALUES ($1, $3, 1, 'Work out sources', '', 'in_progress'), \
-                ($2, $3, 2, 'Verify consumption', 'Regional depletion', 'completed')",
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, state, created_at, updated_at) \
+         VALUES ($1, 'sulion', $3, 1, 'Work out sources', '', 'in_progress', to_timestamp(20), to_timestamp(70)), \
+                ($2, 'sulion', $3, 2, 'Verify consumption', 'Regional depletion', 'done', to_timestamp(30), to_timestamp(40))",
     )
     .bind(first)
     .bind(second)
@@ -173,19 +183,24 @@ async fn seed_plan(pool: &db::Pool, session: Uuid) -> (Uuid, Uuid, Uuid) {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_events (plan_id, phase_id, event_type, actor_kind, agent_session_uuid, \
-                to_status, created_at, authoring_change) \
-         VALUES ($1, NULL, 'plan_created', 'agent', $4, 'active', to_timestamp(20), NULL), \
-                ($1, $2, 'phase_added', 'agent', $4, 'in_progress', to_timestamp(20), NULL), \
-                ($1, $3, 'phase_added', 'agent', $4, 'in_progress', to_timestamp(30), NULL), \
-                ($1, NULL, 'authoring_changed', 'agent', $4, NULL, to_timestamp(34), $5), \
-                ($1, $3, 'phase_status_changed', 'agent', $4, 'completed', to_timestamp(40), NULL), \
-                ($1, NULL, 'plan_status_changed', 'agent', $4, 'paused', to_timestamp(50), NULL), \
-                ($1, NULL, 'plan_status_changed', 'agent', $4, 'active', to_timestamp(60), NULL)",
-    ).bind(plan).bind(first).bind(second).bind(session).bind(json!({"changes": [{
-        "op": "edit_phase", "id": second,
-        "before": {"description": "Local rules"}, "after": {"description": "Regional depletion"}
-    }]})).execute(pool).await.unwrap();
+        "INSERT INTO plan_events (node_id, event_type, actor_kind, agent_session_uuid, \
+                to_state, created_at, change_detail) \
+         VALUES ($1, 'node_created', 'agent', $4, 'in_progress', to_timestamp(20), NULL), \
+                ($2, 'node_created', 'agent', $4, 'in_progress', to_timestamp(20), NULL), \
+                ($3, 'node_created', 'agent', $4, 'in_progress', to_timestamp(30), NULL), \
+                ($3, 'node_edited', 'agent', $4, NULL, to_timestamp(34), $5), \
+                ($3, 'node_state_changed', 'agent', $4, 'done', to_timestamp(40), NULL), \
+                ($1, 'node_state_changed', 'agent', $4, 'draft', to_timestamp(50), NULL), \
+                ($1, 'node_state_changed', 'agent', $4, 'in_progress', to_timestamp(60), NULL)",
+    )
+    .bind(plan)
+    .bind(first)
+    .bind(second)
+    .bind(session)
+    .bind(json!({"before": {"body": "Local rules"}, "after": {"body": "Regional depletion"}}))
+    .execute(pool)
+    .await
+    .unwrap();
     (plan, first, second)
 }
 
@@ -392,36 +407,23 @@ async fn semantic_phase_match_recovers_original_turn_without_transcript_hits() {
 
     let plan_id = Uuid::new_v4();
     let phase_id = Uuid::new_v4();
-    let authoring = json!({
-        "technical_details": "Routine tunnel upkeep.",
-        "entries": [],
-        "phases": {
-            phase_id.to_string(): {
-                "implementation": "Rotate WireGuard peer keys across branch tunnels.",
-                "acceptance": "All peers re-handshake cleanly.",
-                "basis": [],
-                "depends_on": [],
-                "evidence": [],
-                "successors": []
-            }
-        }
-    });
     sqlx::query(
-        "INSERT INTO plans (id, root_plan_id, repo_name, title, summary, authoring, \
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, state, \
              created_by_pty_id, created_by_agent_session_uuid, created_at, updated_at) \
-         VALUES ($1, $1, 'sulion', 'Tunnel upkeep', 'Routine maintenance', $2, $3, $4, \
+         VALUES ($1, 'sulion', NULL, 1, 'Tunnel upkeep', 'Routine maintenance', 'done', $2, $3, \
                  to_timestamp(20), to_timestamp(50))",
     )
     .bind(plan_id)
-    .bind(authoring)
     .bind(pty)
     .bind(session)
     .execute(&pool)
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_phases (id, plan_id, position, title, description, status, created_at, updated_at) \
-         VALUES ($1, $2, 1, 'Key rollover', 'Refresh tunnel credentials', 'completed', to_timestamp(20), to_timestamp(45))",
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, acceptance, state, created_at, updated_at) \
+         VALUES ($1, 'sulion', $2, 1, 'Key rollover', \
+                 'Refresh tunnel credentials. Rotate WireGuard peer keys across branch tunnels.', \
+                 'All peers re-handshake cleanly.', 'done', to_timestamp(20), to_timestamp(45))",
     )
     .bind(phase_id)
     .bind(plan_id)
@@ -429,20 +431,20 @@ async fn semantic_phase_match_recovers_original_turn_without_transcript_hits() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_attachments (id, plan_id, pty_session_id, agent_session_uuid, attached_at, detached_at) \
-         VALUES (gen_random_uuid(), $1, $2, $3, to_timestamp(20), to_timestamp(50))",
+        "INSERT INTO plan_attachments (id, node_id, pty_session_id, agent_session_uuid, claimed, attached_at, detached_at) \
+         VALUES (gen_random_uuid(), $1, $2, $3, TRUE, to_timestamp(20), to_timestamp(50))",
     )
-    .bind(plan_id)
+    .bind(phase_id)
     .bind(pty)
     .bind(session)
     .execute(&pool)
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_events (plan_id, phase_id, event_type, actor_kind, agent_session_uuid, to_status, created_at) \
-         VALUES ($1, NULL, 'plan_created', 'agent', $3, 'active', to_timestamp(20)), \
-                ($1, $2, 'phase_status_changed', 'agent', $3, 'in_progress', to_timestamp(25)), \
-                ($1, $2, 'phase_status_changed', 'agent', $3, 'completed', to_timestamp(45))",
+        "INSERT INTO plan_events (node_id, event_type, actor_kind, agent_session_uuid, to_state, created_at) \
+         VALUES ($1, 'node_created', 'agent', $3, 'in_progress', to_timestamp(20)), \
+                ($2, 'node_state_changed', 'agent', $3, 'in_progress', to_timestamp(25)), \
+                ($2, 'node_state_changed', 'agent', $3, 'done', to_timestamp(45))",
     )
     .bind(plan_id)
     .bind(phase_id)
@@ -481,19 +483,19 @@ async fn semantic_phase_match_recovers_original_turn_without_transcript_hits() {
         assert_eq!(
             results.len(),
             1,
-            "expected phase-only semantic hit with zero direct transcript hits in {mode} mode: {resp:#}"
+            "expected node-only semantic hit with zero direct transcript hits in {mode} mode: {resp:#}"
         );
         let hit = &results[0];
         assert_eq!(hit["source_kind"], "plan");
-        assert_eq!(hit["plan_id"], plan_id.to_string());
-        assert_eq!(hit["phase_id"], phase_id.to_string());
-        assert_eq!(hit["matched_via"], "phase_semantic");
+        assert_eq!(hit["plan_id"], phase_id.to_string());
+        assert_eq!(hit["root_plan_id"], plan_id.to_string());
+        assert_eq!(hit["matched_via"], "plan_semantic");
         assert_eq!(hit["agent_session_uuid"], session.to_string());
         assert_eq!(hit["turn_id"], 2);
         assert_eq!(hit["provenance_kinds"], json!(["execution"]));
         assert_eq!(hit["user_prompt"], "great, do that");
         assert_eq!(hit["assistant_response"], "Done.");
-        assert_eq!(hit["linked_turn_count"], 2);
+        assert_eq!(hit["linked_turn_count"], 1);
     }
 
     // Verify CLI prints recovered excerpts, provenance kinds, and turn locator.
@@ -556,10 +558,10 @@ async fn single_turn_creating_and_completing_all_phases_recovers_without_duplica
     let p2 = Uuid::new_v4();
     let p3 = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO plans (id, root_plan_id, repo_name, title, summary, \
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, state, \
              created_by_pty_id, created_by_agent_session_uuid, created_at, updated_at) \
-         VALUES ($1, $1, 'sulion', 'NAS router cutover', 'Single-turn router migration', $2, $3, \
-                 to_timestamp(101), to_timestamp(112))",
+         VALUES ($1, 'sulion', NULL, 1, 'NAS router cutover', 'Single-turn router migration', 'done', \
+                 $2, $3, to_timestamp(101), to_timestamp(112))",
     )
     .bind(plan_id)
     .bind(pty)
@@ -568,10 +570,10 @@ async fn single_turn_creating_and_completing_all_phases_recovers_without_duplica
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_phases (id, plan_id, position, title, description, status, created_at, updated_at) \
-         VALUES ($1, $4, 1, 'Prepare VLAN interfaces', 'Bring up bridge ports', 'completed', to_timestamp(102), to_timestamp(104)), \
-                ($2, $4, 2, 'Migrate VLAN 40 firewall rules', 'Apply VLAN 40 firewall policy', 'completed', to_timestamp(105), to_timestamp(108)), \
-                ($3, $4, 3, 'Verify failover', 'Confirm gateway health', 'completed', to_timestamp(109), to_timestamp(112))",
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, state, created_at, updated_at) \
+         VALUES ($1, 'sulion', $4, 1, 'Prepare VLAN interfaces', 'Bring up bridge ports', 'done', to_timestamp(102), to_timestamp(104)), \
+                ($2, 'sulion', $4, 2, 'Migrate VLAN 40 firewall rules', 'Apply VLAN 40 firewall policy', 'done', to_timestamp(105), to_timestamp(108)), \
+                ($3, 'sulion', $4, 3, 'Verify failover', 'Confirm gateway health', 'done', to_timestamp(109), to_timestamp(112))",
     )
     .bind(p1)
     .bind(p2)
@@ -581,14 +583,14 @@ async fn single_turn_creating_and_completing_all_phases_recovers_without_duplica
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_events (plan_id, phase_id, event_type, actor_kind, agent_session_uuid, to_status, created_at) \
-         VALUES ($1, NULL, 'plan_created', 'agent', $5, 'active', to_timestamp(101)), \
-                ($1, $2, 'phase_added', 'agent', $5, 'pending', to_timestamp(102)), \
-                ($1, $2, 'phase_status_changed', 'agent', $5, 'completed', to_timestamp(104)), \
-                ($1, $3, 'phase_added', 'agent', $5, 'pending', to_timestamp(105)), \
-                ($1, $3, 'phase_status_changed', 'agent', $5, 'completed', to_timestamp(108)), \
-                ($1, $4, 'phase_added', 'agent', $5, 'pending', to_timestamp(109)), \
-                ($1, $4, 'phase_status_changed', 'agent', $5, 'completed', to_timestamp(112))",
+        "INSERT INTO plan_events (node_id, event_type, actor_kind, agent_session_uuid, to_state, created_at) \
+         VALUES ($1, 'node_created', 'agent', $5, 'in_progress', to_timestamp(101)), \
+                ($2, 'node_created', 'agent', $5, 'ready', to_timestamp(102)), \
+                ($2, 'node_state_changed', 'agent', $5, 'done', to_timestamp(104)), \
+                ($3, 'node_created', 'agent', $5, 'ready', to_timestamp(105)), \
+                ($3, 'node_state_changed', 'agent', $5, 'done', to_timestamp(108)), \
+                ($4, 'node_created', 'agent', $5, 'ready', to_timestamp(109)), \
+                ($4, 'node_state_changed', 'agent', $5, 'done', to_timestamp(112))",
     )
     .bind(plan_id)
     .bind(p1)
@@ -625,8 +627,8 @@ async fn single_turn_creating_and_completing_all_phases_recovers_without_duplica
         "expected deduplicated single hit: {resp:#}"
     );
     let hit = plan_hits[0];
-    assert_eq!(hit["plan_id"], plan_id.to_string());
-    assert_eq!(hit["phase_id"], p2.to_string());
+    assert_eq!(hit["plan_id"], p2.to_string());
+    assert_eq!(hit["root_plan_id"], plan_id.to_string());
     assert_eq!(hit["agent_session_uuid"], session.to_string());
     assert_eq!(hit["turn_id"], 1);
     assert_eq!(hit["provenance_kinds"], json!(["change"]));
@@ -653,9 +655,9 @@ async fn retired_and_edited_phases_are_invalidated_and_do_not_win_searches() {
     let phase_a = Uuid::new_v4();
     let phase_b = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO plans (id, root_plan_id, repo_name, title, summary, \
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, state, \
              created_by_pty_id, created_by_agent_session_uuid) \
-         VALUES ($1, $1, 'sulion', 'Storage host', 'Storage setup', $2, $3)",
+         VALUES ($1, 'sulion', NULL, 1, 'Storage host', 'Storage setup', 'in_progress', $2, $3)",
     )
     .bind(plan_id)
     .bind(pty)
@@ -664,9 +666,9 @@ async fn retired_and_edited_phases_are_invalidated_and_do_not_win_searches() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_phases (id, plan_id, position, title, description, status) \
-         VALUES ($1, $3, 1, 'Legacy NFS export cleanup', 'Move legacy NFS export shares', 'pending'), \
-                ($2, $3, 2, 'Power management', 'Configure UPS shutdown daemon', 'pending')",
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, state) \
+         VALUES ($1, 'sulion', $3, 1, 'Legacy NFS export cleanup', 'Move legacy NFS export shares', 'ready'), \
+                ($2, 'sulion', $3, 2, 'Power management', 'Configure UPS shutdown daemon', 'ready')",
     )
     .bind(phase_a)
     .bind(phase_b)
@@ -689,17 +691,17 @@ async fn retired_and_edited_phases_are_invalidated_and_do_not_win_searches() {
         ]),
     )
     .await;
-    assert_eq!(before["results"][0]["phase_id"], phase_a.to_string());
+    assert_eq!(before["results"][0]["plan_id"], phase_a.to_string());
 
-    // Retire phase A and edit phase B to completely different content.
-    sqlx::query("UPDATE plan_phases SET retired_at = NOW(), updated_at = NOW() WHERE id = $1")
+    // Cancel node A and edit node B to completely different content.
+    sqlx::query("UPDATE plan_nodes SET state = 'canceled', updated_at = NOW() WHERE id = $1")
         .bind(phase_a)
         .execute(&pool)
         .await
         .unwrap();
     sqlx::query(
-        "UPDATE plan_phases \
-            SET title = 'Memory tuning', description = 'Tune ZFS ARC cache ceiling', updated_at = NOW() \
+        "UPDATE plan_nodes \
+            SET title = 'Memory tuning', body = 'Tune ZFS ARC cache ceiling', updated_at = NOW() \
           WHERE id = $1",
     )
     .bind(phase_b)
@@ -712,12 +714,12 @@ async fn retired_and_edited_phases_are_invalidated_and_do_not_win_searches() {
         .unwrap();
 
     let retired_rows: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM plan_embeddings WHERE phase_id = $1")
+        sqlx::query_scalar("SELECT COUNT(*) FROM plan_embeddings WHERE node_id = $1")
             .bind(phase_a)
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(retired_rows, 0, "retired phase embedding must be deleted");
+    assert_eq!(retired_rows, 0, "canceled node embedding must be deleted");
 
     for mode in ["semantic", "lexical", "hybrid"] {
         let retired_search = get(
@@ -732,7 +734,7 @@ async fn retired_and_edited_phases_are_invalidated_and_do_not_win_searches() {
         assert_eq!(
             retired_search["results"],
             json!([]),
-            "retired phase won {mode} search: {retired_search:#}"
+            "canceled node won {mode} search: {retired_search:#}"
         );
 
         let stale_edit_search = get(
@@ -747,7 +749,7 @@ async fn retired_and_edited_phases_are_invalidated_and_do_not_win_searches() {
         assert_eq!(
             stale_edit_search["results"],
             json!([]),
-            "stale pre-edit phase text won {mode} search: {stale_edit_search:#}"
+            "stale pre-edit node text won {mode} search: {stale_edit_search:#}"
         );
     }
 
@@ -761,7 +763,7 @@ async fn retired_and_edited_phases_are_invalidated_and_do_not_win_searches() {
     )
     .await;
     assert_eq!(
-        updated_search["results"][0]["phase_id"],
+        updated_search["results"][0]["plan_id"],
         phase_b.to_string(),
         "{updated_search:#}"
     );
@@ -817,10 +819,10 @@ async fn cross_tenant_turn_never_leaks_through_visible_plan() {
     let plan_id = Uuid::new_v4();
     let phase_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO plans (id, root_plan_id, repo_name, title, summary, \
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, state, \
              created_by_pty_id, created_by_agent_session_uuid, created_at, updated_at) \
-         VALUES ($1, $1, 'sulion', 'Personal audit plan', 'Visible personal plan', $2, $3, \
-                 to_timestamp(20), to_timestamp(50))",
+         VALUES ($1, 'sulion', NULL, 1, 'Personal audit plan', 'Visible personal plan', 'done', \
+                 $2, $3, to_timestamp(20), to_timestamp(50))",
     )
     .bind(plan_id)
     .bind(personal_pty)
@@ -829,8 +831,8 @@ async fn cross_tenant_turn_never_leaks_through_visible_plan() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_phases (id, plan_id, position, title, description, status, created_at, updated_at) \
-         VALUES ($1, $2, 1, 'Personal audit phase', 'Personal audit plan details', 'completed', to_timestamp(20), to_timestamp(45))",
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, state, created_at, updated_at) \
+         VALUES ($1, 'sulion', $2, 1, 'Personal audit phase', 'Personal audit plan details', 'done', to_timestamp(20), to_timestamp(45))",
     )
     .bind(phase_id)
     .bind(plan_id)
@@ -838,8 +840,8 @@ async fn cross_tenant_turn_never_leaks_through_visible_plan() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_attachments (id, plan_id, pty_session_id, agent_session_uuid, attached_at, detached_at) \
-         VALUES (gen_random_uuid(), $1, $2, $3, to_timestamp(20), to_timestamp(50))",
+        "INSERT INTO plan_attachments (id, node_id, pty_session_id, agent_session_uuid, claimed, attached_at, detached_at) \
+         VALUES (gen_random_uuid(), $1, $2, $3, TRUE, to_timestamp(20), to_timestamp(50))",
     )
     .bind(plan_id)
     .bind(foreign_pty)
@@ -848,10 +850,10 @@ async fn cross_tenant_turn_never_leaks_through_visible_plan() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_events (plan_id, phase_id, event_type, actor_kind, agent_session_uuid, to_status, created_at) \
-         VALUES ($1, NULL, 'plan_created', 'agent', $3, 'active', to_timestamp(20)), \
-                ($1, $2, 'phase_status_changed', 'agent', $3, 'in_progress', to_timestamp(25)), \
-                ($1, $2, 'phase_status_changed', 'agent', $3, 'completed', to_timestamp(45))",
+        "INSERT INTO plan_events (node_id, event_type, actor_kind, agent_session_uuid, to_state, created_at) \
+         VALUES ($1, 'node_created', 'agent', $3, 'in_progress', to_timestamp(20)), \
+                ($2, 'node_state_changed', 'agent', $3, 'in_progress', to_timestamp(25)), \
+                ($2, 'node_state_changed', 'agent', $3, 'done', to_timestamp(45))",
     )
     .bind(plan_id)
     .bind(phase_id)
@@ -881,7 +883,7 @@ async fn cross_tenant_turn_never_leaks_through_visible_plan() {
             "cross-tenant turn leaked in {mode} mode: {resp:#}"
         );
         let hit = &resp["results"][0];
-        assert_eq!(hit["plan_id"], plan_id.to_string());
+        assert_eq!(hit["root_plan_id"], plan_id.to_string());
         assert!(hit["agent_session_uuid"].is_null(), "{hit:#}");
         assert!(hit["turn_id"].is_null(), "{hit:#}");
         assert!(hit.get("user_prompt").is_none(), "{hit:#}");

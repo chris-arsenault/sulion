@@ -28,7 +28,7 @@ real alternative gets a sentence in the topic doc instead.
 | [0011](0011-workspace-isolation-with-git-worktrees.md) | Session workspaces are the canonical checkout or a Sulion-created Git worktree | Accepted | 2026-05-03 |
 | [0012](0012-retrieval-embeds-natural-language-only.md) | Semantic retrieval embeds chunked natural-language content only | Accepted | 2026-06-22 |
 | [0013](0013-usage-accounting-and-pricing-catalog.md) | Usage counted once per message with a priced model catalog carrying provenance | Accepted | 2026-10-09 |
-| [0014](0014-published-plans-and-branch-plans.md) | Published plans are a compact projection; branches nest at the plan level | Accepted | 2026-10-22 |
+| [0014](0014-published-plans-and-branch-plans.md) | Published plans are a compact projection; branches nest at the plan level | Accepted; superseded by 0046 | 2026-10-22 |
 | [0015](0015-userspace-tls-node-endpoint-instead-of-wireguard.md) | Userspace TLS node endpoint instead of WireGuard | Accepted; amends 0002 | 2026-07-28 |
 | [0016](0016-additive-node-protocol-without-version-negotiation.md) | Additive node protocol without version negotiation | Accepted | 2026-07-29 |
 | [0017](0017-devenv-server-owns-pty-masters.md) | Devenv server owns PTY masters | Accepted; amends 0002 | 2026-07-30 |
@@ -45,18 +45,19 @@ real alternative gets a sentence in the topic doc instead.
 | [0028](0028-with-cred-as-the-only-credential-path.md) | with-cred is the only credential path; grants are scoped to a terminal, a repository, or every terminal bound to programs | Accepted | 2026-10-01 |
 | [0029](0029-dora-metrics-from-deploy-pipeline-evidence.md) | DORA metrics are aggregated from the known deploy pipeline's evidence, portfolio-wide only | Accepted | 2026-10-15 |
 | [0030](0030-standalone-mobile-install-without-service-worker.md) | Home-screen installation without a service worker or offline cache | Accepted | 2026-10-16 |
-| [0031](0031-revisioned-plan-authoring.md) | One revisioned authored plan across terminal, browser, and scoped MCP | Accepted, amends 0014; amended by 0033 | 2026-11-20 |
+| [0031](0031-revisioned-plan-authoring.md) | One revisioned authored plan across terminal, browser, and scoped MCP | Accepted, amends 0014; amended by 0033; superseded by 0046 | 2026-11-20 |
 | [0032](0032-arconis-plan-references.md) | Repository diagram registry and typed plan references to Arconis workspaces | Accepted | 2026-11-22 |
-| [0033](0033-plan-cli-revision-defaults.md) | Terminal plan edits use the current revision by default | Accepted, amends 0031 | 2026-11-22 |
+| [0033](0033-plan-cli-revision-defaults.md) | Terminal plan edits use the current revision by default | Accepted, amends 0031; superseded by 0046 | 2026-11-22 |
 | [0034](0034-antigravity-foreground-correlation.md) | Correlate Antigravity from the foreground CLI state | Accepted | 2026-12-05 |
 | [0035](0035-brain-knowledge-and-evidence.md) | Revisioned Brain knowledge with durable evidence locators | Accepted | 2026-12-10 |
 | [0036](0036-autonomous-maintenance-bots.md) | Autonomous maintenance bots with mechanical push gate and Sulion notifications | Accepted | 2026-12-11 |
 | [0037](0037-session-topics.md) | Session topics for retrieval | Accepted | 2026-12-15 |
 | [0038](0038-controller-sessions-and-ownership.md) | Controller launches and session ownership | Accepted, amends 0035–0037 | 2026-12-16 |
-| [0039](0039-project-sessions.md) | Project sessions and role messages | Accepted, amends 0038 | 2026-12-16 |
-| [0040](0040-project-phase-assignments.md) | Project assignments on plan phases | Accepted, amends 0039 | 2026-12-17 |
-| [0041](0041-plan-rollover.md) | Carry unfinished phases between plans | Accepted, extends 0040 | 2026-12-18 |
-| [0042](0042-project-vision.md) | Project direction across plans | Accepted, extends 0039 and 0040 | 2026-12-18 |
+| [0039](0039-project-sessions.md) | Project sessions and role messages | Accepted, amends 0038; amended by 0046 | 2026-12-16 |
+| [0040](0040-project-phase-assignments.md) | Project assignments on plan phases | Accepted, amends 0039; superseded by 0046 | 2026-12-17 |
+| [0041](0041-plan-rollover.md) | Carry unfinished phases between plans | Accepted, extends 0040; superseded by 0046 | 2026-12-18 |
+| [0042](0042-project-vision.md) | Project direction across plans | Accepted, extends 0039 and 0040; superseded by 0046 | 2026-12-18 |
 | [0043](0043-session-focus-and-task.md) | Session focus and current task | Accepted | 2026-12-20 |
 | [0044](0044-lan-development-servers.md) | Development HTTPS on the dedicated node | Accepted | 2026-12-28 |
 | [0045](0045-managed-aws-credentials.md) | IAM Identity Center sessions in the secret broker | Accepted, extends 0028 | 2027-01-01 |
+| [0046](0046-unified-plan-tree-and-worktree-dispatch.md) | Unified relational Plan Tree and worktree-isolated worker dispatch | Accepted; supersedes 0014, 0031, 0033, 0040, 0041, 0042; amends 0039 | 2027-01-01 |

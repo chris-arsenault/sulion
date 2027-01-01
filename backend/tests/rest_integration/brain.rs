@@ -187,8 +187,8 @@ async fn knowledge_scope_follows_repo_identity_and_cites_the_plan_audit_event() 
     let plan = response_json(
         harness
             .client
-            .post(format!("{}/api/repos/old-name/plans", harness.base))
-            .json(&json!({"title": "Fixture plan", "phases": [{"title": "Exercise integration"}]}))
+            .post(format!("{}/api/repos/old-name/plan-nodes", harness.base))
+            .json(&json!({"title": "Fixture plan", "body": "Exercise integration"}))
             .send()
             .await
             .unwrap(),
@@ -197,7 +197,7 @@ async fn knowledge_scope_follows_repo_identity_and_cites_the_plan_audit_event() 
     .await;
     let plan_id: Uuid = serde_json::from_value(plan["id"].clone()).unwrap();
     let event_id: i64 = sqlx::query_scalar(
-        "SELECT id FROM plan_events WHERE plan_id = $1 AND event_type = 'plan_created'",
+        "SELECT id FROM plan_events WHERE node_id = $1 AND event_type = 'node_created'",
     )
     .bind(plan_id)
     .fetch_one(pool)
@@ -210,7 +210,7 @@ async fn knowledge_scope_follows_repo_identity_and_cites_the_plan_audit_event() 
     let body = json!({
         "kind": "decision", "title": "Fixture ownership", "body": "Keep this decision in the owning repository",
         "authority": "project", "repository": "old-name",
-        "evidence": [{"role": "support", "source": {"kind": "plan_event", "plan_id": plan_id, "event_id": event_id}}]
+        "evidence": [{"role": "support", "source": {"kind": "plan_event", "node_id": plan_id, "event_id": event_id}}]
     });
     let memory = response_json(
         harness.client.post(&url).json(&body).send().await.unwrap(),
@@ -220,7 +220,7 @@ async fn knowledge_scope_follows_repo_identity_and_cites_the_plan_audit_event() 
     assert_eq!(memory["repository_id"], repo_id.to_string());
     assert_eq!(
         memory["evidence"][0]["content"]["event_type"],
-        "plan_created"
+        "node_created"
     );
     sqlx::query("UPDATE repo_runtime_state SET repo_name = 'new-name' WHERE repo_id = $1")
         .bind(repo_id)
@@ -421,8 +421,8 @@ async fn episodes_inquiries_historical_search_and_related_graph_work_together() 
     let plan = response_json(
         harness
             .client
-            .post(format!("{}/api/repos/brain-graph/plans", harness.base))
-            .json(&json!({"title": "Graph plan", "phases": [{"title": "Verify"}]}))
+            .post(format!("{}/api/repos/brain-graph/plan-nodes", harness.base))
+            .json(&json!({"title": "Graph plan", "body": "Verify"}))
             .send()
             .await
             .unwrap(),
@@ -431,7 +431,7 @@ async fn episodes_inquiries_historical_search_and_related_graph_work_together() 
     .await;
     let plan_id: Uuid = serde_json::from_value(plan["id"].clone()).unwrap();
     let event_id: i64 = sqlx::query_scalar(
-        "SELECT id FROM plan_events WHERE plan_id = $1 AND event_type = 'plan_created'",
+        "SELECT id FROM plan_events WHERE node_id = $1 AND event_type = 'node_created'",
     )
     .bind(plan_id)
     .fetch_one(pool)
@@ -460,7 +460,7 @@ async fn episodes_inquiries_historical_search_and_related_graph_work_together() 
                 "repository": "brain-graph",
                 "evidence": [
                     {"role": "support", "source": {"kind": "block", "session_uuid": session, "byte_offset": 20, "block_ordinal": 0}, "note": "Initial attempt"},
-                    {"role": "motivation", "source": {"kind": "plan_event", "plan_id": plan_id, "event_id": event_id}}
+                    {"role": "motivation", "source": {"kind": "plan_event", "node_id": plan_id, "event_id": event_id}}
                 ]
             }))
             .send()
@@ -1005,8 +1005,11 @@ async fn daily_reflection_runner_registers_cognition_session_and_persists_shared
     response_json(
         harness
             .client
-            .post(format!("{}/api/repos/reflect-repo/plans", harness.base))
-            .json(&json!({"title": "Brain reflect plan", "phases": [{"title": "Build tools"}]}))
+            .post(format!(
+                "{}/api/repos/reflect-repo/plan-nodes",
+                harness.base
+            ))
+            .json(&json!({"title": "Brain reflect plan", "body": "Build tools"}))
             .send()
             .await
             .unwrap(),

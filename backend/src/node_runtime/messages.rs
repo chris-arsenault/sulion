@@ -17,8 +17,12 @@ pub enum SessionLaunch {
         agent: String,
         resume_session_uuid: Option<Uuid>,
     },
-    Project {
-        assignment: Box<crate::project::Assignment>,
+    PlanWorker {
+        node_id: Uuid,
+        agent: crate::plans::DispatchAgent,
+        role: String,
+        instructions: String,
+        assignment: String,
     },
     Background {
         job: Box<crate::background::Job>,
@@ -38,9 +42,25 @@ pub struct SessionCreateRequest {
     pub rows: u16,
     pub launch: SessionLaunch,
     #[serde(default)]
+    pub plan_node_id: Option<Uuid>,
+    #[serde(default)]
     pub meta_repo: Option<SessionMetaRepoRequest>,
     #[serde(default)]
     pub additional_repos: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanIntegrateRequest {
+    pub repo_name: String,
+    pub workspace_id: Uuid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanIntegrateResponse {
+    pub merged_branch: String,
+    pub target_branch: String,
+    pub merge_commit: String,
+    pub workspace_deleted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,6 +227,7 @@ mod tests {
         }))
         .expect("old request parses");
 
+        assert!(request.plan_node_id.is_none());
         assert!(request.meta_repo.is_none());
         assert!(request.additional_repos.is_empty());
     }

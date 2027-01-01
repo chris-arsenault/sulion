@@ -48,7 +48,7 @@ fn parse_runtime_msg() {
             assert_eq!(msg.exit_code, None);
         }
         SocketMsg::Correlate(_) => panic!("parsed runtime as correlate"),
-        SocketMsg::Control(_) | SocketMsg::Project { .. } => panic!("parsed runtime as control"),
+        SocketMsg::Control(_) => panic!("parsed runtime as control"),
     }
 }
 

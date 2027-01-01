@@ -105,7 +105,7 @@ pub(super) struct AppStateResponse {
     repos: Vec<AppRepoView>,
     meta_repos: Vec<crate::meta_repos::MetaRepoView>,
     workspaces: Vec<WorkspaceView>,
-    plans: Vec<crate::plans::PlanSummaryView>,
+    plans: Vec<crate::plans::PlanNodeSummary>,
     notifications: Vec<crate::notifications::NotificationView>,
     stats: stats::StatsResponse,
 }
@@ -229,19 +229,17 @@ struct AppModelSwitchView {
 
 #[derive(Clone, Serialize)]
 struct AppCurrentPlanView {
-    id: Uuid,
+    node_id: Uuid,
+    root_id: Uuid,
+    root_title: String,
     title: String,
-    status: String,
+    state: String,
     revision: i64,
-    /// 0 for a root plan; deeper values mean this PTY is on a branch.
-    depth: i32,
-    /// Title of the tree's root, present only when depth > 0.
-    root_title: Option<String>,
-    total_phases: i32,
-    completed_phases: i32,
-    current_phase_id: Option<Uuid>,
-    current_phase_title: Option<String>,
-    current_phase_status: Option<String>,
+    claimed: bool,
+    total_leaves: i32,
+    done_leaves: i32,
+    blocked_leaves: i32,
+    open_questions: i32,
 }
 
 #[derive(sqlx::FromRow)]
@@ -304,17 +302,17 @@ struct AppSessionRow {
     activity_source: Option<String>,
     activity_confidence: Option<String>,
     activity_updated_at: Option<DateTime<Utc>>,
-    plan_id: Option<Uuid>,
-    plan_title: Option<String>,
-    plan_status: Option<String>,
-    plan_revision: Option<i64>,
-    plan_depth: Option<i32>,
+    plan_node_id: Option<Uuid>,
+    plan_root_id: Option<Uuid>,
     plan_root_title: Option<String>,
-    plan_total_phases: Option<i32>,
-    plan_completed_phases: Option<i32>,
-    plan_current_phase_id: Option<Uuid>,
-    plan_current_phase_title: Option<String>,
-    plan_current_phase_status: Option<String>,
+    plan_title: Option<String>,
+    plan_state: Option<String>,
+    plan_revision: Option<i64>,
+    plan_claimed: Option<bool>,
+    plan_total_leaves: Option<i32>,
+    plan_done_leaves: Option<i32>,
+    plan_blocked_leaves: Option<i32>,
+    plan_open_questions: Option<i32>,
     future_prompts_pending_count: i32,
     unmatched_prompt_count: i32,
     switch_id: Option<Uuid>,
@@ -418,6 +416,24 @@ impl From<AppSessionRow> for AppSessionView {
     }
 }
 
+impl AppActivityView {
+    fn launcher(
+        state: &str,
+        summary: Option<&str>,
+        confidence: &str,
+        updated_at: Option<DateTime<Utc>>,
+    ) -> Self {
+        Self {
+            state: state.to_string(),
+            summary: summary.map(str::to_string),
+            reason: None,
+            source: "launcher".to_string(),
+            confidence: confidence.to_string(),
+            updated_at,
+        }
+    }
+}
+
 impl AppSessionRow {
     fn workspace_view(&self) -> Option<AppSessionWorkspaceView> {
         Some(AppSessionWorkspaceView {
@@ -435,24 +451,20 @@ impl AppSessionRow {
     fn activity_view(&self) -> AppActivityView {
         let runtime_active = matches!(self.agent_runtime_state.as_str(), "starting" | "running");
         if self.state != "live" || !runtime_active {
-            return AppActivityView {
-                state: "shell".to_string(),
-                summary: None,
-                reason: None,
-                source: "launcher".to_string(),
-                confidence: "explicit".to_string(),
-                updated_at: self.agent_runtime_ended_at.or(self.ended_at),
-            };
+            return AppActivityView::launcher(
+                "shell",
+                None,
+                "explicit",
+                self.agent_runtime_ended_at.or(self.ended_at),
+            );
         }
         if self.agent_runtime_state == "starting" {
-            return AppActivityView {
-                state: "starting".to_string(),
-                summary: None,
-                reason: None,
-                source: "launcher".to_string(),
-                confidence: "explicit".to_string(),
-                updated_at: self.agent_runtime_started_at,
-            };
+            return AppActivityView::launcher(
+                "starting",
+                None,
+                "explicit",
+                self.agent_runtime_started_at,
+            );
         }
         // Running, but nothing from the harness yet: no session reported for
         // this launch and no self-reported activity. It is still on its
@@ -465,14 +477,12 @@ impl AppSessionRow {
             self.agent_runtime_started_at,
             self.activity_source.as_deref(),
         ) {
-            return AppActivityView {
-                state: "starting".to_string(),
-                summary: Some("Agent has not reported a session for this launch yet".to_string()),
-                reason: None,
-                source: "launcher".to_string(),
-                confidence: "derived".to_string(),
-                updated_at: self.agent_runtime_started_at,
-            };
+            return AppActivityView::launcher(
+                "starting",
+                Some("Agent has not reported a session for this launch yet"),
+                "derived",
+                self.agent_runtime_started_at,
+            );
         }
         AppActivityView {
             state: self
@@ -494,18 +504,23 @@ impl AppSessionRow {
     }
 
     fn current_plan_view(&self) -> Option<AppCurrentPlanView> {
+        let node_id = self.plan_node_id?;
+        let title = self.plan_title.clone()?;
         Some(AppCurrentPlanView {
-            id: self.plan_id?,
-            title: self.plan_title.clone()?,
-            status: self.plan_status.clone()?,
+            node_id,
+            root_id: self.plan_root_id.unwrap_or(node_id),
+            root_title: self
+                .plan_root_title
+                .clone()
+                .unwrap_or_else(|| title.clone()),
+            title,
+            state: self.plan_state.clone()?,
             revision: self.plan_revision?,
-            depth: self.plan_depth.unwrap_or_default(),
-            root_title: self.plan_root_title.clone(),
-            total_phases: self.plan_total_phases.unwrap_or_default(),
-            completed_phases: self.plan_completed_phases.unwrap_or_default(),
-            current_phase_id: self.plan_current_phase_id,
-            current_phase_title: self.plan_current_phase_title.clone(),
-            current_phase_status: self.plan_current_phase_status.clone(),
+            claimed: self.plan_claimed.unwrap_or(false),
+            total_leaves: self.plan_total_leaves.unwrap_or_default(),
+            done_leaves: self.plan_done_leaves.unwrap_or_default(),
+            blocked_leaves: self.plan_blocked_leaves.unwrap_or_default(),
+            open_questions: self.plan_open_questions.unwrap_or_default(),
         })
     }
 }
@@ -564,7 +579,7 @@ async fn build_app_state(state: &AppState) -> ApiResult<AppStateResponse> {
     let workspaces = crate::worktree::load_workspace_views(&state.pool)
         .await
         .map_err(ApiError::Internal)?;
-    let plans = crate::plans::list_open_summaries(&state.pool)
+    let plans = crate::plans::list_roots(&state.pool, None, false)
         .await
         .map_err(ApiError::Internal)?;
     let notifications = crate::notifications::list_active_for_app_state(&state.pool)
@@ -596,117 +611,111 @@ async fn build_app_state(state: &AppState) -> ApiResult<AppStateResponse> {
     })
 }
 
+const LOAD_SESSIONS_SQL: &str = "\
+SELECT ps.id, ps.repo, ps.working_dir, ps.state, ps.created_at, ps.ended_at, ps.exit_code, \
+       current_chat.session_uuid AS current_session_uuid, \
+       CASE WHEN current_chat.session_uuid IS NOT NULL THEN ps.current_session_agent END AS current_session_agent, \
+       CASE WHEN current_chat.session_uuid IS NOT NULL THEN ps.current_session_correlated_at END AS current_session_correlated_at, \
+       ws.id AS workspace_id, ws.repo_name AS workspace_repo_name, ws.kind AS workspace_kind, \
+       ws.path AS workspace_path, ws.branch_name AS workspace_branch_name, ws.base_ref AS workspace_base_ref, \
+       ws.base_sha AS workspace_base_sha, ws.merge_target AS workspace_merge_target, \
+       ps.meta_repo_id, mr.name AS meta_repo_name, tss.latest_event_at AS last_event_at, \
+       (COALESCE(tss.revision, 0) + COALESCE(crev.revision, 0))::BIGINT AS timeline_revision, \
+       ps.label, ps.agent_label, ps.agent_task, ps.pinned, ps.color, \
+       ps.agent_runtime_agent, ps.agent_runtime_state, ps.agent_runtime_started_at, \
+       ps.agent_runtime_ended_at, ps.agent_runtime_exit_code, \
+       asm.agent AS metadata_agent, asm.model AS metadata_model, asm.model_provider AS metadata_model_provider, \
+       asm.reasoning_effort AS metadata_reasoning_effort, asm.cli_version AS metadata_cli_version, \
+       asm.cwd AS metadata_cwd, asm.model_context_window AS metadata_model_context_window, \
+       asm.updated_at AS metadata_updated_at, \
+       aus.agent AS usage_agent, aus.input_tokens AS usage_input_tokens, \
+       aus.cached_input_tokens AS usage_cached_input_tokens, aus.cache_write_input_tokens AS usage_cache_write_input_tokens, \
+       aus.cache_write_1h_input_tokens AS usage_cache_write_1h_input_tokens, aus.output_tokens AS usage_output_tokens, \
+       aus.reasoning_output_tokens AS usage_reasoning_output_tokens, aus.total_tokens AS usage_total_tokens, \
+       aus.context_tokens AS usage_context_tokens, aus.model_context_window AS usage_model_context_window, \
+       aus.observed_at AS usage_observed_at, aus.updated_at AS usage_updated_at, \
+       sas.state AS activity_state, sas.summary AS activity_summary, sas.reason AS activity_reason, \
+       sas.source AS activity_source, sas.confidence AS activity_confidence, sas.updated_at AS activity_updated_at, \
+       plan_node.id AS plan_node_id, COALESCE(plan_root.root_id, plan_node.id) AS plan_root_id, \
+       COALESCE(plan_root.root_title, plan_node.title) AS plan_root_title, plan_node.title AS plan_title, \
+       plan_node.state AS plan_state, plan_node.revision AS plan_revision, pa.claimed AS plan_claimed, \
+       COALESCE(plan_stats.total_leaves, 0)::INT AS plan_total_leaves, \
+       COALESCE(plan_stats.done_leaves, 0)::INT AS plan_done_leaves, \
+       COALESCE(plan_stats.blocked_leaves, 0)::INT AS plan_blocked_leaves, \
+       COALESCE(plan_stats.open_questions, 0)::INT AS plan_open_questions, \
+       COALESCE(fps.pending_count, 0)::INT AS future_prompts_pending_count, \
+       COALESCE(spc.open_count, 0)::INT AS unmatched_prompt_count, \
+       ms.id AS switch_id, ms.agent AS switch_agent, ms.source AS switch_source, \
+       ms.from_model AS switch_from_model, ms.to_model AS switch_to_model, \
+       ms.from_effort AS switch_from_effort, ms.to_effort AS switch_to_effort, \
+       ms.turn_id AS switch_turn_id, ms.turn_in_flight AS switch_turn_in_flight, \
+       ms.context AS switch_context, ms.observed_at AS switch_observed_at, \
+       ms.interrupted_at AS switch_interrupted_at, ms.interrupt_error AS switch_interrupt_error \
+  FROM pty_sessions ps \
+  LEFT JOIN workspaces ws ON ws.id = ps.workspace_id \
+  LEFT JOIN meta_repos mr ON mr.id = ps.meta_repo_id \
+  LEFT JOIN visible_sessions('personal') current_chat ON current_chat.session_uuid = ps.current_session_uuid \
+  LEFT JOIN timeline_session_state tss ON tss.session_uuid = current_chat.session_uuid \
+  LEFT JOIN LATERAL ( \
+      SELECT SUM(cs.revision) AS revision FROM timeline_session_state cs \
+       WHERE cs.session_uuid IN ( \
+                 SELECT l.child_session_uuid FROM timeline_child_links l \
+                   JOIN visible_sessions('personal') child ON child.session_uuid = l.child_session_uuid \
+                  WHERE l.session_uuid = current_chat.session_uuid AND l.child_session_uuid <> l.session_uuid) \
+  ) crev ON TRUE \
+  LEFT JOIN future_prompt_session_state fps ON fps.session_uuid = current_chat.session_uuid \
+  LEFT JOIN agent_session_metadata asm ON asm.session_uuid = current_chat.session_uuid \
+  LEFT JOIN agent_session_usage aus ON aus.session_uuid = current_chat.session_uuid \
+  LEFT JOIN session_activity_state sas ON sas.pty_session_id = ps.id \
+  LEFT JOIN plan_attachments pa ON pa.pty_session_id = ps.id AND pa.detached_at IS NULL \
+  LEFT JOIN visible_plan_nodes('personal') plan_node ON plan_node.id = pa.node_id \
+  LEFT JOIN LATERAL ( \
+      WITH RECURSIVE anc AS ( \
+          SELECT id, parent_id, title, ARRAY[id] AS path FROM visible_plan_nodes('personal') WHERE id = plan_node.id \
+          UNION ALL \
+          SELECT p.id, p.parent_id, p.title, a.path || p.id \
+            FROM anc a JOIN visible_plan_nodes('personal') p ON p.id = a.parent_id \
+           WHERE NOT (p.id = ANY(a.path)) \
+      ) \
+      SELECT id AS root_id, title AS root_title FROM anc WHERE parent_id IS NULL LIMIT 1 \
+  ) plan_root ON plan_node.id IS NOT NULL \
+  LEFT JOIN LATERAL ( \
+      WITH RECURSIVE sub AS ( \
+          SELECT id, state, ARRAY[id] AS path FROM visible_plan_nodes('personal') WHERE id = plan_node.id \
+          UNION ALL \
+          SELECT c.id, c.state, s.path || c.id \
+            FROM sub s JOIN visible_plan_nodes('personal') c ON c.parent_id = s.id \
+           WHERE c.state <> 'canceled' AND NOT (c.id = ANY(s.path)) \
+      ), leaves AS ( \
+          SELECT s.id, s.state FROM sub s \
+           WHERE s.state <> 'canceled' \
+             AND NOT EXISTS (SELECT 1 FROM visible_plan_nodes('personal') ch WHERE ch.parent_id = s.id AND ch.state <> 'canceled') \
+      ) \
+      SELECT (SELECT COUNT(*)::INT FROM leaves) AS total_leaves, \
+             (SELECT COUNT(*)::INT FROM leaves WHERE state = 'done') AS done_leaves, \
+             (SELECT COUNT(*)::INT FROM leaves WHERE state = 'blocked') AS blocked_leaves, \
+             (SELECT COUNT(*)::INT FROM sub s JOIN plan_entries pe ON pe.node_id = s.id \
+               WHERE pe.kind = 'question' AND pe.retired_at IS NULL AND pe.answer_entry_id IS NULL) AS open_questions \
+  ) plan_stats ON plan_node.id IS NOT NULL \
+  LEFT JOIN LATERAL ( \
+      SELECT COUNT(*) AS open_count FROM submitted_prompts sp \
+       WHERE sp.pty_session_id = ps.id AND sp.matched_at IS NULL AND sp.dismissed_at IS NULL \
+  ) spc ON TRUE \
+  LEFT JOIN LATERAL ( \
+      SELECT s.id, s.agent, s.source, s.from_model, s.to_model, s.from_effort, s.to_effort, \
+             s.turn_id, s.turn_in_flight, s.context, s.observed_at, s.interrupted_at, s.interrupt_error \
+        FROM agent_model_switches s \
+       WHERE s.session_uuid = current_chat.session_uuid AND s.enforced AND s.acknowledged_at IS NULL \
+       ORDER BY s.observed_at ASC, s.byte_offset ASC LIMIT 1 \
+  ) ms ON TRUE \
+ WHERE ps.state <> 'deleted' AND owner_visible(ps.id,'personal') \
+ ORDER BY ps.pinned DESC, ps.created_at DESC";
+
 async fn load_sessions(pool: &crate::db::Pool) -> ApiResult<Vec<AppSessionView>> {
-    let rows: Vec<AppSessionRow> = sqlx::query_as(
-        "SELECT ps.id, ps.repo, ps.working_dir, ps.state, ps.created_at, \
-                ps.ended_at, ps.exit_code, current_chat.session_uuid AS current_session_uuid, \
-                CASE WHEN current_chat.session_uuid IS NOT NULL THEN ps.current_session_agent END AS current_session_agent, \
-                CASE WHEN current_chat.session_uuid IS NOT NULL THEN ps.current_session_correlated_at END AS current_session_correlated_at, \
-                ws.id AS workspace_id, ws.repo_name AS workspace_repo_name, \
-                ws.kind AS workspace_kind, ws.path AS workspace_path, \
-                ws.branch_name AS workspace_branch_name, ws.base_ref AS workspace_base_ref, \
-                ws.base_sha AS workspace_base_sha, ws.merge_target AS workspace_merge_target, \
-                ps.meta_repo_id, mr.name AS meta_repo_name, \
-                tss.latest_event_at AS last_event_at, \
-                (COALESCE(tss.revision, 0) + COALESCE(crev.revision, 0))::BIGINT \
-                    AS timeline_revision, \
-                ps.label, ps.agent_label, ps.agent_task, ps.pinned, ps.color, \
-                ps.agent_runtime_agent, ps.agent_runtime_state, ps.agent_runtime_started_at, \
-                ps.agent_runtime_ended_at, ps.agent_runtime_exit_code, \
-                asm.agent AS metadata_agent, asm.model AS metadata_model, \
-                asm.model_provider AS metadata_model_provider, \
-                asm.reasoning_effort AS metadata_reasoning_effort, \
-                asm.cli_version AS metadata_cli_version, asm.cwd AS metadata_cwd, \
-                asm.model_context_window AS metadata_model_context_window, \
-                asm.updated_at AS metadata_updated_at, \
-                aus.agent AS usage_agent, aus.input_tokens AS usage_input_tokens, \
-                aus.cached_input_tokens AS usage_cached_input_tokens, \
-                aus.cache_write_input_tokens AS usage_cache_write_input_tokens, \
-                aus.cache_write_1h_input_tokens AS usage_cache_write_1h_input_tokens, \
-                aus.output_tokens AS usage_output_tokens, \
-                aus.reasoning_output_tokens AS usage_reasoning_output_tokens, \
-                aus.total_tokens AS usage_total_tokens, \
-                aus.context_tokens AS usage_context_tokens, \
-                aus.model_context_window AS usage_model_context_window, \
-                aus.observed_at AS usage_observed_at, aus.updated_at AS usage_updated_at, \
-                sas.state AS activity_state, sas.summary AS activity_summary, \
-                sas.reason AS activity_reason, sas.source AS activity_source, \
-                sas.confidence AS activity_confidence, sas.updated_at AS activity_updated_at, \
-                plan.id AS plan_id, plan.title AS plan_title, plan.status AS plan_status, \
-                plan.revision AS plan_revision, plan.depth AS plan_depth, \
-                plan_root.title AS plan_root_title, \
-                COALESCE(plan_stats.total_phases, 0)::INT AS plan_total_phases, \
-                COALESCE(plan_stats.completed_phases, 0)::INT AS plan_completed_phases, \
-                current_phase.id AS plan_current_phase_id, \
-                current_phase.title AS plan_current_phase_title, \
-                current_phase.status AS plan_current_phase_status, \
-                COALESCE(fps.pending_count, 0)::INT AS future_prompts_pending_count, \
-                COALESCE(spc.open_count, 0)::INT AS unmatched_prompt_count, \
-                ms.id AS switch_id, ms.agent AS switch_agent, ms.source AS switch_source, \
-                ms.from_model AS switch_from_model, ms.to_model AS switch_to_model, \
-                ms.from_effort AS switch_from_effort, ms.to_effort AS switch_to_effort, \
-                ms.turn_id AS switch_turn_id, ms.turn_in_flight AS switch_turn_in_flight, \
-                ms.context AS switch_context, ms.observed_at AS switch_observed_at, \
-                ms.interrupted_at AS switch_interrupted_at, \
-                ms.interrupt_error AS switch_interrupt_error \
-           FROM pty_sessions ps \
-           LEFT JOIN workspaces ws ON ws.id = ps.workspace_id \
-           LEFT JOIN meta_repos mr ON mr.id = ps.meta_repo_id \
-           LEFT JOIN visible_sessions('personal') current_chat ON current_chat.session_uuid = ps.current_session_uuid \
-           LEFT JOIN timeline_session_state tss ON tss.session_uuid = current_chat.session_uuid \
-           LEFT JOIN LATERAL ( \
-               SELECT SUM(cs.revision) AS revision \
-                 FROM timeline_session_state cs \
-                WHERE cs.session_uuid IN ( \
-                          SELECT l.child_session_uuid FROM timeline_child_links l \
-                            JOIN visible_sessions('personal') child ON child.session_uuid = l.child_session_uuid \
-                           WHERE l.session_uuid = current_chat.session_uuid \
-                             AND l.child_session_uuid <> l.session_uuid) \
-           ) crev ON TRUE \
-           LEFT JOIN future_prompt_session_state fps ON fps.session_uuid = current_chat.session_uuid \
-           LEFT JOIN agent_session_metadata asm ON asm.session_uuid = current_chat.session_uuid \
-           LEFT JOIN agent_session_usage aus ON aus.session_uuid = current_chat.session_uuid \
-           LEFT JOIN session_activity_state sas ON sas.pty_session_id = ps.id \
-           LEFT JOIN plan_attachments pa \
-             ON pa.pty_session_id = ps.id AND pa.detached_at IS NULL \
-           LEFT JOIN visible_plans('personal') plan ON plan.id = pa.plan_id \
-           LEFT JOIN visible_plans('personal') plan_root \
-             ON plan_root.id = plan.root_plan_id AND plan.depth > 0 \
-           LEFT JOIN LATERAL ( \
-               SELECT COUNT(*) AS total_phases, \
-                      COUNT(*) FILTER (WHERE status = 'completed') AS completed_phases \
-                 FROM plan_phases pp WHERE pp.plan_id = plan.id AND retired_at IS NULL \
-           ) plan_stats ON TRUE \
-           LEFT JOIN LATERAL ( \
-               SELECT id, title, status \
-                 FROM plan_phases pp \
-                WHERE pp.plan_id = plan.id \
-                  AND pp.status IN ('in_progress', 'blocked') \
-                ORDER BY CASE pp.status WHEN 'blocked' THEN 0 ELSE 1 END, pp.position \
-                LIMIT 1 \
-           ) current_phase ON TRUE \
-           LEFT JOIN LATERAL ( \
-               SELECT COUNT(*) AS open_count \
-                 FROM submitted_prompts sp \
-                WHERE sp.pty_session_id = ps.id \
-                  AND sp.matched_at IS NULL AND sp.dismissed_at IS NULL \
-           ) spc ON TRUE \
-           LEFT JOIN LATERAL ( \
-               SELECT s.id, s.agent, s.source, s.from_model, s.to_model, s.from_effort, \
-                      s.to_effort, s.turn_id, s.turn_in_flight, s.context, s.observed_at, \
-                      s.interrupted_at, s.interrupt_error \
-                 FROM agent_model_switches s \
-                WHERE s.session_uuid = current_chat.session_uuid \
-                  AND s.enforced AND s.acknowledged_at IS NULL \
-                ORDER BY s.observed_at ASC, s.byte_offset ASC \
-                LIMIT 1 \
-           ) ms ON TRUE \
-          WHERE ps.state <> 'deleted' AND owner_visible(ps.id,'personal') \
-          ORDER BY ps.pinned DESC, ps.created_at DESC",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(ApiError::Db)?;
+    let rows: Vec<AppSessionRow> = sqlx::query_as(LOAD_SESSIONS_SQL)
+        .fetch_all(pool)
+        .await
+        .map_err(ApiError::Db)?;
     Ok(rows.into_iter().map(AppSessionView::from).collect())
 }
 

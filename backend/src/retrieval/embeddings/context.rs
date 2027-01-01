@@ -527,44 +527,60 @@ async fn load_turn_plans(
     contexts: &mut HashMap<(Uuid, i64), TurnEmbeddingContext>,
 ) -> Result<(), RetrievalError> {
     let rows: Vec<(Uuid, i64, String, Option<String>)> = sqlx::query_as(
-        "WITH batch_sessions AS ( \
+        "WITH RECURSIVE batch_sessions AS ( \
              SELECT DISTINCT cs.session_uuid, cs.pty_session_id, so.tenant_id \
                FROM claude_sessions cs \
                JOIN session_owners so ON so.id = cs.owner_id \
               WHERE cs.session_uuid = ANY($1::UUID[]) \
-         ), candidate_plans AS ( \
-             SELECT DISTINCT p.id AS plan_id, p.title AS plan_title, bs.tenant_id \
-               FROM plans p \
+         ), candidate_nodes AS ( \
+             SELECT DISTINCT n.id AS node_id, bs.tenant_id \
+               FROM plan_nodes n \
                JOIN batch_sessions bs \
-                 ON p.created_by_agent_session_uuid = bs.session_uuid \
-                AND owner_visible(COALESCE(p.created_by_pty_id, tenant_root('personal')), bs.tenant_id) \
+                 ON n.created_by_agent_session_uuid = bs.session_uuid \
+                AND owner_visible(n.owner_id, bs.tenant_id) \
              UNION \
-             SELECT DISTINCT p.id, p.title, bs.tenant_id \
+             SELECT DISTINCT n.id, bs.tenant_id \
                FROM plan_attachments a \
-               JOIN plans p ON p.id = a.plan_id \
+               JOIN plan_nodes n ON n.id = a.node_id \
                JOIN batch_sessions bs \
                  ON (a.agent_session_uuid = bs.session_uuid \
                      OR (bs.pty_session_id IS NOT NULL AND a.pty_session_id = bs.pty_session_id)) \
-                AND owner_visible(COALESCE(p.created_by_pty_id, tenant_root('personal')), bs.tenant_id) \
+                AND owner_visible(n.owner_id, bs.tenant_id) \
              UNION \
-             SELECT DISTINCT p.id, p.title, bs.tenant_id \
+             SELECT DISTINCT n.id, bs.tenant_id \
                FROM plan_events e \
-               JOIN plans p ON p.id = e.plan_id \
+               JOIN plan_nodes n ON n.id = e.node_id \
                JOIN batch_sessions bs \
                  ON e.agent_session_uuid = bs.session_uuid \
-                AND owner_visible(COALESCE(p.created_by_pty_id, tenant_root('personal')), bs.tenant_id) \
+                AND owner_visible(n.owner_id, bs.tenant_id) \
+         ), anc AS ( \
+             SELECT cn.node_id AS start_id, n.id, n.parent_id, n.title, cn.tenant_id, ARRAY[n.id] AS path \
+               FROM candidate_nodes cn \
+               JOIN plan_nodes n ON n.id = cn.node_id \
+             UNION ALL \
+             SELECT a.start_id, p.id, p.parent_id, p.title, a.tenant_id, a.path || p.id \
+               FROM anc a \
+               JOIN plan_nodes p ON p.id = a.parent_id \
+              WHERE NOT (p.id = ANY(a.path)) \
+         ), candidate_roots AS ( \
+             SELECT DISTINCT id AS root_id, title AS root_title, tenant_id \
+               FROM anc \
+              WHERE parent_id IS NULL \
          ) \
          SELECT DISTINCT ON (prov.session_uuid, prov.turn_id) \
-                prov.session_uuid, prov.turn_id, cp.plan_title, ph.title AS phase_title \
-           FROM candidate_plans cp \
-           CROSS JOIN LATERAL plan_turn_provenance(cp.plan_id) prov \
+                prov.session_uuid, \
+                prov.turn_id, \
+                cr.root_title AS plan_title, \
+                CASE WHEN prov.node_id <> cr.root_id THEN n.title ELSE NULL END AS phase_title \
+           FROM candidate_roots cr \
+           CROSS JOIN LATERAL plan_turn_provenance(cr.root_id) prov \
            JOIN batch_sessions bs \
              ON bs.session_uuid = prov.session_uuid \
-            AND bs.tenant_id = cp.tenant_id \
+            AND bs.tenant_id = cr.tenant_id \
            JOIN UNNEST($2::UUID[], $3::BIGINT[]) AS bt(session_uuid, turn_id) \
              ON bt.session_uuid = prov.session_uuid AND bt.turn_id = prov.turn_id \
-           LEFT JOIN plan_phases ph ON ph.id = prov.phase_id \
-          ORDER BY prov.session_uuid, prov.turn_id, (prov.phase_id IS NULL) ASC, cp.plan_title ASC",
+           LEFT JOIN plan_nodes n ON n.id = prov.node_id \
+          ORDER BY prov.session_uuid, prov.turn_id, (prov.node_id = cr.root_id) ASC, cr.root_title ASC",
     )
     .bind(session_ids)
     .bind(turn_sessions)

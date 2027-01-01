@@ -357,7 +357,7 @@ async fn rename_repo_session_workspace_records(
         .execute(&mut **tx)
         .await?;
     sqlx::query(
-        "UPDATE plans \
+        "UPDATE plan_nodes \
             SET repo_name = $2, revision = revision + 1, updated_at = NOW() \
           WHERE repo_name = $1",
     )

@@ -169,10 +169,12 @@ pub(super) async fn reset_inner(
             .rows_affected() as i64;
     let embeddings_deleted=sqlx::query("DELETE FROM retrieval_embeddings WHERE session_uuid IN (SELECT session_uuid FROM visible_sessions($1))").bind(&scope).execute(&mut *tx).await?.rows_affected() as i64;
     let sources_deleted=sqlx::query("DELETE FROM retrieval_embedding_sources WHERE session_uuid IN (SELECT session_uuid FROM visible_sessions($1))").bind(&scope).execute(&mut *tx).await?.rows_affected() as i64;
-    sqlx::query("DELETE FROM plan_embeddings WHERE plan_id IN (SELECT id FROM visible_plans($1))")
-        .bind(&scope)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "DELETE FROM plan_embeddings WHERE node_id IN (SELECT id FROM visible_plan_nodes($1))",
+    )
+    .bind(&scope)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     let (generation, backfills_started) = if request.reschedule.unwrap_or(true) {
         let generation = next_backfill_generation(state).await?;
@@ -261,19 +263,14 @@ pub(super) async fn index_has_work(state: &RetrievalState) -> Result<bool, Retri
              SELECT 1 FROM retrieval_embedding_backfills \
               WHERE status = 'running' \
              UNION ALL SELECT 1 FROM session_topics WHERE embedding_model IS DISTINCT FROM $1 \
-             UNION ALL SELECT 1 FROM plans p \
-               LEFT JOIN plan_embeddings pe ON pe.plan_id = p.id AND pe.phase_id IS NULL \
-              WHERE length(trim(p.title)) > 0 \
-                AND (pe.id IS NULL OR pe.embedding_model IS DISTINCT FROM $1 OR pe.updated_at < p.updated_at) \
-             UNION ALL SELECT 1 FROM plan_phases ph \
-               JOIN plans p ON p.id = ph.plan_id \
-               LEFT JOIN plan_embeddings pe ON pe.plan_id = ph.plan_id AND pe.phase_id = ph.id \
-              WHERE ph.retired_at IS NULL \
-                AND (length(trim(ph.title)) > 0 OR length(trim(p.title)) > 0) \
-                AND (pe.id IS NULL OR pe.embedding_model IS DISTINCT FROM $1 OR pe.updated_at < GREATEST(ph.updated_at, p.updated_at)) \
+             UNION ALL SELECT 1 FROM plan_nodes n \
+               LEFT JOIN plan_embeddings pe ON pe.node_id = n.id \
+              WHERE n.state <> 'canceled' \
+                AND length(trim(n.title)) > 0 \
+                AND (pe.node_id IS NULL OR pe.embedding_model IS DISTINCT FROM $1 OR pe.updated_at < n.updated_at) \
              UNION ALL SELECT 1 FROM plan_embeddings pe \
-               JOIN plan_phases ph ON ph.id = pe.phase_id \
-              WHERE ph.retired_at IS NOT NULL \
+               JOIN plan_nodes n ON n.id = pe.node_id \
+              WHERE n.state = 'canceled' \
              UNION ALL SELECT 1 FROM brain_memories m \
                JOIN brain_revisions r ON (r.memory_id, r.revision) = (m.id, m.head_revision) \
               WHERE NOT EXISTS ( \

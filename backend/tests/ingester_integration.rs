@@ -55,7 +55,8 @@ async fn fresh_pool() -> db::Pool {
     let pool = db::connect(&url).await.expect("connect");
     sqlx::query(
         "TRUNCATE retrieval_embedding_backfills, retrieval_embedding_sources, retrieval_embeddings, \
-         plan_events, plan_attachments, plan_phases, plans, session_activity_state, \
+         plan_events, plan_attachments, plan_node_diagrams, plan_evidence, plan_node_basis, \
+         plan_entries, plan_dependencies, plan_embeddings, plan_nodes, session_activity_state, \
          events, ingester_state, ingest_jobs, claude_sessions, pty_sessions, repos, \
          workspaces, workspace_dirty_paths RESTART IDENTITY CASCADE",
     )

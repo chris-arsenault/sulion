@@ -24,7 +24,7 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
-  min-height: 52px;
+  min-height: 44px;
   margin: 2px 0;
   padding: 4px;
   border: 1px solid transparent;
@@ -96,25 +96,47 @@
   color: var(--crit-fg);
 }
 
+.plan-tree__questions {
+  color: var(--warn-fg);
+}
+
+.plan-tree__worker {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--ok-fg);
+}
+
 .plan-tree__status {
   padding: 2px 6px;
-  border-radius: 999px;
+  border-radius: var(--r-1);
   text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
-.plan-tree__status--active {
-  color: var(--ok-fg);
-  background: var(--ok-bg);
+.plan-tree__status--draft {
+  color: var(--mute-fg);
+  background: var(--mute-bg);
 }
 
-.plan-tree__status--paused {
-  color: var(--warn-fg);
-  background: var(--warn-bg);
+.plan-tree__status--ready {
+  color: var(--info-fg);
+  background: var(--info-bg);
 }
 
-.plan-tree__status--completed {
+.plan-tree__status--in_progress {
   color: var(--accent-hi);
   background: var(--accent-lo);
+}
+
+.plan-tree__status--blocked {
+  color: var(--crit-fg);
+  background: var(--crit-bg);
+}
+
+.plan-tree__status--done {
+  color: var(--ok-fg);
+  background: var(--ok-bg);
 }
 
 .plan-tree__status--canceled {
@@ -143,15 +165,7 @@
   background: var(--accent);
 }
 
-.plan-tree__phase {
-  color: var(--text-lo);
-  font-family: var(--font-mono);
-  font-size: var(--t-meta);
-  overflow-wrap: anywhere;
-}
-
-.plan-tree--browser .plan-tree__progress,
-.plan-tree--browser .plan-tree__phase {
+.plan-tree--browser .plan-tree__progress {
   display: none;
 }
 

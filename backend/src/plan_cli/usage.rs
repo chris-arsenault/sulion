@@ -17,7 +17,7 @@ pub(super) fn help_topic(args: &[String]) -> Option<&[String]> {
 pub(super) fn command_topic(args: &[String]) -> &[String] {
     let depth = match args {
         [group, command, ..]
-            if matches!(group.as_str(), "phase" | "step" | "entry" | "diagram")
+            if matches!(group.as_str(), "entry" | "diagram" | "worker")
                 && !command.starts_with('-') =>
         {
             2
@@ -27,111 +27,265 @@ pub(super) fn command_topic(args: &[String]) -> &[String] {
     &args[..depth.min(args.len())]
 }
 
+struct PlanHelpTopic {
+    cmd: &'static str,
+    sub: &'static str,
+    usage: &'static str,
+    example: &'static str,
+    detail: &'static str,
+}
+
+const PLAN_HELP_TOPICS: &[PlanHelpTopic] = &[
+    PlanHelpTopic {
+        cmd: "tree",
+        sub: "",
+        usage: "tree [node] [--all]",
+        example: "tree --all",
+        detail: "Show the plan hierarchy for the repo or a subtree. Closed roots and canceled nodes are hidden unless --all is passed.",
+    },
+    PlanHelpTopic {
+        cmd: "show",
+        sub: "",
+        usage: "show [node]",
+        example: "show #1",
+        detail: "Show full detail for a node (or the currently attached node), including inherited ancestors, entries, basis staleness, dependencies, evidence, diagrams, children, attachments, and worktree.",
+    },
+    PlanHelpTopic {
+        cmd: "current",
+        sub: "",
+        usage: "current",
+        example: "current",
+        detail: "Show the plan node currently attached to this terminal.",
+    },
+    PlanHelpTopic {
+        cmd: "ready",
+        sub: "",
+        usage: "ready [root]",
+        example: "ready",
+        detail: "List dispatchable leaf nodes: state=ready, unclaimed, all dependencies done, and no open blocking questions on self or ancestors.",
+    },
+    PlanHelpTopic {
+        cmd: "questions",
+        sub: "",
+        usage: "questions [root]",
+        example: "questions",
+        detail: "List unanswered question entries across the repo or subtree, blocking questions first.",
+    },
+    PlanHelpTopic {
+        cmd: "history",
+        sub: "",
+        usage: "history [node]",
+        example: "history",
+        detail: "Show audit events for a node (or the currently attached node).",
+    },
+    PlanHelpTopic {
+        cmd: "add",
+        sub: "",
+        usage: "add <title> [--under <node>] [--state draft|ready] [--body <text>] [--acceptance <text>] [--size s|m|l] [--role <role>] [--attach]",
+        example: r#"add "Implement tree API" --under #1 --state ready --size m --role backend"#,
+        detail: "Create a root node (omit --under) or child node under an existing parent. Pass --attach to focus this terminal on the new node.",
+    },
+    PlanHelpTopic {
+        cmd: "edit",
+        sub: "",
+        usage: "edit [node] [--title <text>] [--body <text>] [--acceptance <text>] [--state draft|ready|in_progress|blocked|done|canceled] [--blocked-reason <text>] [--size s|m|l] [--role <role>] [--superseded-by <node>] [--revision <n>] [--note <text>]",
+        example: r#"edit --state done --note "All tests passing""#,
+        detail: "Edit a node (defaults to the attached node). Pass empty string to clear size, blocked-reason, or role. Pass --revision for optimistic concurrency.",
+    },
+    PlanHelpTopic {
+        cmd: "move",
+        sub: "",
+        usage: "move <node> [--under <parent|root>] [--after <sibling|start>] [--revision <n>] [--note <text>]",
+        example: "move abcdef --under #2 --after start",
+        detail: "Reparent and/or reorder a node. Cycle checks reject moving a node under its own descendant.",
+    },
+    PlanHelpTopic {
+        cmd: "depend",
+        sub: "",
+        usage: "depend <node> --on <other> | --remove <other>",
+        example: "depend abcdef --on 123456",
+        detail: "Add or remove a cross-tree dependency (node depends on other). Cycle checks keep the dependency graph acyclic.",
+    },
+    PlanHelpTopic {
+        cmd: "entry",
+        sub: "add",
+        usage: "entry add <kind> <text> [--node <node>] [--rationale <text>] [--source <text>] [--attribution user_requirement|user_correction|agent_proposal] [--provisional] [--non-blocking]",
+        example: r#"entry add boundary "LAN-only unless explicitly asked" --attribution user_requirement"#,
+        detail: "Add a typed entry to a node (defaults to attached node). Boundaries require --attribution. Decisions accept --provisional. Questions default to blocking; pass --non-blocking for informational questions.",
+    },
+    PlanHelpTopic {
+        cmd: "entry",
+        sub: "edit",
+        usage: "entry edit <entry-id> [--text <text>] [--rationale <text>] [--source <text>] [--attribution <attr>] [--provisional true|false] [--blocking true|false] [--answer <decision-id> | --reopen]",
+        example: "entry edit <question-uuid> --answer <decision-uuid>",
+        detail: "Edit a non-retired entry. Substantive edits bump the entry revision so dependent node basis rows are flagged stale. Answering a question requires a non-retired, non-provisional decision in the same repo.",
+    },
+    PlanHelpTopic {
+        cmd: "entry",
+        sub: "retire",
+        usage: "entry retire <entry-id> [--superseded-by <entry-id>]",
+        example: "entry retire <entry-uuid> --superseded-by <new-entry-uuid>",
+        detail: "Retire an entry. Nodes citing it in their basis are automatically flagged needs_review.",
+    },
+    PlanHelpTopic {
+        cmd: "basis",
+        sub: "",
+        usage: "basis <node> <entry-id>[,<entry-id>...] | basis <node> --clear",
+        example: "basis abcdef <entry-uuid-1>,<entry-uuid-2>",
+        detail: "Record the exact entry IDs (at their current revisions) that a node depends on, or --clear to empty its basis.",
+    },
+    PlanHelpTopic {
+        cmd: "evidence",
+        sub: "",
+        usage: "evidence [node] <observation> [--ref <text>]",
+        example: r#"evidence "Integration suite passed (42/42)" --ref "commit abc123""#,
+        detail: "Record an observation against the node's current revision and ancestor revision snapshot.",
+    },
+    PlanHelpTopic {
+        cmd: "patch",
+        sub: "",
+        usage: "patch - | patch --schema",
+        example: "sulion plan patch - < patch.json",
+        detail: "Apply a JSON PlanPatchInput atomically in a single transaction. Use --schema to print the JSON Schema.",
+    },
+    PlanHelpTopic {
+        cmd: "attach",
+        sub: "",
+        usage: "attach <node>",
+        example: "attach #1",
+        detail: "Attach this terminal to a node for interactive focus (non-claiming; never steals a worker's claimed attachment).",
+    },
+    PlanHelpTopic {
+        cmd: "detach",
+        sub: "",
+        usage: "detach [node]",
+        example: "detach",
+        detail: "Detach this terminal from its currently attached node.",
+    },
+    PlanHelpTopic {
+        cmd: "diagram",
+        sub: "",
+        usage: "diagram <list|register|attach|detach>",
+        example: "diagram list",
+        detail: "Register saved Arconis workspaces in the repo and attach them (or specific canvas objects) to plan nodes.",
+    },
+    PlanHelpTopic {
+        cmd: "diagram",
+        sub: "list",
+        usage: "diagram list",
+        example: "diagram list",
+        detail: "Show registered Arconis diagram titles and room links for this repo.",
+    },
+    PlanHelpTopic {
+        cmd: "diagram",
+        sub: "register",
+        usage: "diagram register <saved-workspace.json|->",
+        example: "diagram register saved-workspace.json",
+        detail: "Register an Arconis save_workspace or open_workspace JSON result in this repo.",
+    },
+    PlanHelpTopic {
+        cmd: "diagram",
+        sub: "attach",
+        usage: "diagram attach <title-or-room-url> [--node <node>] [--object <object-id-or-url>]",
+        example: r#"diagram attach "Architecture" --node abcdef --object api_box"#,
+        detail: "Attach a registered diagram (or a specific canvas object) to a node (defaults to attached node).",
+    },
+    PlanHelpTopic {
+        cmd: "diagram",
+        sub: "detach",
+        usage: "diagram detach <title-or-room-url> [--node <node>] [--object <object-id-or-url>]",
+        example: r#"diagram detach "Architecture" --node abcdef"#,
+        detail: "Detach a diagram (or one specific object link) from a node. It stays registered in the repo.",
+    },
+    PlanHelpTopic {
+        cmd: "dispatch",
+        sub: "",
+        usage: "dispatch <node> --agent <claude|codex|antigravity> [--role <role>] [--instructions <text>]",
+        example: r#"dispatch abcdef --agent codex --role backend"#,
+        detail: "Launch an isolated worktree worker session claimed against a dispatchable leaf node.",
+    },
+    PlanHelpTopic {
+        cmd: "workers",
+        sub: "",
+        usage: "workers [root]",
+        example: "workers",
+        detail: "List worker sessions claimed against nodes in this repo or subtree.",
+    },
+    PlanHelpTopic {
+        cmd: "worker",
+        sub: "status",
+        usage: "worker status <pty-id>",
+        example: "worker status <pty-uuid>",
+        detail: "Inspect a worker session's state, activity, recent operations, and latest turn.",
+    },
+    PlanHelpTopic {
+        cmd: "worker",
+        sub: "interrupt",
+        usage: "worker interrupt <pty-id>",
+        example: "worker interrupt <pty-uuid>",
+        detail: "Send Ctrl-C to a live worker session.",
+    },
+    PlanHelpTopic {
+        cmd: "integrate",
+        sub: "",
+        usage: "integrate <node> [--note <text>]",
+        example: r#"integrate abcdef --note "Reviewed and verified""#,
+        detail: "Merge a completed worker's worktree branch into its target branch, clean up the worktree, and mark the node done.",
+    },
+];
+
+fn lookup_plan_help(first: &str, second: &str, len: usize) -> Option<&'static PlanHelpTopic> {
+    match len {
+        1 => PLAN_HELP_TOPICS
+            .iter()
+            .find(|topic| topic.cmd == first && topic.sub.is_empty()),
+        2 if !second.is_empty() => PLAN_HELP_TOPICS
+            .iter()
+            .find(|topic| topic.cmd == first && topic.sub == second),
+        _ => None,
+    }
+}
+
 pub(super) fn print_plan_help(topic: &[String]) -> anyhow::Result<()> {
     let first = topic.first().map(String::as_str).unwrap_or_default();
     let second = topic.get(1).map(String::as_str).unwrap_or_default();
-    let first = if first == "step" { "phase" } else { first };
-    let (usage, example, detail) = match (first, second, topic.len()) {
+    match (first, second, topic.len()) {
         ("", "", 0) => {
-            println!("Sulion plans for the current repository\n\n\
+            println!(
+                "Sulion Plan Tree for the current repository\n\n\
 Usage: sulion plan [--tenant NAME | --all-tenants] [--json] <command> ...\n\n\
-  Read:    current, list, show, review, tree, history\n\
-  Write:   start, update, phase, entry, patch, rollover, status, close\n\
-  Context: attach, detach, branch, return\n\
-  Design:  diagram (Arconis), sulion dataset (repository-owned tables)\n\n\
-Use `sulion plan help <command>` for syntax and an example.\n\
-Start with `sulion plan current`. Writes default to the attached plan.");
-            return Ok(());
-        }
-        ("diagram", "", 1) => ("diagram <list|register|attach|detach>", "diagram list", "Register saved Arconis workspaces in the repository and attach them to plans by title."),
-        ("diagram", "list", 2) => ("diagram list", "diagram list", "Show registered diagram titles and their room links."),
-        ("diagram", "register", 2) => ("diagram register <saved-workspace.json|->", "diagram register saved-workspace.json", "Read the result of Arconis save_workspace or open_workspace from a file or stdin."),
-        ("diagram", "attach", 2) => ("diagram attach <title or room URL> [--link <phase=object URL>]... [--plan <title>]", r#"diagram attach "City design" --link "2=https://arconis.ahara.io/#room=…&item=roads""#, "Set the complete collection of phase links. Omit --link to attach just the diagram."),
-        ("diagram", "detach", 2) => ("diagram detach <title or room URL> [--plan <title>]", r#"diagram detach "City design""#, "Remove the diagram from the selected plan. It stays registered in the repo."),
-        ("phase", "", 1) => {
-            println!("Usage: sulion plan phase <add|assign|set|edit|move|retire|evidence> ...\n\n\
-Use a phase number from `plan current`, as displayed.\n\
-  set   change status and add a progress note\n\
-  edit  change the title, description, or implementation details\n\
-Use `sulion plan help phase edit` for an example.");
+  Read:      tree, show, current, ready, questions, history\n\
+  Author:    add, edit, move, depend, entry, basis, evidence, patch\n\
+  Context:   attach, detach\n\
+  Design:    diagram (Arconis), sulion dataset (repository-owned tables)\n\
+  Dispatch:  dispatch, workers, worker, integrate\n\n\
+Node arguments accept a UUID, unique >=6-char UUID prefix, #N root index, or exact title.\n\
+Use `sulion plan help <command>` for syntax and an example."
+            );
             return Ok(());
         }
         ("entry", "", 1) => {
-            println!("Usage: sulion plan entry <add|set|move|retire> ...\n\n\
-Use `sulion plan help entry add` to see entry kinds and fields.");
+            println!(
+                "Usage: sulion plan entry <add|edit|retire> ...\n\n\
+Kinds: requirement, boundary, decision, question, assumption\n\
+Use `sulion plan help entry add` or `sulion plan help entry edit` for details."
+            );
             return Ok(());
         }
-        ("start", "", 1) => (
-            "start <title> [--summary <text>] --phase <title[|description[|size]]>... [--all-pending]",
-            r#"start "Improve plan editing" --phase "Simplify the CLI" --phase "Verify the workflow""#,
-            "Guidance flags: --outcome, --boundary <requirement|correction|proposal>|<text>, --principle, --assumption. Repeat list flags as needed. The first phase starts immediately unless --all-pending is supplied.",
-        ),
-        ("current", "", 1) => ("current", "current", "Read the attached plan with guidance, numbered phases and entries."),
-        ("list", "", 1) => ("list [--all]", "list --all", "Include completed and canceled plans with --all."),
-        ("show", "", 1) => ("show [title]", "show", "Read an explicit plan or the attached plan."),
-        ("review", "", 1) => ("review [title] [--phase <number>]", "review --phase 2", "Read the plan with the design review checklist."),
-        ("tree", "", 1) => ("tree [title]", "tree", "Show the plan's branch hierarchy."),
-        ("history", "", 1) => ("history [title]", "history", "Show execution events and authored changes."),
-        ("update", "", 1) => (
-            "update [--title <text>] [--summary <text>] [--outcome <text>] [--technical-details <text>] [--note <text>]",
-            r#"update --summary "Support public registration and owner review""#,
-            "Use --plan to select another plan. Repeat --boundary, --principle, or --assumption to replace the supplied list. Use --clear-boundaries, --clear-principles, or --clear-assumptions to empty a list. See `plan help entry set` to change one entry.",
-        ),
-        ("patch", "", 1) => (
-            "patch <edit> [-- <edit> ...] | patch -",
-            r#"patch update --summary "Requirements in Git" -- phase edit 2 --acceptance "Review the diff""#,
-            "Use ordinary update, entry and phase authoring commands. Separate edits with -- or supply one command per line on stdin. Quote multiword arguments on stdin. Numbers refer to the order at each edit. All edits commit together.",
-        ),
-        ("rollover", "", 1) => (
-            "rollover --to <plan> --phases <numbers> [--plan <source>] [--revision <source-revision>]",
-            r#"rollover --to "Sprint 9" --phases 2,5,8"#,
-            "Move unfinished phases together in the given order. The source defaults to the attached plan. Use an existing active plan for scheduled work or a paused plan for backlog. Roles and statuses stay intact. Phase IDs also work.",
-        ),
-        ("status", "", 1) => ("status <active|paused> [--note <text>]", r#"status paused --note "Waiting for a decision""#, "Use --plan to select another plan."),
-        ("close", "", 1) => ("close <--completed|--canceled> [--skip-remaining] [--note <text>]", "close --completed", "Completing a plan with unfinished phases requires --skip-remaining."),
-        ("branch", "", 1) => (
-            "branch <title> --phase <title[|description[|size]]>... [--from <number>] [--all-pending]",
-            r#"branch "Repair CI" --from 2 --phase "Verify the build""#,
-            "Uses the in-progress phase by default. Repeat --from for multiple anchors. Accepts the guidance flags from `plan help start`, plus --note and --plan.",
-        ),
-        ("return", "", 1) => ("return [--completed|--canceled] [--skip-remaining] [--note <text>]", "return", "Complete the branch and reattach its parent. Use --canceled to abandon the branch."),
-        ("attach", "", 1) => ("attach <title>", r#"attach "Improve plan editing""#, "Use a plan title from plan list."),
-        ("detach", "", 1) => ("detach [title]", "detach", "Detach the selected or current plan from this terminal."),
-        ("phase", "assign", 2) => ("phase assign <number> <role> [--plan <title>]", "phase assign 2 engine", "Queue an open phase for this role. Reassign an unfinished phase to retry it."),
-        ("phase", "add", 2) => ("phase add <title> [--description <text>] [--status <status>] [--size <s|m|l>]", r#"phase add "Verify CI""#, "Use --plan to select another plan."),
-        ("phase", "set" | "update", 2) => (
-            "phase set <number> [status] [--note <text>]",
-            r#"phase set 2 completed --note "CI passed""#,
-            "Statuses: pending, in_progress, blocked, completed, skipped. Use --plan to select another plan. For authored fields see `plan help phase edit`.",
-        ),
-        ("phase", "edit", 2) => (
-            "phase edit <number> [--title <text>] [--description <text>] [--implementation <text>] [--acceptance <text>]",
-            r#"phase edit 5 --acceptance "Only approved trucks appear in public discovery""#,
-            "Use a phase number from plan current. Edits apply to current state by default. Also accepts --plan, --reason, --size, --basis (entry numbers), --depends-on, and --follows-up. Lists are comma-separated.",
-        ),
-        ("phase", "move", 2) => ("phase move <number> [--after <number>]", "phase move 3 --after 1", "Omit --after to move to the beginning. Accepts --plan and --reason."),
-        ("phase", "retire", 2) => ("phase retire <number> [--successors <phases>]", "phase retire 3 --successors 4,5", "Retire only unstarted phases without branch anchors. Accepts --plan and --reason."),
-        ("phase", "evidence", 2) => (
-            "phase evidence <number> <observation> [--reference <text>]",
-            r#"phase evidence 2 "CI built both apps""#,
-            "Record the observation against the current plan and ancestor context.",
-        ),
-        ("entry", "add", 2) => (
-            "entry add <kind> <text> [entry fields]",
-            r#"entry add boundary "Use the shared public identity provider" --attribution user_requirement"#,
-            "Kinds: requirement, boundary, principle, assumption, decision, question, hypothesis, example. See `plan help entry set` for the fields.",
-        ),
-        ("entry", "set", 2) => (
-            "entry set <number> [--text <text>] [--source <text>] [--rationale <text>]",
-            r#"entry set 1 --text "Use the shared Cognito pool""#,
-            "Kind-specific fields:\n  boundary: --attribution user_requirement|user_correction|agent_proposal\n  decision: --provisional true|false\n  question: --answer <number> or --reopen\n  hypothesis: --goal <number>, --test <text>, --result supported|contradicted|inconclusive|set_aside, --evidence <text>\n  example: --illustrates <number>, --generalization <text>\nAccepts --plan and --reason. Get entry numbers with `plan current`.",
-        ),
-        ("entry", "move", 2) => ("entry move <number> [--after <number>]", r#"entry move 2 --after 3"#, "Omit --after to move to the beginning. Accepts --plan and --reason."),
-        ("entry", "retire", 2) => ("entry retire <number> [--successors <numbers>]", r#"entry retire 2 --successors 3"#, "Supply comma-separated successor numbers. Accepts --plan and --reason."),
-        _ => anyhow::bail!("unknown help topic: {}", topic.join(" ")),
-    };
-    let example = format!("sulion plan {example}");
-    println!("Usage: sulion plan {usage}\n\n{detail}\n\n  {example}");
+        ("worker", "", 1) => {
+            println!("Usage: sulion plan worker <status|interrupt> <pty-id>");
+            return Ok(());
+        }
+        _ => {}
+    }
+
+    let entry = lookup_plan_help(first, second, topic.len())
+        .ok_or_else(|| anyhow::anyhow!("unknown help topic: {}", topic.join(" ")))?;
+    let example = format!("sulion plan {}", entry.example);
+    println!(
+        "Usage: sulion plan {}\n\n{}\n\n  {example}",
+        entry.usage, entry.detail
+    );
     Ok(())
 }
 

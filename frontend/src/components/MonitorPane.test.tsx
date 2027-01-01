@@ -388,39 +388,39 @@ describe("MonitorPane", () => {
             updated_at: STARTED_AT,
           },
           current_plan: {
-            id: "plan-1",
-            title: "Native plans",
-            status: "active",
+            node_id: "node-2",
+            root_id: "node-1",
+            root_title: "Native plans",
+            title: "Frontend modal",
+            state: "blocked",
             revision: 3,
-            depth: 0,
-            root_title: null,
-            total_phases: 3,
-            completed_phases: 1,
-            current_phase_id: "phase-2",
-            current_phase_title: "Frontend",
-            current_phase_status: "blocked",
+            claimed: true,
+            total_leaves: 3,
+            done_leaves: 1,
+            blocked_leaves: 1,
+            open_questions: 1,
           },
         },
       ],
       plans: [
         {
-          id: "plan-1",
+          id: "node-1",
           repo_name: "alpha",
+          parent_id: null,
+          position: 1,
           title: "Native plans",
-          summary: "Publish work",
-          status: "active",
+          state: "in_progress",
+          size: "m",
+          assigned_role: null,
           revision: 3,
-          total_phases: 3,
-          completed_phases: 1,
-          blocked_phases: 1,
-          current_phase_id: "phase-2",
-          current_phase_title: "Frontend",
-          current_phase_status: "blocked",
+          is_leaf: false,
+          total_leaves: 3,
+          done_leaves: 1,
+          blocked_leaves: 1,
+          ready_leaves: 1,
+          open_questions: 1,
+          active_worker: null,
           attached_pty_ids: ["sess-a"],
-          parent_plan_id: null,
-          root_plan_id: "plan-1",
-          depth: 0,
-          open_branches: 0,
           updated_at: STARTED_AT,
         },
       ],
@@ -432,10 +432,10 @@ describe("MonitorPane", () => {
     expect(await screen.findByText("Choose the durable API")).toBeDefined();
     const user = userEvent.setup();
     await user.click(
-      screen.getByRole("button", { name: /plan · native plans/i }),
+      screen.getByRole("button", { name: /plan · frontend modal/i }),
     );
 
-    expect(openPlan).toHaveBeenCalledWith({ repo: "alpha", planId: "plan-1" });
+    expect(openPlan).toHaveBeenCalledWith({ repo: "alpha", nodeId: "node-2" });
   });
 
   it("offers Go to terminal from the card context menu and closes the modal host", async () => {

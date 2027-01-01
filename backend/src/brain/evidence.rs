@@ -38,7 +38,8 @@ pub enum EvidenceSource {
         block_ordinal: i32,
     },
     PlanEvent {
-        plan_id: Uuid,
+        #[serde(alias = "plan_id")]
+        node_id: Uuid,
         event_id: i64,
     },
     Episode {
@@ -107,9 +108,9 @@ impl EvidenceSource {
                 block_ordinal: Some(*block_ordinal),
                 reason: None,
             },
-            Self::PlanEvent { plan_id, event_id } => LocatorColumns {
+            Self::PlanEvent { node_id, event_id } => LocatorColumns {
                 kind: "plan_event",
-                source_id: Some(*plan_id),
+                source_id: Some(*node_id),
                 position: Some(*event_id),
                 block_ordinal: None,
                 reason: None,
@@ -204,7 +205,7 @@ pub(super) async fn validate_source(
         }
         "plan_event" => {
             let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM plan_events WHERE plan_id IN(SELECT id FROM visible_plans($3)) AND (plan_id, id) = ($1, $2))",
+                "SELECT EXISTS (SELECT 1 FROM plan_events WHERE node_id IN (SELECT id FROM visible_plan_nodes($3)) AND (node_id, id) = ($1, $2))",
             )
             .bind(cols.source_id)
             .bind(cols.position)
@@ -401,8 +402,8 @@ pub(super) const RESOLVE_EVIDENCE_JOINS: &str = "
     LEFT JOIN brain_canonical_blocks b ON s.session_uuid IS NOT NULL AND x.source_kind = 'block'
       AND (b.session_uuid, b.byte_offset, b.ord) = (x.source_id, x.source_position, x.block_ordinal)
     LEFT JOIN plan_events p ON x.source_kind = 'plan_event'
-      AND p.plan_id IN (SELECT id FROM visible_plans((SELECT scope FROM evidence_scope)))
-      AND (p.plan_id, p.id) = (x.source_id, x.source_position)
+      AND p.node_id IN (SELECT id FROM visible_plan_nodes((SELECT scope FROM evidence_scope)))
+      AND (p.node_id, p.id) = (x.source_id, x.source_position)
     LEFT JOIN visible_episodes((SELECT scope FROM evidence_scope)) ep ON x.source_kind = 'episode' AND ep.id = x.source_id
     LEFT JOIN dora_deployments dep ON x.source_kind = 'deployment' AND dep.id = x.source_id
     LEFT JOIN brain_revisions mem ON x.source_kind = 'memory'

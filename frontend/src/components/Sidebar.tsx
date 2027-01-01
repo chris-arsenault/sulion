@@ -17,7 +17,7 @@ import type {
   DirEntryView,
   GitCommit,
   MetaRepoView,
-  PlanSummaryView,
+  PlanNodeSummary,
   RepoGitSummary,
   RepoView,
   SecretGrantMetadata,
@@ -1031,14 +1031,14 @@ interface RepoGroupData {
   timelineRevision: number;
   sessions: SessionView[];
   workspaces: WorkspaceView[];
-  plans: PlanSummaryView[];
+  plans: PlanNodeSummary[];
 }
 
 function groupByRepo(
   sessions: SessionView[],
   repos: RepoView[],
   workspaces: WorkspaceView[],
-  plans: PlanSummaryView[],
+  plans: PlanNodeSummary[],
 ): RepoGroupData[] {
   const byName = new Map<string, RepoGroupData>();
   for (const r of repos) {
@@ -1545,8 +1545,8 @@ function RepoGroup({
     [newSessionOnStart],
   );
   const openPlans = useCallback(
-    (planId?: string) => {
-      appCommands.openPlan({ repo: group.name, planId });
+    (nodeId?: string) => {
+      appCommands.openPlan({ repo: group.name, nodeId });
       appCommands.closeDrawer();
     },
     [group.name],
@@ -1767,10 +1767,10 @@ function RepoGroup({
               ) : null}
               {group.plans.length > 0 ? (
                 <PlanTree
-                  plans={group.plans}
+                  nodes={group.plans}
                   variant="sidebar"
                   label={`Plans for ${group.name}`}
-                  onOpenPlan={openPlans}
+                  onOpenNode={openPlans}
                 />
               ) : null}
             </Subsection>

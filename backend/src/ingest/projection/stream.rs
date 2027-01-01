@@ -138,6 +138,9 @@ const COMPACT_INPUT: &str = "jsonb_strip_nulls(jsonb_build_object(\
     'query', left(input->>'query', 240), \
     'plan_commands', (SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object( \
         'action', left(p->>'action', 80), 'title', left(p->>'title', 160), \
+        'node_id', left(p->>'node_id', 80), 'state', left(p->>'state', 80), \
+        'size', left(p->>'size', 16), 'agent', left(p->>'agent', 32), \
+        'role', left(p->>'role', 80), \
         'plan_id', left(p->>'plan_id', 36), 'phase', left(p->>'phase', 80), \
         'status', left(p->>'status', 80), \
         'phase_count', p->'phase_count')) ORDER BY ord) \

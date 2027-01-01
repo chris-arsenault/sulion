@@ -3,12 +3,12 @@ import { useShallow } from "zustand/react/shallow";
 
 import { getMonitorTimeline } from "../api/client";
 import type {
-  CurrentPlanView,
+  AppCurrentPlanView,
   MonitorSessionTurn,
   MonitorTimelineRequest,
   MonitorTimelineResponse,
   MetaRepoView,
-  PlanSummaryView,
+  PlanNodeSummary,
   RepoGitSummary,
   SessionActivityState,
   SessionView,
@@ -327,7 +327,7 @@ interface MonitorTeamBase {
   sessions: SessionView[];
   /** Orphaned-but-resumable sessions, newest activity first. */
   abandoned: SessionView[];
-  plans: PlanSummaryView[];
+  plans: PlanNodeSummary[];
 }
 
 type MonitorTeam = MonitorTeamBase &
@@ -417,6 +417,16 @@ function teamActionAriaLabel(team: MonitorTeam): string {
     : `${team.name} repo actions`;
 }
 
+function collectStaffedPlanIds(sessions: SessionView[]): Set<string> {
+  const ids = new Set<string>();
+  for (const session of sessions) {
+    if (!session.current_plan) continue;
+    ids.add(session.current_plan.node_id);
+    ids.add(session.current_plan.root_id);
+  }
+  return ids;
+}
+
 function TeamSection({
   team,
   turnBySession,
@@ -440,11 +450,7 @@ function TeamSection({
   const counts = activityCounts(team.sessions);
   // Plans already visible on a staffed row stay off the header to keep it
   // one line; the header only carries unstaffed (or unattached) plans.
-  const staffedPlanIds = new Set(
-    team.sessions
-      .map((session) => session.current_plan?.id)
-      .filter((id): id is string => id != null),
-  );
+  const staffedPlanIds = collectStaffedPlanIds(team.sessions);
   const headerPlans = team.plans.filter((plan) => !staffedPlanIds.has(plan.id));
   return (
     <section className="monitor-team" aria-label={teamRegionAriaLabel(team)}>
@@ -672,18 +678,27 @@ function AbandonedCard({
   );
 }
 
-/** A branch leads with its root, so the card says which plan the work belongs
- * to rather than showing a sub-plan title with no context. */
-function planChip(plan: CurrentPlanView): { label: string; icon: IconName } {
-  const trail = plan.root_title
-    ? `${plan.root_title} › ${plan.title}`
-    : plan.title;
-  const phase = plan.current_phase_title ?? "No current phase";
-  const progress = `${plan.completed_phases}/${plan.total_phases} phases`;
-  const branch = plan.depth > 0 ? `\nbranch, depth ${plan.depth}` : "";
+/** A child node leads with its root, so the card says which plan the work
+ * belongs to rather than showing a sub-node title with no context. */
+function planChip(plan: AppCurrentPlanView): { label: string; icon: IconName } {
+  const isChild = plan.root_id !== plan.node_id;
+  const trail = isChild ? `${plan.root_title} › ${plan.title}` : plan.title;
+  const details = [
+    plan.state.replace("_", " "),
+    plan.total_leaves > 0
+      ? `${plan.done_leaves}/${plan.total_leaves} leaves`
+      : null,
+    plan.blocked_leaves > 0 ? `${plan.blocked_leaves} blocked` : null,
+    plan.open_questions > 0
+      ? `${plan.open_questions} open ${plan.open_questions === 1 ? "question" : "questions"}`
+      : null,
+    plan.claimed ? "claimed" : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return {
-    label: `${trail}\n${phase} · ${progress}${branch}`,
-    icon: plan.depth > 0 ? "git-branch" : "list-checks",
+    label: `${trail}\n${details}`,
+    icon: isChild ? "git-branch" : "list-checks",
   };
 }
 
@@ -747,7 +762,7 @@ function TerminalCard({
     if (!session.current_plan) return;
     appCommands.openPlan({
       repo: session.repo,
-      planId: session.current_plan.id,
+      nodeId: session.current_plan.node_id,
     });
     onNavigate?.();
   }, [onNavigate, session.current_plan, session.repo]);
@@ -947,7 +962,8 @@ function TerminalCard({
             <button
               type="button"
               className={`monitor-card__plan${
-                session.current_plan.current_phase_status === "blocked"
+                session.current_plan.state === "blocked" ||
+                session.current_plan.blocked_leaves > 0
                   ? " is-blocked"
                   : ""
               }`}
@@ -956,8 +972,8 @@ function TerminalCard({
             >
               <Sigil icon={planChip(session.current_plan).icon} size={12} />
               <span className="tabular">
-                {session.current_plan.completed_phases}/
-                {session.current_plan.total_phases}
+                {session.current_plan.done_leaves}/
+                {session.current_plan.total_leaves}
               </span>
             </button>
           </Tooltip>
@@ -1025,14 +1041,15 @@ function TeamPlanChips({
   plans,
   onNavigate,
 }: {
-  plans: PlanSummaryView[];
+  plans: PlanNodeSummary[];
   onNavigate?: () => void;
 }) {
   const ordered = useMemo(
     () =>
       [...plans].sort(
         (a, b) =>
-          Number(b.blocked_phases > 0) - Number(a.blocked_phases > 0) ||
+          Number(b.blocked_leaves > 0 || b.state === "blocked") -
+            Number(a.blocked_leaves > 0 || a.state === "blocked") ||
           new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
       ),
     [plans],
@@ -1051,11 +1068,11 @@ function PlanChip({
   plan,
   onNavigate,
 }: {
-  plan: PlanSummaryView;
+  plan: PlanNodeSummary;
   onNavigate?: () => void;
 }) {
   const open = useCallback(() => {
-    appCommands.openPlan({ repo: plan.repo_name, planId: plan.id });
+    appCommands.openPlan({ repo: plan.repo_name, nodeId: plan.id });
     onNavigate?.();
   }, [onNavigate, plan.id, plan.repo_name]);
   return (
@@ -1064,8 +1081,12 @@ function PlanChip({
         `Repository: ${plan.repo_name}`,
         plan.title,
         [
-          `${plan.current_phase_title ?? "No current phase"} · ${plan.completed_phases}/${plan.total_phases} phases`,
-          plan.blocked_phases > 0 ? `${plan.blocked_phases} blocked` : null,
+          plan.state.replace("_", " "),
+          `${plan.done_leaves}/${plan.total_leaves} leaves`,
+          plan.blocked_leaves > 0 ? `${plan.blocked_leaves} blocked` : null,
+          plan.open_questions > 0
+            ? `${plan.open_questions} open ${plan.open_questions === 1 ? "question" : "questions"}`
+            : null,
         ]
           .filter(Boolean)
           .join(" · "),
@@ -1075,13 +1096,13 @@ function PlanChip({
     >
       <button
         type="button"
-        className={`monitor-plan-chip${plan.blocked_phases > 0 ? " is-blocked" : ""}`}
+        className={`monitor-plan-chip${plan.blocked_leaves > 0 || plan.state === "blocked" ? " is-blocked" : ""}`}
         onClick={open}
         aria-label={`Open plan ${plan.title}`}
       >
         <Sigil icon="list-checks" size={12} />
         <span className="tabular">
-          {plan.completed_phases}/{plan.total_phases}
+          {plan.done_leaves}/{plan.total_leaves}
         </span>
       </button>
     </Tooltip>
@@ -1173,7 +1194,7 @@ function sessionActivityCompare(a: SessionView, b: SessionView): number {
 function buildTeams(
   sessions: SessionView[],
   abandoned: SessionView[],
-  plans: PlanSummaryView[],
+  plans: PlanNodeSummary[],
   metaRepos: MetaRepoView[],
 ): MonitorTeam[] {
   const teams = new Map<string, MonitorTeam>();

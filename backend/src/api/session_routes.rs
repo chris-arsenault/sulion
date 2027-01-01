@@ -250,6 +250,7 @@ async fn create_session_on_node(
         launch,
         meta_repo: scope.meta_repo,
         additional_repos: scope.additional_repos,
+        plan_node_id: None,
     };
     let result = node_proxy::request(
         state,

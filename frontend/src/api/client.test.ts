@@ -1,18 +1,29 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
+  addPlanDependency,
+  addPlanEntry,
+  attachPlanNode,
+  createPlanNode,
   createRepo,
   createSession,
   deleteSession,
   deleteWorkspace,
+  detachPlanNode,
+  dispatchPlanNode,
+  editPlanEntry,
+  editPlanNode,
   fetchFileBlob,
   fileRawUrl,
   getAppState,
   getDoraDeployments,
   getDoraMetrics,
   getHistory,
+  getPlanNode,
+  getPlanNodeEvents,
   getRepoDirtyPaths,
   getRepoFileTrace,
+  getRepoPlanTree,
   getRepoTimelineTurn,
   getTimeline,
   getTimelineTurn,
@@ -20,10 +31,20 @@ import {
   getWorkspaceDiff,
   getWorkspaceFile,
   getWorkspaceFileTrace,
+  integratePlanNode,
+  interruptPlanWorker,
+  listRepoOpenQuestions,
+  listRepoPlanNodes,
+  listRepoReadyNodes,
   listSecretGrants,
+  movePlanNode,
+  recordPlanEvidence,
   refreshWorkspaceState,
   refreshRepoState,
+  removePlanDependency,
+  retirePlanEntry,
   revokeSecretGrant,
+  setPlanBasis,
   stageWorkspacePath,
   triggerRetrievalBackfill,
   unlockSecretGrant,
@@ -484,6 +505,59 @@ describe("api client", () => {
     stubFetch(async () => jsonResponse([timed, everyTerminal]));
     const grants = await listSecretGrants("pty-1");
     expect(grants.map((grant) => grant.scope)).toEqual(["all_terminals", "terminal"]);
+  });
+
+  it("calls canonical unified plan-nodes endpoints", async () => {
+    const seen: string[] = [];
+    stubFetch(async (url, init) => {
+      seen.push(`${init?.method ?? "GET"} ${url}`);
+      return jsonResponse({});
+    });
+    await listRepoPlanNodes("alpha", true);
+    await getRepoPlanTree("alpha", { rootId: "r1", includeClosed: true });
+    await listRepoReadyNodes("alpha", "r1");
+    await listRepoOpenQuestions("alpha", "r1");
+    await createPlanNode("alpha", { title: "Root" });
+    await getPlanNode("n1");
+    await editPlanNode("n1", { state: "ready" });
+    await movePlanNode("n1", { to_root: true });
+    await addPlanDependency("n1", "n2");
+    await removePlanDependency("n1", "n2");
+    await addPlanEntry("n1", { kind: "requirement", text: "Fast" });
+    await editPlanEntry("e1", { text: "Faster" });
+    await retirePlanEntry("e1");
+    await setPlanBasis("n1", ["e1"]);
+    await recordPlanEvidence("n1", { observation: "ok" });
+    await attachPlanNode("n1", "pty-1");
+    await detachPlanNode("n1", "pty-1");
+    await getPlanNodeEvents("n1");
+    await dispatchPlanNode("n1", { agent: "claude" });
+    await integratePlanNode("n1", { note: "done" });
+    await interruptPlanWorker("pty-1");
+
+    expect(seen).toEqual([
+      "GET /api/repos/alpha/plan-nodes?include_closed=true",
+      "GET /api/repos/alpha/plan-nodes/tree?root_id=r1&include_closed=true",
+      "GET /api/repos/alpha/plan-nodes/ready?root_id=r1",
+      "GET /api/repos/alpha/plan-nodes/questions?root_id=r1",
+      "POST /api/repos/alpha/plan-nodes",
+      "GET /api/plan-nodes/n1",
+      "PATCH /api/plan-nodes/n1",
+      "POST /api/plan-nodes/n1/move",
+      "POST /api/plan-nodes/n1/dependencies",
+      "DELETE /api/plan-nodes/n1/dependencies/n2",
+      "POST /api/plan-nodes/n1/entries",
+      "PATCH /api/plan-entries/e1",
+      "POST /api/plan-entries/e1/retire",
+      "PUT /api/plan-nodes/n1/basis",
+      "POST /api/plan-nodes/n1/evidence",
+      "POST /api/plan-nodes/n1/attach",
+      "DELETE /api/plan-nodes/n1/attach/pty-1",
+      "GET /api/plan-nodes/n1/events",
+      "POST /api/plan-nodes/n1/dispatch",
+      "POST /api/plan-nodes/n1/integrate",
+      "POST /api/plan-workers/pty-1/interrupt",
+    ]);
   });
 });
 

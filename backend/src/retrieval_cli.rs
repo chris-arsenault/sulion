@@ -316,12 +316,12 @@ async fn plan(
     args: &[String],
 ) -> anyhow::Result<i32> {
     let mut options = parse_options(args)?;
-    let [plan_id] = options.positionals.as_slice() else {
+    let [node_id] = options.positionals.as_slice() else {
         return Err(anyhow!(
-            "usage: sulion retrieve plan <plan_uuid> [--phase uuid] [--history] [--json]"
+            "usage: sulion retrieve plan <node_uuid> [--history] [--json]"
         ));
     };
-    options.query_pairs.push(("plan_id", plan_id.clone()));
+    options.query_pairs.push(("plan_id", node_id.clone()));
     let body = request_json(client, env, "GET", "/v1/plans", &options.query_pairs, None).await?;
     if options.json {
         print_json(&body);
@@ -332,7 +332,7 @@ async fn plan(
             for turn in turns {
                 let session = turn["agent_session_uuid"].as_str().unwrap_or_default();
                 let id = turn["turn_id"].as_i64().unwrap_or_default();
-                let phase = turn["phase_id"].as_str().unwrap_or("plan");
+                let node = turn["node_id"].as_str().unwrap_or("node");
                 let kinds = turn["kinds"]
                     .as_array()
                     .into_iter()
@@ -342,7 +342,7 @@ async fn plan(
                     .join(", ");
                 let preview = turn["preview"].as_str().unwrap_or_default();
                 let events = &turn["event_ids"];
-                println!("  {session} {id} [{phase}] ({kinds}) {preview}");
+                println!("  {session} {id} [{node}] ({kinds}) {preview}");
                 if events.as_array().is_some_and(|ids| !ids.is_empty()) {
                     println!("    Audit events {events}");
                 }
@@ -610,7 +610,7 @@ fn print_usage() {
   sulion retrieve file-history <repo/path> [--repo repo]
   sulion retrieve turn <agent_session_uuid> <turn_id>
   sulion retrieve operation <agent_session_uuid> <turn_id> <operation_ord>
-  sulion retrieve plan <plan_uuid> [--phase uuid] [--history]
+  sulion retrieve plan <node_uuid> [--history]
   sulion retrieve sessions [topic query] [--repo repo | --scope all] [--mode hybrid|lexical|semantic] [--limit n] [--offset n]
   sulion retrieve facets [--repo repo]
   sulion retrieve index-status

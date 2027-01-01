@@ -430,16 +430,21 @@ impl NodeControl {
     ) -> Result<(), NodeProtocolError> {
         self.validate_active(connection_id, &envelope).await?;
         match envelope.message_kind.as_str() {
-            "project.request" => {
-                let request = serde_json::from_value(envelope.payload)?;
+            "plan_dispatch.request" => {
+                let request: crate::plans::dispatch::DispatchRequest =
+                    serde_json::from_value(envelope.payload)?;
                 let mut reply =
-                    WireEnvelope::new(envelope.node_id, envelope.boot_id, "project.result");
+                    WireEnvelope::new(envelope.node_id, envelope.boot_id, "plan_dispatch.result");
                 reply.request_id = Some(envelope.message_id);
-                // Keep reading the socket while the controller awaits SessionCreate on it.
+                // Keep reading the socket while the controller awaits SessionCreate / WorkspaceIntegrate on it.
                 let control = self.clone();
                 tokio::spawn(async move {
-                    let result =
-                        crate::project::dispatch(&control.store.pool, &control, request).await;
+                    let result = crate::plans::dispatch::execute_local(
+                        &control.store.pool,
+                        &control,
+                        request,
+                    )
+                    .await;
                     reply.payload = json!(crate::correlate::ControlResponse::from(result));
                     let _ = control.send_envelope(reply.node_id, reply).await;
                 });

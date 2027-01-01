@@ -1,5 +1,4 @@
-/* Published plans render inside the shared ui-overlay modal chrome; these
- * rules only style the modal body (index list + create, and plan detail). */
+/* Unified plan node modal rendered inside the shared ui-overlay chrome. */
 
 .plan-modal .ui-overlay__body {
   padding: 0;
@@ -51,6 +50,9 @@
 }
 
 .plan-modal button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   border: 1px solid var(--canvas-3);
   border-radius: var(--r-1);
   padding: 4px 8px;
@@ -86,12 +88,13 @@
 }
 
 .plan-modal__primary {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
   background: var(--accent-lo) !important;
   border-color: var(--accent) !important;
   color: var(--accent-hi) !important;
+}
+
+.plan-modal__danger {
+  color: var(--crit-fg) !important;
 }
 
 .plan-modal__back {
@@ -116,6 +119,15 @@
   border-radius: var(--r-1);
   color: var(--crit-fg);
   background: var(--crit-bg);
+  font-size: var(--t-ui);
+}
+
+.plan-modal__blocked-banner {
+  padding: 7px 9px;
+  border-left: 3px solid var(--crit-mark);
+  border-radius: var(--r-1);
+  background: var(--crit-bg);
+  color: var(--crit-fg);
   font-size: var(--t-ui);
 }
 
@@ -167,7 +179,9 @@
   background: var(--canvas-1);
 }
 
-.plan-modal__create label {
+.plan-modal__create label,
+.plan-modal__meta-form label,
+.plan-entry-form label {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -180,23 +194,11 @@
   justify-content: flex-end;
 }
 
-.plan-modal__hint {
-  color: var(--text-dis);
-  font-size: var(--t-meta);
-}
-
 .plan-modal__list {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 10px 12px 12px;
-}
-
-.plan-modal__detail > *,
-.plan-phase__desc,
-.plan-phase__note {
-  min-width: 0;
-  overflow-wrap: anywhere;
 }
 
 /* ---- Detail ---- */
@@ -215,22 +217,44 @@
   padding: 12px;
 }
 
+.plan-modal__detail > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .plan-modal__meta {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.plan-modal__summary {
-  margin: 0;
-  color: var(--text-lo);
-  font-size: var(--t-ui);
-}
-
 .plan-modal__meta-form {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--hairline);
+  background: var(--canvas-1);
+}
+
+.plan-modal__prose {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plan-modal__acceptance {
+  padding: 8px 10px;
+  border-left: 2px solid var(--accent);
+  background: var(--canvas-1);
+}
+
+.plan-modal__acceptance h4 {
+  margin: 0 0 4px;
+  font-size: var(--t-meta);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-lo);
 }
 
 .plan-modal__status-row {
@@ -258,34 +282,43 @@
   margin-left: auto;
 }
 
-.plan-modal__danger {
-  color: var(--crit-fg) !important;
-}
+/* ---- State badges (unified NodeState) ---- */
 
 .plan-status {
   display: inline-flex;
   align-items: center;
   width: fit-content;
   padding: 2px 6px;
-  border-radius: 999px;
+  border-radius: var(--r-1);
   font-family: var(--font-mono);
   font-size: var(--t-meta);
   text-transform: uppercase;
+  letter-spacing: 0.04em;
 }
 
-.plan-status--active {
-  color: var(--ok-fg);
-  background: var(--ok-bg);
+.plan-status--draft {
+  color: var(--mute-fg);
+  background: var(--mute-bg);
 }
 
-.plan-status--paused {
-  color: var(--warn-fg);
-  background: var(--warn-bg);
+.plan-status--ready {
+  color: var(--info-fg);
+  background: var(--info-bg);
 }
 
-.plan-status--completed {
+.plan-status--in_progress {
   color: var(--accent-hi);
   background: var(--accent-lo);
+}
+
+.plan-status--blocked {
+  color: var(--crit-fg);
+  background: var(--crit-bg);
+}
+
+.plan-status--done {
+  color: var(--ok-fg);
+  background: var(--ok-bg);
 }
 
 .plan-status--canceled {
@@ -293,230 +326,76 @@
   background: var(--canvas-3);
 }
 
-.plan-progress {
-  display: grid;
-  grid-template-columns: minmax(80px, 1fr) auto;
-  gap: 8px;
+/* ---- Breadcrumb & Inherited context ---- */
+
+.plan-modal__breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  color: var(--text-lo);
-}
-
-.plan-progress > span {
-  height: 4px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: var(--canvas-3);
-}
-
-.plan-progress i {
-  display: block;
-  height: 100%;
-  background: var(--accent);
-}
-
-.plan-progress small {
-  font-family: var(--font-mono);
-  font-size: var(--t-meta);
-}
-
-.plan-modal__diagram-links a,
-.plan-modal__diagram-link {
-  color: var(--accent-hi);
-}
-
-.plan-modal__diagram-link {
-  display: block;
-  width: fit-content;
-  margin: 6px 0;
-}
-
-.plan-modal__phase-list > li:focus {
-  outline: 1px solid var(--accent);
-  outline-offset: 3px;
-}
-
-/* ---- Phases ---- */
-
-.plan-guidance,
-.plan-guidance__fields {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-  margin: 0;
-  padding: 10px;
-  border: 1px solid var(--hairline);
-  background: var(--canvas-1);
-}
-
-.plan-guidance h3 {
-  margin: 0;
-  font-size: var(--t-ui);
-  font-weight: var(--w-600);
-}
-
-.plan-guidance__fields label {
-  display: flex;
-  flex-direction: column;
   gap: 4px;
-  font-size: var(--t-ui);
-  color: var(--text-lo);
-}
-
-.plan-guidance__content {
-  margin: 6px 0 0;
-  font-size: var(--t-ui);
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
-.plan-guidance__content dt {
-  margin-top: 6px;
-  color: var(--text-lo);
-}
-
-.plan-guidance__content dd {
-  margin: 3px 0 0;
-}
-
-.plan-guidance__content ul {
-  margin: 0;
-  padding-left: 18px;
-}
-
-.plan-modal__phase-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.plan-phase {
-  display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 9px;
-  border-left: 3px solid var(--canvas-3);
-  padding: 8px 10px;
-  background: var(--canvas-1);
-  border-radius: 0 var(--r-1) var(--r-1) 0;
-}
-
-.plan-phase--editing {
-  grid-template-columns: 24px minmax(0, 1fr);
-  align-items: start;
-}
-
-.plan-phase--in_progress {
-  border-left-color: var(--accent);
-}
-
-.plan-phase--blocked {
-  border-left-color: var(--crit-mark);
-}
-
-.plan-phase--completed,
-.plan-phase--skipped {
-  border-left-color: var(--ok-mark);
-}
-
-.plan-phase__position {
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: var(--canvas-3);
-  color: var(--text-lo);
-  font-family: var(--font-mono);
   font-size: var(--t-meta);
 }
 
-.plan-phase__body {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.plan-phase__title {
-  font-size: var(--t-ui);
-  font-weight: var(--w-600);
+.plan-modal__crumb {
+  padding: 1px 4px !important;
+  color: var(--text-lo) !important;
+  background: none !important;
+  border: 0 !important;
+  cursor: pointer;
+  max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.plan-phase__desc {
-  color: var(--text-lo);
-  font-size: var(--t-meta);
+.plan-modal__crumb:hover {
+  color: var(--text-hi) !important;
 }
 
-.plan-phase__note {
+.plan-modal__crumb::after {
+  content: "›";
+  margin-left: 6px;
   color: var(--text-dis);
-  font-size: var(--t-meta);
-  font-style: italic;
 }
 
-.plan-phase__tail {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.plan-modal__crumb--current {
+  color: var(--text-hi) !important;
+  cursor: default;
 }
 
-.plan-phase__status {
-  color: var(--text-lo);
-  font-family: var(--font-mono);
-  font-size: var(--t-meta);
-  text-transform: uppercase;
-  white-space: nowrap;
+.plan-modal__crumb--current::after {
+  content: "";
+  margin-left: 0;
 }
 
-.plan-phase__edit {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 3px !important;
+.plan-node__inherited {
+  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  background: var(--canvas-1);
+  font-size: var(--t-ui);
+}
+
+.plan-node__inherited summary {
+  cursor: pointer;
   color: var(--text-mid);
-}
-
-.plan-phase__fields {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.plan-phase__fields > input {
   font-weight: var(--w-600);
 }
 
-.plan-phase__controls {
-  display: grid;
-  grid-template-columns: 56px 116px minmax(80px, 1fr);
-  gap: 6px;
-}
-
-.plan-phase__edit-actions {
+.plan-node__inherited-groups {
   display: flex;
-  gap: 6px;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
 }
 
-.plan-modal__add-phase {
-  display: grid;
-  grid-template-columns: minmax(120px, 0.8fr) minmax(150px, 1fr) auto;
-  gap: 7px;
-}
-
-.plan-modal__add-phase button {
-  display: inline-flex;
+.plan-node__inherited-head {
+  display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  margin-bottom: 4px;
 }
 
-/* ---- Attachments + history ---- */
+/* ---- Sections ---- */
 
 .plan-modal__section {
   display: flex;
@@ -526,6 +405,13 @@
   border-top: 1px solid var(--hairline);
 }
 
+.plan-modal__section-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .plan-modal__section-heading {
   display: flex;
   align-items: center;
@@ -533,6 +419,226 @@
   color: var(--text-hi);
   font-size: var(--t-ui);
   font-weight: var(--w-600);
+}
+
+.plan-modal__subsection-label {
+  font-size: var(--t-meta);
+  font-family: var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-lo);
+}
+
+/* ---- Entries ---- */
+
+.plan-entry-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plan-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-left: 2px solid var(--canvas-3);
+  background: var(--canvas-1);
+  font-size: var(--t-ui);
+}
+
+.plan-entry--requirement {
+  border-left-color: var(--info-mark);
+}
+
+.plan-entry--boundary {
+  border-left-color: var(--atn-mark);
+}
+
+.plan-entry--decision {
+  border-left-color: var(--ok-mark);
+}
+
+.plan-entry--question {
+  border-left-color: var(--warn-mark);
+}
+
+.plan-entry--assumption {
+  border-left-color: var(--mute-mark);
+}
+
+.plan-entry--stale {
+  border-left-color: var(--warn-mark);
+  background: var(--warn-bg);
+}
+
+.plan-entry--retired {
+  opacity: 0.6;
+}
+
+.plan-entry__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.plan-entry__badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.plan-entry__actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.plan-entry__kind {
+  padding: 1px 5px;
+  border-radius: var(--r-1);
+  font-family: var(--font-mono);
+  font-size: var(--t-meta);
+  text-transform: uppercase;
+  background: var(--canvas-3);
+  color: var(--text-mid);
+}
+
+.plan-entry__tag {
+  padding: 1px 5px;
+  border-radius: var(--r-1);
+  font-family: var(--font-mono);
+  font-size: var(--t-meta);
+  background: var(--canvas-2);
+  color: var(--text-lo);
+}
+
+.plan-entry__tag--ok {
+  background: var(--ok-bg);
+  color: var(--ok-fg);
+}
+
+.plan-entry__tag--warn {
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+
+.plan-entry__tag--crit {
+  background: var(--crit-bg);
+  color: var(--crit-fg);
+}
+
+.plan-entry__text {
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.plan-entry__meta,
+.plan-entry__answer {
+  color: var(--text-lo);
+  font-size: var(--t-meta);
+}
+
+.plan-entry__answer {
+  color: var(--ok-fg);
+}
+
+.plan-entry-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px;
+  border: 1px solid var(--hairline);
+  background: var(--canvas-1);
+}
+
+.plan-entry-form__row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+
+.plan-entry-form__check {
+  flex-direction: row !important;
+  align-items: center;
+  gap: 6px !important;
+}
+
+.plan-entry-form__check input {
+  width: auto;
+}
+
+.plan-entry-retired summary {
+  cursor: pointer;
+  color: var(--text-lo);
+  font-size: var(--t-meta);
+}
+
+/* ---- Dependencies, Basis & Children ---- */
+
+.plan-dep-list,
+.plan-child-list,
+.plan-evidence-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plan-dep-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.plan-dep-row__link {
+  flex: 1;
+  justify-content: flex-start;
+  min-width: 0;
+  text-align: left;
+}
+
+.plan-child-chip {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 7px;
+  padding: 6px 8px;
+  text-align: left;
+}
+
+.plan-child-chip strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--w-500);
+}
+
+.plan-basis {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* ---- Execution, Worktrees, Evidence & History ---- */
+
+.plan-modal__worktree {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--hairline);
+  background: var(--canvas-1);
+  font-size: var(--t-ui);
 }
 
 .plan-modal__attachments {
@@ -549,10 +655,47 @@
   font-size: var(--t-ui);
 }
 
+.plan-modal__attachment > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .plan-modal__attach {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 6px;
+}
+
+.plan-evidence {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-left: 2px solid var(--ok-mark);
+  background: var(--canvas-1);
+  font-size: var(--t-ui);
+}
+
+.plan-evidence__meta {
+  color: var(--text-lo);
+  font-family: var(--font-mono);
+  font-size: var(--t-meta);
+}
+
+.plan-modal__add-evidence {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) minmax(120px, 0.8fr) auto;
+  gap: 6px;
+}
+
+.plan-modal__diagram-links ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.plan-modal__diagram-links a {
+  color: var(--accent-hi);
 }
 
 .plan-modal__history {
@@ -593,81 +736,14 @@
   color: var(--text-dis);
 }
 
-/* ---- Branches ---- */
-
-.plan-modal__breadcrumb {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  padding: 8px 12px 0;
-  font-size: var(--t-meta);
-}
-
-.plan-modal__crumb {
-  padding: 1px 4px;
-  color: var(--text-lo);
-  background: none;
-  border: 0;
-  cursor: pointer;
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.plan-modal__crumb:hover {
-  color: var(--text-hi);
-}
-
-.plan-modal__crumb::after {
-  content: "›";
-  margin-left: 6px;
-  color: var(--text-dis);
-}
-
-.plan-modal__crumb--current {
-  color: var(--text-hi);
-  cursor: default;
-}
-
-.plan-modal__crumb--current::after {
-  content: "";
-  margin-left: 0;
-}
-
-.plan-modal__branch-chip {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  width: calc(100% - 26px);
-  margin: 3px 0 3px 26px;
-  padding: 5px 8px;
-  text-align: left;
-  font-size: var(--t-meta);
-  border-left: 2px solid var(--line);
-}
-
-.plan-modal__branch-chip strong {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: var(--w-600);
-}
-
-.plan-modal__branch-form {
-  display: grid;
-  gap: 6px;
-  margin: 4px 0 8px 26px;
-  padding: 8px;
-  border-left: 2px solid var(--line);
-}
-
 @media (max-width: 767px) {
   .plan-modal .ui-overlay__surface {
-    height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 16px);
-    max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 16px) !important;
+    height: calc(
+      100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 16px
+    );
+    max-height: calc(
+      100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 16px
+    ) !important;
     max-width: calc(100vw - 16px) !important;
   }
 
@@ -698,8 +774,7 @@
     min-width: 44px;
   }
 
-  .plan-modal .ui-overlay__close,
-  .plan-phase__edit {
+  .plan-modal .ui-overlay__close {
     min-width: 44px;
   }
 
@@ -718,38 +793,10 @@
   .plan-modal__closed-toggle {
     min-height: 44px;
   }
-
-  .plan-phase__title {
-    white-space: normal;
-  }
-
-  .plan-phase__tail {
-    flex-wrap: wrap;
-    grid-column: 2;
-  }
-
-  .plan-phase {
-    grid-template-columns: 24px minmax(0, 1fr);
-  }
 }
 
 @media (max-width: 560px) {
-  .plan-phase__controls,
-  .plan-modal__add-phase {
+  .plan-modal__add-evidence {
     grid-template-columns: 1fr;
   }
-
-  .plan-modal__branch-chip,
-  .plan-modal__branch-form {
-    width: auto;
-    margin-left: 12px;
-  }
-}
-.plan-authoring-text {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.plan-modal__phase-authoring {
-  margin-block: 0.4rem;
 }

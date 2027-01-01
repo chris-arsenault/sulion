@@ -1,14 +1,14 @@
-//! Agile flow for published plans — WIP, blocked, throughput, cycle time,
-//! cumulative flow, and per-tree burndown — replayed from the append-only
-//! `plan_events` history and weighted by optional phase size.
+//! Agile flow for the unified Plan Tree — WIP, blocked, throughput, cycle time,
+//! cumulative flow, and per-root burndown — replayed from the append-only
+//! `plan_events` history on leaf `plan_nodes` and weighted by optional node size.
 //!
-//! Everything here reads *leaf* phases. A phase with a branch under it is a
-//! container: its span and weight already cover its sub-plan's phases, so
-//! counting both would measure the same work twice. Burndown likewise rolls a
-//! whole plan tree into one line per root, which is what lets scope discovered
-//! mid-flight show up as a rising line rather than a second chart.
+//! Everything here reads *leaf* nodes (nodes with no non-canceled children).
+//! Container nodes roll up from their subtree, so counting both containers and
+//! leaves would measure the same work twice. Burndown rolls each tree into one
+//! line per open root node so newly discovered child tasks show up as rising
+//! scope rather than a separate chart.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
 use serde::Serialize;
@@ -20,12 +20,13 @@ use super::DAILY_WINDOW_DAYS;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FlowMetrics {
-    /// Phases currently in_progress / blocked (unweighted counts).
+    /// Leaf nodes currently in_progress or blocked (unweighted count).
     pub wip: i64,
+    /// Leaf nodes currently blocked (unweighted count).
     pub blocked: i64,
     /// Completed weight per ISO week (Monday start), oldest first.
     pub throughput_weeks: Vec<ThroughputWeek>,
-    /// Median hours from first in_progress to completed, last 30 days.
+    /// Median hours from first in_progress to done, last 30 days.
     pub cycle_time_hours_p50: Option<f64>,
     pub cfd: Vec<CfdDay>,
     pub burndowns: Vec<PlanBurndown>,
@@ -59,9 +60,9 @@ pub struct PlanBurndown {
 #[derive(Debug, Clone, Serialize)]
 pub struct BurndownDay {
     pub day: NaiveDate,
-    /// Weight not yet completed/skipped as of end of day.
+    /// Weight not yet done/canceled as of end of day.
     pub remaining_weight: i64,
-    /// Total scope as of end of day — a rising line is scope creep.
+    /// Total non-canceled scope as of end of day — a rising line is scope creep.
     pub total_weight: i64,
 }
 
@@ -74,66 +75,80 @@ pub(super) fn size_weight(size: Option<&str>) -> i64 {
 }
 
 #[derive(sqlx::FromRow)]
-struct FlowPlan {
+struct FlowNode {
     id: Uuid,
     repo_name: String,
-    title: String,
-    status: String,
-    root_plan_id: Uuid,
+    root_id: Uuid,
     depth: i32,
-}
-
-#[derive(sqlx::FromRow)]
-struct FlowPhase {
-    id: Uuid,
-    plan_id: Uuid,
-    status: String,
+    title: String,
+    state: String,
     size: Option<String>,
     created_at: DateTime<Utc>,
     started_at: Option<DateTime<Utc>>,
     completed_at: Option<DateTime<Utc>>,
+    is_leaf: bool,
 }
 
 #[derive(sqlx::FromRow)]
 struct FlowEvent {
-    phase_id: Option<Uuid>,
-    event_type: String,
-    to_status: Option<String>,
+    node_id: Uuid,
+    from_state: Option<String>,
+    to_state: Option<String>,
     created_at: DateTime<Utc>,
 }
 
-/// Status of a phase as of `at`, replayed from its transition history.
-fn status_at(transitions: &[(DateTime<Utc>, String)], at: DateTime<Utc>) -> Option<&str> {
-    let mut status: Option<&str> = None;
+/// State of a leaf node as of `at`, replayed from its transition history.
+fn state_at(transitions: &[(DateTime<Utc>, String)], at: DateTime<Utc>) -> Option<&str> {
+    let mut state: Option<&str> = None;
     for (ts, next) in transitions {
         if *ts > at {
             break;
         }
-        status = Some(next.as_str());
+        state = Some(next.as_str());
     }
-    status
+    state
 }
 
 pub(super) async fn flow_metrics(pool: &Pool) -> anyhow::Result<FlowMetrics> {
-    // Whole trees, not individual plans: a branch's phases only make sense
-    // rolled into the root they hang off.
-    let plans: Vec<FlowPlan> = sqlx::query_as(
-        "WITH recent_roots AS ( \
-             SELECT root_plan_id, MAX(updated_at) AS touched \
-               FROM plans \
-              WHERE status IN ('active', 'paused') \
-                 OR updated_at >= NOW() - INTERVAL '30 days' \
-              GROUP BY root_plan_id \
+    let nodes: Vec<FlowNode> = sqlx::query_as(
+        "WITH RECURSIVE full_tree AS ( \
+             SELECT n.id, n.repo_name, n.parent_id, n.id AS root_id, 0 AS depth, \
+                    n.title, n.state, n.size, n.created_at, n.started_at, \
+                    n.completed_at, n.updated_at, ARRAY[n.id] AS path \
+               FROM visible_plan_nodes('personal') n \
+              WHERE n.parent_id IS NULL \
+             UNION ALL \
+             SELECT c.id, c.repo_name, c.parent_id, t.root_id, t.depth + 1, \
+                    c.title, c.state, c.size, c.created_at, c.started_at, \
+                    c.completed_at, c.updated_at, t.path || c.id \
+               FROM visible_plan_nodes('personal') c \
+               JOIN full_tree t ON c.parent_id = t.id \
+              WHERE t.state <> 'canceled' \
+                AND NOT (c.id = ANY(t.path)) \
+         ), \
+         recent_roots AS ( \
+             SELECT root_id, MAX(updated_at) AS touched \
+               FROM full_tree \
+              GROUP BY root_id \
+             HAVING bool_or(depth = 0 AND state NOT IN ('done', 'canceled')) \
+                 OR MAX(updated_at) >= NOW() - INTERVAL '30 days' \
               ORDER BY touched DESC \
               LIMIT 100 \
          ) \
-         SELECT p.id, p.repo_name, p.title, p.status, p.root_plan_id, p.depth \
-           FROM plans p JOIN recent_roots r ON r.root_plan_id = p.root_plan_id \
-          ORDER BY p.depth, p.created_at",
+         SELECT t.id, t.repo_name, t.root_id, t.depth, t.title, t.state, t.size, \
+                t.created_at, t.started_at, t.completed_at, \
+                NOT EXISTS ( \
+                    SELECT 1 FROM plan_nodes c \
+                     WHERE c.parent_id = t.id AND c.state <> 'canceled' \
+                ) AS is_leaf \
+           FROM full_tree t \
+           JOIN recent_roots r ON r.root_id = t.root_id \
+          ORDER BY t.depth, t.created_at",
     )
     .fetch_all(pool)
     .await?;
-    if plans.is_empty() {
+
+    if nodes.is_empty() {
         return Ok(FlowMetrics {
             wip: 0,
             blocked: 0,
@@ -143,86 +158,79 @@ pub(super) async fn flow_metrics(pool: &Pool) -> anyhow::Result<FlowMetrics> {
             burndowns: Vec::new(),
         });
     }
-    let plan_ids: Vec<Uuid> = plans.iter().map(|plan| plan.id).collect();
-    let phases: Vec<FlowPhase> = sqlx::query_as(
-        "SELECT id, plan_id, status, size, created_at, started_at, completed_at \
-         FROM plan_phases WHERE plan_id = ANY($1)",
-    )
-    .bind(&plan_ids)
-    .fetch_all(pool)
-    .await?;
-    let events: Vec<FlowEvent> = sqlx::query_as(
-        "SELECT phase_id, event_type, to_status, created_at FROM plan_events \
-         WHERE plan_id = ANY($1) AND phase_id IS NOT NULL \
-         ORDER BY created_at, id",
-    )
-    .bind(&plan_ids)
-    .fetch_all(pool)
-    .await?;
-    let phases = leaf_phases(pool, phases).await?;
 
-    let transitions = phase_transitions(&phases, &events);
+    let leaves: Vec<&FlowNode> = nodes.iter().filter(|node| node.is_leaf).collect();
+    let leaf_ids: Vec<Uuid> = leaves.iter().map(|node| node.id).collect();
+    let events: Vec<FlowEvent> = if leaf_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as(
+            "SELECT node_id, from_state, to_state, created_at \
+               FROM plan_events \
+              WHERE node_id = ANY($1) AND to_state IS NOT NULL \
+              ORDER BY created_at, id",
+        )
+        .bind(&leaf_ids)
+        .fetch_all(pool)
+        .await?
+    };
+
+    let transitions = node_transitions(&leaves, &events);
     let now = Utc::now();
     let days = daily_window(now);
-    let completion = completion_stats(&phases, now);
+    let completion = completion_stats(&leaves, now);
 
     Ok(FlowMetrics {
-        wip: phases
+        wip: leaves
             .iter()
-            .filter(|phase| phase.status == "in_progress")
+            .filter(|node| matches!(node.state.as_str(), "in_progress" | "blocked"))
             .count() as i64,
-        blocked: phases
-            .iter()
-            .filter(|phase| phase.status == "blocked")
-            .count() as i64,
+        blocked: leaves.iter().filter(|node| node.state == "blocked").count() as i64,
         throughput_weeks: completion.throughput_weeks,
         cycle_time_hours_p50: completion.cycle_time_hours_p50,
-        cfd: cumulative_flow(&phases, &transitions, &days, now),
-        burndowns: plan_burndowns(&plans, &phases, &transitions, &days, now),
+        cfd: cumulative_flow(&leaves, &transitions, &days, now),
+        burndowns: root_burndowns(&nodes, &leaves, &transitions, &days, now),
     })
 }
 
-/// Drop phases that have a sub-plan anchored to them. Their span and weight
-/// duplicate the branch's own phases, which are already in this set.
-async fn leaf_phases(pool: &Pool, phases: Vec<FlowPhase>) -> anyhow::Result<Vec<FlowPhase>> {
-    let phase_ids: Vec<Uuid> = phases.iter().map(|phase| phase.id).collect();
-    let containers: HashSet<Uuid> = sqlx::query_scalar::<_, Uuid>(
-        "SELECT DISTINCT parent_phase_id FROM plan_branch_anchors \
-         WHERE parent_phase_id = ANY($1)",
-    )
-    .bind(&phase_ids)
-    .fetch_all(pool)
-    .await?
-    .into_iter()
-    .collect();
-    Ok(phases
-        .into_iter()
-        .filter(|phase| !containers.contains(&phase.id))
-        .collect())
-}
-
-/// Status history per phase: a seeded `pending` at creation, then every
-/// recorded status-bearing event in order.
-fn phase_transitions(
-    phases: &[FlowPhase],
+/// State history per leaf node: seeded at creation, followed by every recorded
+/// state-bearing event in order.
+fn node_transitions(
+    leaves: &[&FlowNode],
     events: &[FlowEvent],
 ) -> HashMap<Uuid, Vec<(DateTime<Utc>, String)>> {
-    let mut transitions: HashMap<Uuid, Vec<(DateTime<Utc>, String)>> = HashMap::new();
-    for phase in phases {
-        transitions.insert(phase.id, vec![(phase.created_at, "pending".to_string())]);
-    }
+    let mut events_by_node: HashMap<Uuid, Vec<&FlowEvent>> = HashMap::new();
     for event in events {
-        let (Some(phase_id), Some(to_status)) = (event.phase_id, event.to_status.as_deref()) else {
-            continue;
-        };
-        if matches!(
-            event.event_type.as_str(),
-            "phase_added" | "phase_status_changed" | "phase_updated"
-        ) {
-            if let Some(history) = transitions.get_mut(&phase_id) {
-                history.push((event.created_at, to_status.to_string()));
+        if event.to_state.is_some() {
+            events_by_node.entry(event.node_id).or_default().push(event);
+        }
+    }
+
+    let mut transitions: HashMap<Uuid, Vec<(DateTime<Utc>, String)>> =
+        HashMap::with_capacity(leaves.len());
+    for node in leaves {
+        let mut history = Vec::new();
+        match events_by_node.get(&node.id) {
+            Some(node_events) if !node_events.is_empty() => {
+                let first = node_events[0];
+                if first.created_at > node.created_at {
+                    let initial = first
+                        .from_state
+                        .clone()
+                        .unwrap_or_else(|| "draft".to_string());
+                    history.push((node.created_at, initial));
+                }
+                for event in node_events {
+                    if let Some(to_state) = &event.to_state {
+                        history.push((event.created_at, to_state.clone()));
+                    }
+                }
+            }
+            _ => {
+                history.push((node.created_at, node.state.clone()));
             }
         }
+        transitions.insert(node.id, history);
     }
     transitions
 }
@@ -242,9 +250,9 @@ fn day_end(day: NaiveDate, now: DateTime<Utc>) -> DateTime<Utc> {
         .min(now)
 }
 
-/// Cumulative flow across every tracked plan.
+/// Cumulative flow across tracked leaf nodes, mapped to the CFD bands.
 fn cumulative_flow(
-    phases: &[FlowPhase],
+    leaves: &[&FlowNode],
     transitions: &HashMap<Uuid, Vec<(DateTime<Utc>, String)>>,
     days: &[NaiveDate],
     now: DateTime<Utc>,
@@ -256,20 +264,20 @@ fn cumulative_flow(
                 day,
                 ..CfdDay::default()
             };
-            for phase in phases {
-                let weight = size_weight(phase.size.as_deref());
-                let Some(status) = transitions
-                    .get(&phase.id)
-                    .and_then(|history| status_at(history, at))
+            for node in leaves {
+                let weight = size_weight(node.size.as_deref());
+                let Some(state) = transitions
+                    .get(&node.id)
+                    .and_then(|history| state_at(history, at))
                 else {
                     continue;
                 };
-                match status {
-                    "pending" => bucket.pending += weight,
+                match state {
+                    "draft" | "ready" => bucket.pending += weight,
                     "in_progress" => bucket.in_progress += weight,
                     "blocked" => bucket.blocked += weight,
-                    "completed" => bucket.completed += weight,
-                    "skipped" => bucket.skipped += weight,
+                    "done" => bucket.completed += weight,
+                    "canceled" => bucket.skipped += weight,
                     _ => {}
                 }
             }
@@ -278,42 +286,39 @@ fn cumulative_flow(
         .collect()
 }
 
-/// Remaining weight over time, one line per open plan tree. A branch's phases
-/// roll into its root, so work discovered mid-flight raises the line instead of
-/// opening a second chart that hides the plan it belongs to.
-fn plan_burndowns(
-    plans: &[FlowPlan],
-    phases: &[FlowPhase],
+/// Remaining weight over time, one line per open root node.
+fn root_burndowns(
+    nodes: &[FlowNode],
+    leaves: &[&FlowNode],
     transitions: &HashMap<Uuid, Vec<(DateTime<Utc>, String)>>,
     days: &[NaiveDate],
     now: DateTime<Utc>,
 ) -> Vec<PlanBurndown> {
+    let mut leaves_by_root: HashMap<Uuid, Vec<&FlowNode>> = HashMap::new();
+    for &leaf in leaves {
+        leaves_by_root.entry(leaf.root_id).or_default().push(leaf);
+    }
+
     let mut burndowns = Vec::new();
-    for plan in plans
+    for root in nodes
         .iter()
-        .filter(|plan| plan.status == "active" && plan.depth == 0)
+        .filter(|node| node.depth == 0 && !matches!(node.state.as_str(), "done" | "canceled"))
     {
-        let tree: HashSet<Uuid> = plans
-            .iter()
-            .filter(|member| member.root_plan_id == plan.id)
-            .map(|member| member.id)
-            .collect();
-        let plan_phases: Vec<&FlowPhase> = phases
-            .iter()
-            .filter(|phase| tree.contains(&phase.plan_id))
-            .collect();
-        if plan_phases.is_empty() {
+        let Some(root_leaves) = leaves_by_root.get(&root.id) else {
+            continue;
+        };
+        if root_leaves.is_empty() {
             continue;
         }
-        let total_weight: i64 = plan_phases
+        let total_weight: i64 = root_leaves
             .iter()
-            .filter(|phase| {
+            .filter(|node| {
                 transitions
-                    .get(&phase.id)
-                    .and_then(|history| status_at(history, now))
-                    != Some("retired")
+                    .get(&node.id)
+                    .and_then(|history| state_at(history, now))
+                    != Some("canceled")
             })
-            .map(|phase| size_weight(phase.size.as_deref()))
+            .map(|node| size_weight(node.size.as_deref()))
             .sum();
         let series = days
             .iter()
@@ -321,19 +326,19 @@ fn plan_burndowns(
                 let at = day_end(day, now);
                 let mut total = 0i64;
                 let mut done = 0i64;
-                for phase in &plan_phases {
-                    if phase.created_at > at {
+                for node in root_leaves {
+                    if node.created_at > at {
                         continue;
                     }
-                    let status = transitions
-                        .get(&phase.id)
-                        .and_then(|history| status_at(history, at));
-                    if status == Some("retired") {
+                    let state = transitions
+                        .get(&node.id)
+                        .and_then(|history| state_at(history, at));
+                    if state == Some("canceled") {
                         continue;
                     }
-                    let weight = size_weight(phase.size.as_deref());
+                    let weight = size_weight(node.size.as_deref());
                     total += weight;
-                    if matches!(status, Some("completed") | Some("skipped")) {
+                    if state == Some("done") {
                         done += weight;
                     }
                 }
@@ -345,9 +350,9 @@ fn plan_burndowns(
             })
             .collect();
         burndowns.push(PlanBurndown {
-            plan_id: plan.id,
-            repo: plan.repo_name.clone(),
-            title: plan.title.clone(),
+            plan_id: root.id,
+            repo: root.repo_name.clone(),
+            title: root.title.clone(),
             total_weight,
             days: series,
         });
@@ -362,14 +367,14 @@ struct CompletionStats {
 
 /// Weekly completed weight over the last four weeks, and median cycle time over
 /// the last thirty days.
-fn completion_stats(phases: &[FlowPhase], now: DateTime<Utc>) -> CompletionStats {
+fn completion_stats(leaves: &[&FlowNode], now: DateTime<Utc>) -> CompletionStats {
     let mut throughput: HashMap<NaiveDate, i64> = HashMap::new();
     let four_weeks_ago = now - chrono::Duration::days(28);
-    for phase in phases {
-        let Some(completed_at) = phase.completed_at else {
+    for node in leaves {
+        let Some(completed_at) = node.completed_at else {
             continue;
         };
-        if phase.status != "completed" || completed_at < four_weeks_ago {
+        if node.state != "done" || completed_at < four_weeks_ago {
             continue;
         }
         let day = completed_at.date_naive();
@@ -378,7 +383,7 @@ fn completion_stats(phases: &[FlowPhase], now: DateTime<Utc>) -> CompletionStats
                 day.weekday().num_days_from_monday() as u64
             ))
             .unwrap_or(day);
-        *throughput.entry(week_start).or_default() += size_weight(phase.size.as_deref());
+        *throughput.entry(week_start).or_default() += size_weight(node.size.as_deref());
     }
     let mut throughput_weeks: Vec<ThroughputWeek> = throughput
         .into_iter()
@@ -389,12 +394,12 @@ fn completion_stats(phases: &[FlowPhase], now: DateTime<Utc>) -> CompletionStats
         .collect();
     throughput_weeks.sort_by_key(|week| week.week_start);
 
-    let mut cycle_hours: Vec<f64> = phases
+    let mut cycle_hours: Vec<f64> = leaves
         .iter()
-        .filter(|phase| phase.status == "completed")
-        .filter_map(|phase| {
-            let started = phase.started_at?;
-            let completed = phase.completed_at?;
+        .filter(|node| node.state == "done")
+        .filter_map(|node| {
+            let started = node.started_at?;
+            let completed = node.completed_at?;
             if completed < now - chrono::Duration::days(30) {
                 return None;
             }
@@ -424,21 +429,21 @@ mod tests {
     }
 
     #[test]
-    fn status_replay_honours_ordering() {
+    fn state_replay_honours_ordering() {
         let base = Utc::now();
         let history = vec![
-            (base, "pending".to_string()),
+            (base, "ready".to_string()),
             (base + chrono::Duration::hours(1), "in_progress".to_string()),
-            (base + chrono::Duration::hours(5), "completed".to_string()),
+            (base + chrono::Duration::hours(5), "done".to_string()),
         ];
-        assert_eq!(status_at(&history, base - chrono::Duration::hours(1)), None);
+        assert_eq!(state_at(&history, base - chrono::Duration::hours(1)), None);
         assert_eq!(
-            status_at(&history, base + chrono::Duration::hours(2)),
+            state_at(&history, base + chrono::Duration::hours(2)),
             Some("in_progress")
         );
         assert_eq!(
-            status_at(&history, base + chrono::Duration::hours(6)),
-            Some("completed")
+            state_at(&history, base + chrono::Duration::hours(6)),
+            Some("done")
         );
     }
 }

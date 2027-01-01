@@ -256,34 +256,76 @@ fn workspace_router() -> Router<Arc<AppState>> {
 }
 
 fn plan_router() -> Router<Arc<AppState>> {
-    use axum::routing::{delete, get, patch, post};
+    use axum::routing::{delete, get, patch, post, put};
 
     Router::new()
         .route(
-            "/api/repos/:name/plans",
-            get(plan_routes::list_repo_plans).post(plan_routes::create_repo_plan),
+            "/api/repos/:name/plan-nodes",
+            get(plan_routes::list_repo_nodes).post(plan_routes::create_repo_node),
         )
         .route(
-            "/api/plans/:id",
-            get(plan_routes::get_plan).patch(plan_routes::patch_plan),
-        )
-        .route("/api/plans/:id/phases", post(plan_routes::add_plan_phase))
-        .route(
-            "/api/plans/:id/authoring",
-            patch(plan_routes::patch_authoring),
+            "/api/repos/:name/plan-nodes/tree",
+            get(plan_routes::repo_node_tree),
         )
         .route(
-            "/api/plans/:id/phases/:phase_id",
-            patch(plan_routes::patch_plan_phase),
+            "/api/repos/:name/plan-nodes/ready",
+            get(plan_routes::repo_ready_nodes),
         )
-        .route("/api/plans/:id/attachments", post(plan_routes::attach_plan))
         .route(
-            "/api/plans/:id/attachments/:pty_session_id",
-            delete(plan_routes::detach_plan),
+            "/api/repos/:name/plan-nodes/questions",
+            get(plan_routes::repo_open_questions),
         )
-        .route("/api/plans/:id/branches", post(plan_routes::branch_plan))
-        .route("/api/plans/:id/tree", get(plan_routes::plan_tree))
-        .route("/api/plans/:id/events", get(plan_routes::plan_events))
+        .route(
+            "/api/repos/:name/plan-nodes/workers",
+            get(plan_routes::repo_workers),
+        )
+        .route(
+            "/api/repos/:name/plan-patch",
+            post(plan_routes::apply_repo_patch),
+        )
+        .route(
+            "/api/plan-nodes/:id",
+            get(plan_routes::get_node).patch(plan_routes::edit_node),
+        )
+        .route("/api/plan-nodes/:id/move", post(plan_routes::move_node))
+        .route(
+            "/api/plan-nodes/:id/dependencies",
+            post(plan_routes::add_dependency),
+        )
+        .route(
+            "/api/plan-nodes/:id/dependencies/:dep_id",
+            delete(plan_routes::remove_dependency),
+        )
+        .route("/api/plan-nodes/:id/entries", post(plan_routes::add_entry))
+        .route("/api/plan-entries/:id", patch(plan_routes::edit_entry))
+        .route(
+            "/api/plan-entries/:id/retire",
+            post(plan_routes::retire_entry),
+        )
+        .route("/api/plan-nodes/:id/basis", put(plan_routes::set_basis))
+        .route(
+            "/api/plan-nodes/:id/evidence",
+            post(plan_routes::record_evidence),
+        )
+        .route("/api/plan-nodes/:id/attach", post(plan_routes::attach_node))
+        .route(
+            "/api/plan-nodes/:id/attach/:pty_id",
+            delete(plan_routes::detach_node),
+        )
+        .route("/api/plan-nodes/:id/events", get(plan_routes::node_events))
+        .route(
+            "/api/plan-nodes/:id/dispatch",
+            post(plan_routes::dispatch_node),
+        )
+        .route(
+            "/api/plan-nodes/:id/integrate",
+            post(plan_routes::integrate_node),
+        )
+        .route("/api/plan-workers/:pty_id", get(plan_routes::worker_status))
+        .route(
+            "/api/plan-workers/:pty_id/interrupt",
+            post(plan_routes::interrupt_worker),
+        )
 }
 
 fn dora_error(error: crate::dora::OutcomeError) -> ApiError {

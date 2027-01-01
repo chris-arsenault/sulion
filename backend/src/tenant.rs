@@ -93,14 +93,16 @@ pub(crate) async fn control_scope(
     let scope = if let Some(requested) = msg.tenant.as_deref().filter(|s| *s != own) {
         use ControlRequest::*;
         match &msg.control {
-            PlanCurrent
-            | PlanTree { .. }
-            | PlanList { .. }
-            | PlanLookup { .. }
+            PlanTree { .. }
             | PlanShow { .. }
-            | PlanReview { .. }
+            | PlanCurrent
+            | PlanReady { .. }
+            | PlanQuestions { .. }
             | PlanHistory { .. }
+            | PlanLookup { .. }
             | PlanDiagramList
+            | PlanWorkers { .. }
+            | PlanWorkerStatus { .. }
             | ArchiveList { .. }
             | ArchiveStatus
             | Message(crate::message::Request::List { .. })

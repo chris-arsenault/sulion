@@ -312,13 +312,13 @@ pub async fn run_with_key(
     config: NodeClientConfig,
     runtime: Arc<NodeRuntime>,
     key: Arc<Ed25519KeyPair>,
-    mut projects: mpsc::Receiver<crate::project::Call>,
+    mut dispatch: mpsc::Receiver<crate::plans::dispatch::DispatchCall>,
 ) -> anyhow::Result<()> {
     if config.node_id != runtime.node_id() {
         anyhow::bail!("node client identity does not match runtime identity");
     }
     loop {
-        match connect_once(&config, runtime.clone(), key.clone(), &mut projects).await {
+        match connect_once(&config, runtime.clone(), key.clone(), &mut dispatch).await {
             Ok(()) => tracing::warn!("node connection closed; reconnecting"),
             Err(error) => tracing::warn!(%error, "node connection failed; reconnecting"),
         }
@@ -330,7 +330,7 @@ async fn connect_once(
     config: &NodeClientConfig,
     runtime: Arc<NodeRuntime>,
     key: Arc<Ed25519KeyPair>,
-    projects: &mut mpsc::Receiver<crate::project::Call>,
+    dispatch: &mut mpsc::Receiver<crate::plans::dispatch::DispatchCall>,
 ) -> anyhow::Result<()> {
     let (socket, seen_cert) =
         connect_control(&config.control_url, ConnectionPhase::Runtime).await?;
@@ -381,9 +381,9 @@ async fn connect_once(
     let mut replies = std::collections::HashMap::new();
     loop {
         tokio::select! {
-            Some((request, reply)) = projects.recv() => {
+            Some((request, reply)) = dispatch.recv() => {
                 if reply.is_closed() { continue; }
-                let mut envelope = WireEnvelope::new(runtime.node_id(), runtime.boot_id(), "project.request");
+                let mut envelope = WireEnvelope::new(runtime.node_id(), runtime.boot_id(), "plan_dispatch.request");
                 envelope.payload = serde_json::to_value(request)?;
                 replies.insert(envelope.message_id, reply);
                 send_node_envelope(&mut sink, envelope).await?;
@@ -418,7 +418,7 @@ async fn connect_once(
                         let Some(envelope) = fragments.push(envelope)? else {
                             continue;
                         };
-                        if envelope.message_kind == "project.result" {
+                        if envelope.message_kind == "plan_dispatch.result" {
                             if let Some(reply) = envelope.request_id.and_then(|id| replies.remove(&id)) {
                                 let _ = reply.send(serde_json::from_value(envelope.payload)?);
                             }

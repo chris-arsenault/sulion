@@ -80,6 +80,7 @@ impl NodeRuntime {
             | NodeRequestKind::WorkspaceFilePreview
             | NodeRequestKind::WorkspaceFileRaw
             | NodeRequestKind::WorkspaceFiles
+            | NodeRequestKind::WorkspaceIntegrate
             | NodeRequestKind::WorkspaceRefresh
             | NodeRequestKind::WorkspaceStage
             | NodeRequestKind::WorkspaceUpload => {
@@ -194,7 +195,10 @@ impl NodeRuntime {
             ))),
         }
     }
+}
 
+/// Repository and worktree lifecycle and file access request handlers.
+impl NodeRuntime {
     /// Repository creation, rename, delete, and file access.
     async fn execute_repo_request(
         &self,
@@ -327,6 +331,23 @@ impl NodeRuntime {
                     .await
                     .map_err(|err| RuntimeError::BadRequest(err.to_string()))?;
                 Ok(Value::Null)
+            }
+            NodeRequestKind::WorkspaceIntegrate => {
+                let request: PlanIntegrateRequest = decode(request)?;
+                let workspace = self.load_workspace(request.workspace_id).await?;
+                if workspace.repo_name != request.repo_name {
+                    return Err(RuntimeError::BadRequest(format!(
+                        "workspace {} belongs to repo '{}', not '{}'",
+                        request.workspace_id, workspace.repo_name, request.repo_name
+                    )));
+                }
+                let result = self
+                    .workspace_state
+                    .integrate_plan_worktree(request.workspace_id)
+                    .await
+                    .map_err(|err| RuntimeError::BadRequest(err.to_string()))?;
+                let _ = self.repo_state.request_refresh(&request.repo_name).await;
+                value(result)
             }
             NodeRequestKind::WorkspaceRefresh => {
                 let request: WorkspacePathRequest = decode(request)?;

@@ -2,16 +2,17 @@ use super::*;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use sulion::node_protocol::client::{self, NodeClientConfig};
+use sulion::plans::dispatch::DispatchLink;
 use tokio::io::AsyncWriteExt;
 
-async fn cli(root: &Path, pty: Option<&str>, args: &[&str], input: Value) -> Result<Value, String> {
+async fn plan_cli(root: &Path, pty: &str, args: &[&str], input: Value) -> Result<Value, String> {
     let mut cmd = tokio::process::Command::new(root.join("sulion"));
     cmd.env_clear()
-        .env("SULION_CORRELATE_SOCK", root.join("fixture.sock"));
-    if let Some(id) = pty {
-        cmd.env("SULION_PTY_ID", id);
-    }
+        .env("SULION_CORRELATE_SOCK", root.join("fixture.sock"))
+        .env("SULION_PTY_ID", pty);
     let mut child = cmd
+        .arg("plan")
+        .arg("--json")
         .args(args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -40,44 +41,73 @@ async fn cli(root: &Path, pty: Option<&str>, args: &[&str], input: Value) -> Res
     Ok(serde_json::from_slice(&output.stdout).unwrap())
 }
 
-async fn project(root: &Path, cmd: &str, target: &str, input: Value) -> Value {
-    cli(
-        root,
-        None,
-        &["project", "--tenant", "testament", cmd, target],
-        input,
-    )
-    .await
-    .unwrap()
+fn run_git(dir: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?} failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-async fn wait_for(root: &Path, id: &str, finished: bool) -> Value {
-    for _ in 0..80 {
-        let status = project(root, "status", id, Value::Null).await;
-        if status["state"] == "dead" || (!finished && status["session_uuid"].is_string()) {
+fn init_git_repo(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    run_git(dir, &["init", "-b", "main"]);
+    run_git(dir, &["config", "user.name", "Test Owner"]);
+    run_git(dir, &["config", "user.email", "owner@test"]);
+    std::fs::write(dir.join("shared.txt"), "base content\n").unwrap();
+    run_git(dir, &["add", "shared.txt"]);
+    run_git(dir, &["commit", "-m", "initial commit"]);
+}
+
+async fn wait_for_worker(root: &Path, coord_pty: &str, worker_pty: &str, want_dead: bool) -> Value {
+    for _ in 0..120 {
+        let status = plan_cli(
+            root,
+            coord_pty,
+            &["worker", "status", worker_pty],
+            Value::Null,
+        )
+        .await
+        .unwrap();
+        let state = status["session"]["state"].as_str().unwrap_or("");
+        if want_dead {
+            if state == "dead" {
+                return status;
+            }
+        } else if state == "dead" || status["session"]["session_uuid"].is_string() {
             return status;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!(
-        "session did not reach expected state: {:?}",
-        std::fs::read_to_string(root.join(format!("{id}.err")))
+        "worker {worker_pty} did not reach expected state (want_dead={want_dead}): {:?}",
+        std::fs::read_to_string(root.join(format!("{worker_pty}.err")))
     );
 }
 
 #[tokio::test]
-async fn controller_project_sessions_and_role_handoffs_over_paired_node() {
+async fn plan_dispatch_workers_integrate_conflict_abort_and_worktree_reaping_over_paired_node() {
     let pool = fresh_pool().await;
     let (base, state) = start_server(pool.clone()).await;
     let key = generate_keypair();
     pair_and_approve(&base, &state.node_control, &key).await;
+
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    std::fs::create_dir(root.join("game")).unwrap();
+    let repo_dir = root.join("game");
+    init_git_repo(&repo_dir);
     std::fs::create_dir(root.join("sessions")).unwrap();
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_sulion"), root.join("sulion")).unwrap();
     std::fs::write(root.join("fixture"), include_str!("fixture.sh")).unwrap();
     std::fs::set_permissions(root.join("fixture"), std::fs::Permissions::from_mode(0o700)).unwrap();
+
     let (link, events) = common::in_process_devenv().await;
     let runtime = NodeRuntime::new(
         DEDICATED_NODE_ID,
@@ -94,12 +124,17 @@ async fn controller_project_sessions_and_role_handoffs_over_paired_node() {
         private_key_path: root.join("unused"),
     };
     let (tx, rx) = tokio::sync::mpsc::channel(16);
-    let client = tokio::spawn(client::run_with_key(config, runtime, Arc::new(key), rx));
+    let client = tokio::spawn(client::run_with_key(
+        config,
+        runtime.clone(),
+        Arc::new(key),
+        rx,
+    ));
     let socket = root.join("fixture.sock");
-    let server = tokio::spawn(sulion::correlate::run_with_projects(
+    let server = tokio::spawn(sulion::correlate::run_with_dispatch(
         pool.clone(),
         socket.clone(),
-        sulion::project::Link::Remote(tx),
+        DispatchLink::Remote(tx),
     ));
     for _ in 0..100 {
         if socket.exists() && state.node_control.is_connected(DEDICATED_NODE_ID).await {
@@ -108,391 +143,490 @@ async fn controller_project_sessions_and_role_handoffs_over_paired_node() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(state.node_control.is_connected(DEDICATED_NODE_ID).await);
-    let task = |agent: &str, role: &str| {
-        json!({
-            "agent": agent,
-            "role": role,
-            "instructions": "Use a single 'quoted' value",
-            "assignment": "Read $(touch injected)"
-        })
-    };
-    let invalid = cli(
-        root,
-        None,
-        &["project", "--tenant", "personal", "launch", "game"],
-        task("claude", "designer"),
+
+    // Works for the default `personal` tenant: create a live coordinator PTY in `personal`.
+    let coord_id = Uuid::new_v4();
+    let coord_str = coord_id.to_string();
+    sqlx::query(
+        "INSERT INTO pty_sessions (id, repo, working_dir, state, created_at) \
+         VALUES ($1, 'game', $2, 'live', NOW())",
     )
-    .await;
-    assert!(invalid.unwrap_err().contains("project tenant"));
-    let first = project(root, "launch", "game", task("claude", "designer")).await;
-    let id = first["id"].as_str().unwrap();
-    let status = wait_for(root, id, true).await;
-    assert_eq!(
-        status["exit_code"],
-        0,
-        "{:?}",
-        std::fs::read_to_string(root.join(format!("{id}.err")))
-    );
-    assert_eq!(status["role"], "designer");
-    check_vision(root, id).await;
-    let messages = project(root, "messages", "game", Value::Null).await;
-    assert_eq!(messages[0]["sender_role"], "designer");
-    assert_eq!(messages[0]["sender_id"], id);
-    assert_eq!(messages[0]["tenant"], "testament");
-    let deferred: Value =
-        serde_json::from_slice(&std::fs::read(root.join("deferred.json")).unwrap()).unwrap();
-    assert!(deferred.get("engine").is_none());
-    let before = project(root, "list", "game", Value::Null).await;
-    assert_eq!(before["sessions"][0]["id"], id);
-    assert_eq!(before["assignments"][0]["role"], "engine");
-    assert_eq!(before["assignments"][0]["status"], "pending");
-    let pace = project(root, "velocity", "game", Value::Null).await;
-    assert_eq!(pace["engine"]["ready"], 1);
-    assert!(pace["engine"].get("session_seconds").is_none());
-    assert_eq!(pace["engine"]["completed"], 0);
-    assert!(pace["engine"]["completed_per_busy_hour"].is_null());
-    assert!(pace.get("designer").is_none());
-    assert_eq!(
-        cli(root, None, &["project", "list", "game"], Value::Null)
-            .await
-            .unwrap(),
-        json!({"sessions":[],"assignments":[]})
-    );
-    let phase = &before["assignments"][0]["phase_id"];
-    let mut assigned = task("codex", "engine");
-    assigned["phase_id"] = phase.clone();
-    let mut wrong_role = assigned.clone();
-    wrong_role["role"] = json!("designer");
-    let launch = ["project", "--tenant", "testament", "launch", "game"];
-    assert!(cli(root, None, &launch, wrong_role).await.is_err());
-    let second = project(root, "launch", "game", assigned.clone()).await;
-    let id = second["id"].as_str().unwrap();
-    let status = wait_for(root, id, false).await;
-    assert_eq!(
-        status["state"],
-        "live",
-        "{:?}",
-        std::fs::read_to_string(root.join(format!("{id}.err")))
-    );
-    assert!(status["session_uuid"].is_string());
-    assert_eq!(&status["phase_id"], phase);
-    let shared = cli(root, Some(id), &["project", "vision", "game"], Value::Null)
-        .await
-        .unwrap();
-    assert_eq!(shared["revision"], 4);
-    assert_eq!(shared["author_role"], "designer");
-    let window = cli(
+    .bind(coord_id)
+    .bind(repo_dir.to_string_lossy().as_ref())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Build plan tree: root + 4 ready leaf tasks (clean, sleep/interrupt, conflict, cancel).
+    let root_node = plan_cli(
         root,
-        Some(id),
-        &["project", "velocity", "game", "--hours", "8"],
+        &coord_str,
+        &[
+            "add",
+            "Ship release",
+            "--body",
+            "Coordinated workers",
+            "--attach",
+        ],
         Value::Null,
     )
     .await
     .unwrap();
-    assert!(window["engine"]["session_seconds"].as_f64().unwrap() > 0.0);
-    assert_eq!(window["engine"]["busy_seconds"], 0.0);
-    assert!(window["designer"]["session_seconds"].as_f64().unwrap() > 0.0);
-    let err = cli(
+    let root_id = root_node["id"].as_str().unwrap();
+
+    // Add an inherited boundary on root to verify workers see ancestor guidance.
+    plan_cli(
         root,
-        Some(id),
-        &["plan", "rollover", "--to", "Backlog", "--phases", "1"],
+        &coord_str,
+        &[
+            "entry",
+            "add",
+            "boundary",
+            "Keep commits small and clean",
+            "--attribution",
+            "user_requirement",
+        ],
+        Value::Null,
+    )
+    .await
+    .unwrap();
+
+    let clean_leaf = plan_cli(
+        root,
+        &coord_str,
+        &[
+            "add",
+            "Add feature file",
+            "--under",
+            root_id,
+            "--state",
+            "ready",
+            "--size",
+            "s",
+            "--role",
+            "implementer",
+        ],
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    let clean_id = clean_leaf["id"].as_str().unwrap();
+
+    let sleep_leaf = plan_cli(
+        root,
+        &coord_str,
+        &[
+            "add",
+            "Long running probe",
+            "--under",
+            root_id,
+            "--state",
+            "ready",
+            "--role",
+            "tester",
+        ],
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    let sleep_id = sleep_leaf["id"].as_str().unwrap();
+
+    let conflict_leaf = plan_cli(
+        root,
+        &coord_str,
+        &[
+            "add",
+            "Conflicting change",
+            "--under",
+            root_id,
+            "--state",
+            "ready",
+        ],
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    let conflict_id = conflict_leaf["id"].as_str().unwrap();
+
+    let cancel_leaf = plan_cli(
+        root,
+        &coord_str,
+        &[
+            "add",
+            "Canceled task",
+            "--under",
+            root_id,
+            "--state",
+            "ready",
+        ],
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    let cancel_id = cancel_leaf["id"].as_str().unwrap();
+
+    // Non-leaf container node cannot be dispatched.
+    let err = plan_cli(
+        root,
+        &coord_str,
+        &["dispatch", root_id, "--agent", "claude"],
         Value::Null,
     )
     .await
     .unwrap_err();
-    assert!(err.contains("live session"), "{err}");
-    let attached: Value =
-        serde_json::from_slice(&std::fs::read(root.join("attached.json")).unwrap()).unwrap();
-    assert_eq!(&attached["phases"][0]["id"], phase);
-    assert_eq!(attached["phases"][0]["status"], "in_progress");
-    assert_eq!(attached["phases"][0]["assigned_role"], "engine");
-    assert!(cli(root, None, &launch, assigned).await.is_err());
-    assert!(cli(
-        root,
-        Some(id),
-        &["plan", "phase", "assign", "1", "designer", "--json"],
-        Value::Null
-    )
-    .await
-    .is_err());
-    let session: Uuid = status["session_uuid"].as_str().unwrap().parse().unwrap();
-    sqlx::query("INSERT INTO timeline_turns(session_uuid,turn_id,turn_ord,preview,start_timestamp,end_timestamp,duration_ms,event_count,operation_count,thinking_count,markdown)
-        VALUES($1,1,1,'test',now(),now(),0,1,1,0,'')").bind(session).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO timeline_operations(session_uuid,turn_id,operation_ord,pair_id,name,input,is_error)
-        VALUES($1,1,1,'sample','bash',$2,true)").bind(session).bind(json!({"cmd":"npm test"})).execute(&pool).await.unwrap();
-    let details = project(root, "status", id, Value::Null).await;
-    assert_eq!(details["operations"][0]["command"], "npm test");
-    assert_eq!(details["operations"][0]["failed"], true);
-    let inbox = cli(root, Some(id), &["message", "inbox"], Value::Null)
-        .await
-        .unwrap();
-    assert_eq!(inbox, messages);
-    assert_eq!(
-        cli(
-            root,
-            Some(id),
-            &["project", "messages", "game"],
-            Value::Null
-        )
-        .await
-        .unwrap(),
-        messages
-    );
-    assert_eq!(
-        cli(root, None, &["project", "messages", "game"], Value::Null)
-            .await
-            .unwrap(),
-        json!([])
-    );
-    assert!(cli(root, None, &["project", "status", id], Value::Null)
-        .await
-        .is_err());
-    assert_eq!(
-        cli(
-            root,
-            Some(id),
-            &["message", "list", "--all-tenants"],
-            Value::Null
-        )
-        .await
-        .unwrap(),
-        messages
-    );
-    assert_eq!(
-        project(root, "messages", "other", Value::Null).await,
-        json!([])
-    );
-    assert_eq!(inbox[0]["body"], "handoff");
-    let cursor = inbox[0]["id"].to_string();
-    for flags in [&["--tenant", "personal"][..], &["--after", &cursor]] {
-        let args = [&["message", "list"][..], flags].concat();
-        assert_eq!(
-            cli(root, Some(id), &args, Value::Null).await.unwrap(),
-            json!([])
-        );
-    }
-    assert!(cli(
-        root,
-        Some(id),
-        &["message", "send", "designer", "bad", "--tenant", "personal"],
-        Value::Null
-    )
-    .await
-    .is_err());
-    let personal: i64 = sqlx::query_scalar("SELECT count(*) FROM visible_sessions('personal')")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(personal, 0);
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM visible_sessions('testament')")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(count, 2);
-    assert!(!root.join("game/injected").exists());
-    project(root, "interrupt", id, Value::Null).await;
-    assert_eq!(wait_for(root, id, true).await["state"], "dead");
-    let after = project(root, "list", "game", Value::Null).await;
-    assert_eq!(&after["sessions"][0]["phase_id"], phase);
-    assert_eq!(after["assignments"][0]["status"], "in_progress");
-    let velocity = ["project", "velocity", "game"];
-    let pace = cli(root, Some(id), &velocity, Value::Null).await.unwrap();
-    assert_eq!(pace["engine"]["ready"], 0);
-    assert_eq!(pace["engine"]["completed"], 0);
-    assert_eq!(
-        cli(root, None, &velocity, Value::Null).await.unwrap(),
-        json!({})
-    );
-    assert_eq!(
-        project(root, "velocity", "other", Value::Null).await,
-        json!({})
-    );
+    assert!(err.contains("leaf"), "{err}");
 
-    // Both fixture shells have exited. Seed a pending retry for another role.
-    sqlx::query("UPDATE plan_phases SET status='pending',assigned_role='designer' WHERE id=$1")
-        .bind(Uuid::parse_str(phase.as_str().unwrap()).unwrap())
-        .execute(&pool)
-        .await
-        .unwrap();
-    let mut retry = task("codex", "designer");
-    retry["phase_id"] = phase.clone();
-    let retried = project(root, "launch", "game", retry).await;
-    let retry_id = retried["id"].as_str().unwrap();
-    wait_for(root, retry_id, false).await;
-    cli(
+    // 1. Dispatch clean worker in `personal` tenant -> isolated worktree, commit, clean exit.
+    let dispatched = plan_cli(
         root,
-        Some(retry_id),
-        &["plan", "phase", "set", "1", "completed", "--json"],
+        &coord_str,
+        &[
+            "dispatch",
+            clean_id,
+            "--agent",
+            "claude",
+            "--instructions",
+            "MODE_COMMIT_CLEAN",
+        ],
         Value::Null,
     )
     .await
     .unwrap();
-    let live = project(root, "velocity", "game", Value::Null).await;
-    assert_eq!(live["engine"]["completed"], 0);
-    assert!(live.get("designer").is_none());
-    project(root, "interrupt", retry_id, Value::Null).await;
-    wait_for(root, retry_id, true).await;
-    sqlx::query(
-        "UPDATE pty_sessions SET ended_at=created_at+interval '10 minutes' WHERE id IN ($1,$2)",
+    let clean_pty = dispatched["pty_id"].as_str().unwrap();
+    let clean_ws_id: Uuid = dispatched["workspace_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let clean_branch = dispatched["branch_name"].as_str().unwrap();
+    assert!(clean_branch.starts_with("sulion/plan/"), "{clean_branch}");
+    assert_eq!(dispatched["role"], "implementer");
+
+    let status = wait_for_worker(root, &coord_str, clean_pty, true).await;
+    assert_eq!(
+        status["session"]["exit_code"],
+        0,
+        "worker stderr: {:?}",
+        std::fs::read_to_string(root.join(format!("{clean_pty}.err")))
+    );
+    assert_eq!(status["session"]["node_id"], clean_id);
+    assert_eq!(status["session"]["workspace_id"], clean_ws_id.to_string());
+    assert_eq!(status["session"]["branch_name"], clean_branch);
+
+    // Worker ran inside the isolated worktree (not canonical checkout) and saw inherited boundary.
+    let worker_pwd = std::fs::read_to_string(root.join(format!("worker-{clean_pty}.pwd")))
+        .unwrap()
+        .trim()
+        .to_string();
+    assert_ne!(Path::new(&worker_pwd), repo_dir);
+    assert!(Path::new(&worker_pwd).is_dir());
+    assert!(!repo_dir.join("feature.txt").exists());
+
+    let worker_node: Value = serde_json::from_slice(
+        &std::fs::read(root.join(format!("worker-{clean_pty}.node.json"))).unwrap(),
     )
-    .bind(Uuid::parse_str(id).unwrap())
-    .bind(Uuid::parse_str(retry_id).unwrap())
+    .unwrap();
+    assert_eq!(worker_node["id"], clean_id);
+    assert_eq!(worker_node["state"], "in_progress");
+    assert_eq!(
+        worker_node["ancestors"][0]["entries"][0]["text"],
+        "Keep commits small and clean"
+    );
+
+    // `workers` lists the worker and `worker status` exposes timeline operations/turns.
+    let workers = plan_cli(
+        root,
+        &coord_str,
+        &["workers", "--root", root_id],
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    assert!(workers
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w["pty_id"] == clean_pty && w["node_id"] == clean_id));
+
+    let clean_session_uuid: Uuid = status["session"]["session_uuid"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO timeline_turns \
+            (session_uuid, turn_id, turn_ord, preview, start_timestamp, end_timestamp, \
+             duration_ms, event_count, operation_count, thinking_count, markdown) \
+         VALUES ($1, 1, 1, 'Add feature', NOW(), NOW(), 0, 1, 1, 0, '')",
+    )
+    .bind(clean_session_uuid)
     .execute(&pool)
     .await
     .unwrap();
-    let pace = project(root, "velocity", "game", Value::Null).await;
-    assert_eq!(pace["engine"]["completed"], 0);
-    assert_eq!(pace["engine"]["busy_seconds"].as_f64(), Some(600.0));
-    assert_eq!(pace["designer"]["completed"], 1);
-    assert_eq!(
-        pace["designer"]["completed_per_busy_hour"].as_f64(),
-        Some(6.0)
-    );
-    check_window(&pool, root, id).await;
-    server.abort();
-    client.abort();
-}
+    sqlx::query(
+        "INSERT INTO timeline_operations \
+            (session_uuid, turn_id, operation_ord, pair_id, name, input, is_error) \
+         VALUES ($1, 1, 1, 'op-1', 'bash', $2, false)",
+    )
+    .bind(clean_session_uuid)
+    .bind(json!({"cmd": "cargo test"}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let rich_status = plan_cli(
+        root,
+        &coord_str,
+        &["worker", "status", clean_pty],
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rich_status["operations"][0]["command"], "cargo test");
+    assert_eq!(rich_status["latest_turn"]["preview"], "Add feature");
 
-async fn check_vision(root: &Path, id: &str) {
-    let run = |args, input| cli(root, Some(id), args, input);
-    let read = ["project", "vision", "game"];
-    let initial = run(&read, Value::Null).await.unwrap();
-    assert_eq!(initial["revision"], 0);
-    assert!(initial["body"].is_null());
-    let create = ["project", "vision", "game", "set", "--revision", "0"];
-    assert!(run(&create, json!("   ")).await.is_err());
-    assert!(run(
-        &["project", "vision", "game", "review", "--revision", "0"],
-        json!("Keep")
-    )
-    .await
-    .is_err());
-    let first = "# Direction\nChoose a route.\n";
-    assert_eq!(run(&create, json!(first)).await.unwrap()["revision"], 1);
-    let current = project(root, "vision", "game", Value::Null).await;
-    assert_eq!(current["author_id"], id);
-    assert_eq!(current["body"], first);
-    assert!(current["last_review_at"].is_null());
-    assert!(run(&create, json!("Stale"))
-        .await
-        .unwrap_err()
-        .contains("stale vision revision"));
-    let review = ["project", "vision", "game", "review", "--revision", "1"];
-    let (a, b) = tokio::join!(run(&review, json!("Hold A")), run(&review, json!("Hold B")));
-    assert_ne!(a.is_ok(), b.is_ok());
-    let kept = run(&read, Value::Null).await.unwrap();
-    assert_eq!(kept["revision"], 2);
-    assert_eq!(kept["body"], first);
-    assert!(kept["last_review_at"].is_string());
-    run(
-        &[
-            "project",
-            "vision",
-            "game",
-            "set",
-            "--revision",
-            "2",
-            "--review",
-            "Change after play",
-        ],
-        json!("New direction"),
+    // Integrate merges worktree branch cleanly into `main`, marks node `done`, and auto-cleans worktree.
+    let integrated = plan_cli(
+        root,
+        &coord_str,
+        &["integrate", clean_id, "--note", "Clean merge"],
+        Value::Null,
     )
     .await
     .unwrap();
-    run(
-        &["project", "vision", "game", "set", "--revision", "3"],
-        json!("Clarified"),
-    )
-    .await
-    .unwrap();
-    let history = run(&["project", "vision", "game", "history"], Value::Null)
+    assert_eq!(integrated["node_id"], clean_id);
+    assert_eq!(integrated["merged_branch"], clean_branch);
+    assert_eq!(integrated["target_branch"], "main");
+    assert_eq!(integrated["workspace_deleted"], true);
+    assert_eq!(integrated["node_state"], "done");
+    assert!(repo_dir.join("feature.txt").is_file());
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.join("feature.txt")).unwrap(),
+        "shipped from worker\n"
+    );
+    assert!(
+        !Path::new(&worker_pwd).exists(),
+        "integrated worktree directory must be auto-cleaned"
+    );
+    let clean_ws_state: String = sqlx::query_scalar("SELECT state FROM workspaces WHERE id = $1")
+        .bind(clean_ws_id)
+        .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(history.as_array().unwrap().len(), 4);
-    assert_eq!(history[0]["body"], "Clarified");
-    assert_eq!(history[0]["first_published_at"], history[3]["created_at"]);
-    assert_eq!(history[0]["last_review_at"], history[1]["created_at"]);
-    assert_eq!(history[1]["review"], "Change after play");
-    assert_eq!(history[3]["body"], first);
-    assert_eq!(
-        cli(root, None, &read, Value::Null).await.unwrap()["revision"],
-        0
-    );
-    assert_eq!(
-        project(root, "vision", "other", Value::Null).await["revision"],
-        0
-    );
-    assert_eq!(
-        cli(
-            root,
-            None,
-            &["project", "--all-tenants", "vision", "game"],
-            Value::Null
-        )
-        .await
-        .unwrap(),
-        json!([history[0]])
-    );
-    assert!(run(
-        &[
-            "project",
-            "--tenant",
-            "personal",
-            "vision",
-            "game",
-            "set",
-            "--revision",
-            "0"
-        ],
-        json!("Wrong tenant")
-    )
-    .await
-    .is_err());
-    assert!(run(
-        &["project", "vision", "other", "set", "--revision", "0"],
-        json!("Wrong repo")
-    )
-    .await
-    .is_err());
-    assert!(cli(root, None, &create, json!("No session")).await.is_err());
-}
+    assert_eq!(clean_ws_state, "deleted");
 
-async fn check_window(pool: &sulion::db::Pool, root: &Path, id: &str) {
-    // The oldest attempt crosses the cutoff and falls outside the default 50.
-    sqlx::query(
-        "WITH seed AS (
-           SELECT gen_random_uuid() AS id, n FROM generate_series(0,52) n
-         ), owners AS (
-           INSERT INTO session_owners(id, tenant_id, project_role)
-           SELECT id,'testament','maintainer' FROM seed RETURNING id
-         )
-         INSERT INTO pty_sessions(id,repo,state,working_dir,created_at,ended_at)
-         SELECT id,'game','dead','/tmp',
-                now()-CASE n WHEN 0 THEN interval '9 hours' WHEN 1 THEN interval '10 hours'
-                      ELSE n*interval '1 minute' END,
-                now()-CASE n WHEN 0 THEN interval '7 hours' WHEN 1 THEN interval '9 hours'
-                      ELSE n*interval '1 minute'-interval '10 seconds' END
-         FROM seed JOIN owners USING(id)",
+    // 2. Live worker: refuse double-dispatch & refuse integrate while live, then interrupt + reap 0-commit worktree.
+    let sleep_dispatch = plan_cli(
+        root,
+        &coord_str,
+        &[
+            "dispatch",
+            sleep_id,
+            "--agent",
+            "codex",
+            "--instructions",
+            "MODE_SLEEP",
+        ],
+        Value::Null,
     )
-    .execute(pool)
     .await
     .unwrap();
-    let window = ["project", "velocity", "game", "--hours", "8"];
-    let data = cli(root, Some(id), &window, Value::Null).await.unwrap();
-    let seconds = data["maintainer"]["session_seconds"].as_f64().unwrap();
-    assert!((seconds - 4110.0).abs() < 5.0, "{seconds}");
-    assert_eq!(data["maintainer"]["completed"], 0);
-    assert_eq!(data["maintainer"]["busy_seconds"], 0.0);
+    let sleep_pty = sleep_dispatch["pty_id"].as_str().unwrap();
+    let sleep_ws_id: Uuid = sleep_dispatch["workspace_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let live_status = wait_for_worker(root, &coord_str, sleep_pty, false).await;
     assert_eq!(
-        cli(root, None, &window, Value::Null).await.unwrap(),
-        json!({})
+        live_status["session"]["state"],
+        "live",
+        "sleep worker stderr: {:?}",
+        std::fs::read_to_string(root.join(format!("{sleep_pty}.err")))
     );
-    assert!(cli(
+
+    // Double-dispatching while claimed must fail.
+    assert!(plan_cli(
         root,
-        Some(id),
-        &["project", "velocity", "game", "--hours", "0"],
-        Value::Null
+        &coord_str,
+        &["dispatch", sleep_id, "--agent", "codex"],
+        Value::Null,
     )
     .await
     .is_err());
+
+    // Integrating while worker PTY is live must fail.
+    let live_int_err = plan_cli(root, &coord_str, &["integrate", sleep_id], Value::Null)
+        .await
+        .unwrap_err();
+    assert!(live_int_err.contains("still live"), "{live_int_err}");
+
+    // Interrupt stops the worker; its idle 0-commit worktree is then reaped by sweep_plan_worktrees_once.
+    plan_cli(
+        root,
+        &coord_str,
+        &["worker", "interrupt", sleep_pty],
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    wait_for_worker(root, &coord_str, sleep_pty, true).await;
+    let reaped_empty = runtime
+        .workspace_state()
+        .sweep_plan_worktrees_once()
+        .await
+        .unwrap();
+    assert_eq!(reaped_empty, 1);
+    let sleep_ws_state: String = sqlx::query_scalar("SELECT state FROM workspaces WHERE id = $1")
+        .bind(sleep_ws_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(sleep_ws_state, "deleted");
+
+    // 3. Conflict-abort: worker commits conflicting edit to shared.txt while main also edits shared.txt.
+    let conflict_dispatch = plan_cli(
+        root,
+        &coord_str,
+        &[
+            "dispatch",
+            conflict_id,
+            "--agent",
+            "claude",
+            "--instructions",
+            "MODE_COMMIT_CONFLICT",
+        ],
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    let conflict_pty = conflict_dispatch["pty_id"].as_str().unwrap();
+    let conflict_ws_id: Uuid = conflict_dispatch["workspace_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let conflict_status = wait_for_worker(root, &coord_str, conflict_pty, true).await;
+    assert_eq!(conflict_status["session"]["exit_code"], 0);
+    let conflict_pwd = std::fs::read_to_string(root.join(format!("worker-{conflict_pty}.pwd")))
+        .unwrap()
+        .trim()
+        .to_string();
+
+    // Commit a conflicting edit on canonical `main`.
+    std::fs::write(repo_dir.join("shared.txt"), "main-side conflict\n").unwrap();
+    run_git(&repo_dir, &["add", "shared.txt"]);
+    run_git(&repo_dir, &["commit", "-m", "main: conflict edit"]);
+
+    let conflict_err = plan_cli(root, &coord_str, &["integrate", conflict_id], Value::Null)
+        .await
+        .unwrap_err();
+    assert!(conflict_err.contains("merge conflict"), "{conflict_err}");
+
+    // Canonical checkout must be clean (merge aborted cleanly, no MERGE_HEAD).
+    assert_eq!(run_git(&repo_dir, &["status", "--porcelain"]), "");
+    assert!(!repo_dir.join(".git/MERGE_HEAD").exists());
+    assert_eq!(
+        std::fs::read_to_string(repo_dir.join("shared.txt")).unwrap(),
+        "main-side conflict\n"
+    );
+
+    // Conflict node remains in_progress (NOT done) and its unmerged worktree is preserved!
+    let conflict_node = plan_cli(root, &coord_str, &["show", conflict_id], Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(conflict_node["state"], "in_progress");
+    assert!(Path::new(&conflict_pwd).is_dir());
+
+    // `sweep_plan_worktrees_once` MUST preserve active worktrees that have unmerged commits!
+    let swept_unmerged = runtime
+        .workspace_state()
+        .sweep_plan_worktrees_once()
+        .await
+        .unwrap();
+    assert_eq!(swept_unmerged, 0, "unmerged worktree must be preserved");
+    assert!(Path::new(&conflict_pwd).is_dir());
+    let conflict_ws_state: String =
+        sqlx::query_scalar("SELECT state FROM workspaces WHERE id = $1")
+            .bind(conflict_ws_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(conflict_ws_state, "active");
+
+    // 4. Canceled node's worktree (even with unmerged commits!) IS reaped by `sweep_plan_worktrees_once`,
+    //    while the active conflict worktree stays preserved.
+    let cancel_dispatch = plan_cli(
+        root,
+        &coord_str,
+        &[
+            "dispatch",
+            cancel_id,
+            "--agent",
+            "claude",
+            "--instructions",
+            "MODE_COMMIT_CANCEL",
+        ],
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    let cancel_pty = cancel_dispatch["pty_id"].as_str().unwrap();
+    let cancel_ws_id: Uuid = cancel_dispatch["workspace_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let cancel_status = wait_for_worker(root, &coord_str, cancel_pty, true).await;
+    assert_eq!(cancel_status["session"]["exit_code"], 0);
+    let cancel_pwd = std::fs::read_to_string(root.join(format!("worker-{cancel_pty}.pwd")))
+        .unwrap()
+        .trim()
+        .to_string();
+    assert!(Path::new(&cancel_pwd).is_dir());
+
+    // Before canceling, both unmerged worktrees are preserved.
+    assert_eq!(
+        runtime
+            .workspace_state()
+            .sweep_plan_worktrees_once()
+            .await
+            .unwrap(),
+        0
+    );
+
+    // Cancel the node -> sweep reaps ONLY the canceled node's worktree.
+    plan_cli(
+        root,
+        &coord_str,
+        &["edit", cancel_id, "--state", "canceled"],
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    let swept_canceled = runtime
+        .workspace_state()
+        .sweep_plan_worktrees_once()
+        .await
+        .unwrap();
+    assert_eq!(swept_canceled, 1);
+    assert!(!Path::new(&cancel_pwd).exists());
+    let cancel_ws_state: String = sqlx::query_scalar("SELECT state FROM workspaces WHERE id = $1")
+        .bind(cancel_ws_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(cancel_ws_state, "deleted");
+
+    // Conflict worktree is STILL preserved!
+    assert!(Path::new(&conflict_pwd).is_dir());
+    let conflict_ws_still: String =
+        sqlx::query_scalar("SELECT state FROM workspaces WHERE id = $1")
+            .bind(conflict_ws_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(conflict_ws_still, "active");
+
+    server.abort();
+    client.abort();
 }

@@ -366,27 +366,13 @@ async fn titan_v2_phase1_regression_harness() {
     .await;
     let bridged_plan_id = Uuid::new_v4();
     let bridged_phase_id = Uuid::new_v4();
-    let bridged_authoring = json!({
-        "technical_details": "Cluster network hardening.",
-        "entries": [],
-        "phases": {
-            bridged_phase_id.to_string(): {
-                "implementation": "Enforce egress allowlist on Kubernetes worker subnets.",
-                "acceptance": "Only approved upstream endpoints are reachable.",
-                "basis": [],
-                "depends_on": [],
-                "evidence": [],
-                "successors": []
-            }
-        }
-    });
     sqlx::query(
-        "INSERT INTO plans (id, root_plan_id, repo_name, title, summary, authoring, \
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, state, \
              created_by_pty_id, created_by_agent_session_uuid, created_at, updated_at) \
-         VALUES ($1, $1, 'sulion', 'Cluster hardening', 'Network controls', $2, $3, $4, $5, $6)",
+         VALUES ($1, 'sulion', NULL, 1, 'Cluster hardening', 'Network controls', 'done', \
+                 $2, $3, $4, $5)",
     )
     .bind(bridged_plan_id)
-    .bind(bridged_authoring)
     .bind(plan_bridged_pty)
     .bind(plan_bridged_session)
     .bind(bridged_t0)
@@ -395,8 +381,10 @@ async fn titan_v2_phase1_regression_harness() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_phases (id, plan_id, position, title, description, status, created_at, updated_at) \
-         VALUES ($1, $2, 1, 'Worker network policy', 'Lock down cluster routing', 'completed', $3, $4)",
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, acceptance, state, created_at, updated_at) \
+         VALUES ($1, 'sulion', $2, 1, 'Worker network policy', \
+                 'Lock down cluster routing. Enforce egress allowlist on Kubernetes worker subnets.', \
+                 'Only approved upstream endpoints are reachable.', 'done', $3, $4)",
     )
     .bind(bridged_phase_id)
     .bind(bridged_plan_id)
@@ -406,10 +394,10 @@ async fn titan_v2_phase1_regression_harness() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_attachments (id, plan_id, pty_session_id, agent_session_uuid, attached_at, detached_at) \
+        "INSERT INTO plan_attachments (id, node_id, pty_session_id, agent_session_uuid, attached_at, detached_at) \
          VALUES (gen_random_uuid(), $1, $2, $3, $4, $5)",
     )
-    .bind(bridged_plan_id)
+    .bind(bridged_phase_id)
     .bind(plan_bridged_pty)
     .bind(plan_bridged_session)
     .bind(bridged_t0)
@@ -418,10 +406,10 @@ async fn titan_v2_phase1_regression_harness() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_events (plan_id, phase_id, event_type, actor_kind, agent_session_uuid, to_status, created_at) \
-         VALUES ($1, NULL, 'plan_created', 'agent', $3, 'active', $4), \
-                ($1, $2, 'phase_status_changed', 'agent', $3, 'in_progress', $4), \
-                ($1, $2, 'phase_status_changed', 'agent', $3, 'completed', $5)",
+        "INSERT INTO plan_events (node_id, event_type, actor_kind, agent_session_uuid, to_state, created_at) \
+         VALUES ($1, 'node_created', 'agent', $3, 'in_progress', $4), \
+                ($2, 'node_state_changed', 'agent', $3, 'in_progress', $4), \
+                ($2, 'node_state_changed', 'agent', $3, 'done', $5)",
     )
     .bind(bridged_plan_id)
     .bind(bridged_phase_id)
@@ -435,9 +423,9 @@ async fn titan_v2_phase1_regression_harness() {
     // Sibling branch under bridged_plan_id for 1-hop provenance verification on the harness.
     let bridged_branch_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO plans (id, root_plan_id, parent_plan_id, depth, repo_name, title, summary, status, \
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, state, \
              created_by_pty_id, created_by_agent_session_uuid, created_at, updated_at) \
-         VALUES ($1, $2, $2, 1, 'sulion', 'DNS resolver follow-up', 'Sibling branch', 'active', $3, $4, $5, $5)",
+         VALUES ($1, 'sulion', $2, 2, 'DNS resolver follow-up', 'Sibling branch', 'in_progress', $3, $4, $5, $5)",
     )
     .bind(bridged_branch_id)
     .bind(bridged_plan_id)
@@ -879,8 +867,8 @@ async fn cross_tenant_plan_context_never_leaks_across_tenants() {
     let foreign_plan = Uuid::new_v4();
     let foreign_phase = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO plans (id, root_plan_id, repo_name, title, status, created_by_pty_id, created_at) \
-         VALUES ($1, $1, 'sulion', 'SECRET_SULION_TENANT_PLAN', 'active', $2, $3)",
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, state, owner_id, created_by_pty_id, created_at) \
+         VALUES ($1, 'sulion', NULL, 1, 'SECRET_SULION_TENANT_PLAN', 'in_progress', $2, $2, $3)",
     )
     .bind(foreign_plan)
     .bind(sulion_pty)
@@ -889,19 +877,20 @@ async fn cross_tenant_plan_context_never_leaks_across_tenants() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_phases (id, plan_id, position, title, status, created_at) \
-         VALUES ($1, $2, 1, 'SECRET_SULION_PHASE', 'in_progress', $3)",
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, state, owner_id, created_at) \
+         VALUES ($1, 'sulion', $2, 1, 'SECRET_SULION_PHASE', 'in_progress', $3, $4)",
     )
     .bind(foreign_phase)
     .bind(foreign_plan)
+    .bind(sulion_pty)
     .bind(t0)
     .execute(&pool)
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_events (plan_id, phase_id, event_type, actor_kind, pty_session_id, agent_session_uuid, to_status, created_at) \
-         VALUES ($1, NULL, 'plan_created', 'agent', $3, $4, 'active', $5), \
-                ($1, $2, 'phase_status_changed', 'agent', $3, $4, 'in_progress', $5)",
+        "INSERT INTO plan_events (node_id, event_type, actor_kind, pty_session_id, agent_session_uuid, to_state, created_at) \
+         VALUES ($1, 'node_created', 'agent', $3, $4, 'in_progress', $5), \
+                ($2, 'node_state_changed', 'agent', $3, $4, 'in_progress', $5)",
     )
     .bind(foreign_plan)
     .bind(foreign_phase)
@@ -912,7 +901,7 @@ async fn cross_tenant_plan_context_never_leaks_across_tenants() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_attachments (id, plan_id, pty_session_id, agent_session_uuid, attached_at) \
+        "INSERT INTO plan_attachments (id, node_id, pty_session_id, agent_session_uuid, attached_at) \
          VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(Uuid::new_v4())
@@ -945,8 +934,8 @@ async fn cross_tenant_plan_context_never_leaks_across_tenants() {
     let own_plan = Uuid::new_v4();
     let own_phase = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO plans (id, root_plan_id, repo_name, title, status, created_by_pty_id, created_at) \
-         VALUES ($1, $1, 'sulion', 'OWN_PERSONAL_PLAN', 'active', $2, $3)",
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, state, created_by_pty_id, created_at) \
+         VALUES ($1, 'sulion', NULL, 2, 'OWN_PERSONAL_PLAN', 'in_progress', $2, $3)",
     )
     .bind(own_plan)
     .bind(own_pty)
@@ -955,8 +944,8 @@ async fn cross_tenant_plan_context_never_leaks_across_tenants() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_phases (id, plan_id, position, title, status, created_at) \
-         VALUES ($1, $2, 1, 'OWN_PERSONAL_PHASE', 'in_progress', $3)",
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, state, created_at) \
+         VALUES ($1, 'sulion', $2, 1, 'OWN_PERSONAL_PHASE', 'in_progress', $3)",
     )
     .bind(own_phase)
     .bind(own_plan)
@@ -965,9 +954,9 @@ async fn cross_tenant_plan_context_never_leaks_across_tenants() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_events (plan_id, phase_id, event_type, actor_kind, pty_session_id, agent_session_uuid, to_status, created_at) \
-         VALUES ($1, NULL, 'plan_created', 'agent', $3, $4, 'active', $5), \
-                ($1, $2, 'phase_status_changed', 'agent', $3, $4, 'in_progress', $5)",
+        "INSERT INTO plan_events (node_id, event_type, actor_kind, pty_session_id, agent_session_uuid, to_state, created_at) \
+         VALUES ($1, 'node_created', 'agent', $3, $4, 'in_progress', $5), \
+                ($2, 'node_state_changed', 'agent', $3, $4, 'in_progress', $5)",
     )
     .bind(own_plan)
     .bind(own_phase)
@@ -978,7 +967,7 @@ async fn cross_tenant_plan_context_never_leaks_across_tenants() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_attachments (id, plan_id, pty_session_id, agent_session_uuid, attached_at) \
+        "INSERT INTO plan_attachments (id, node_id, pty_session_id, agent_session_uuid, attached_at) \
          VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(Uuid::new_v4())

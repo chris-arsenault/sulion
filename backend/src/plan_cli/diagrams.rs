@@ -1,18 +1,11 @@
-use super::{
-    call, reject_unknown_options, reminder, take_option, take_uuid_option, ControlRequest,
-};
-use crate::plans::{
-    diagrams::{Diagram, DiagramPhaseLink},
-    DirectEdit, PlanEdit,
-};
-use anyhow::{anyhow, bail, ensure, Context};
+use anyhow::{anyhow, ensure, Context};
 use serde_json::Value;
 
-async fn data(request: ControlRequest) -> anyhow::Result<Value> {
-    let response = call(request).await?;
-    ensure!(response.ok, "{}", response.error.unwrap_or_default());
-    response.data.context("control service returned no data")
-}
+use super::{
+    call_data, reject_unknown_options, reminder, resolve_node_ref, take_option, CliError,
+    ControlRequest,
+};
+use crate::plans::diagrams::Diagram;
 
 fn registration(path: &str) -> anyhow::Result<Diagram> {
     let bytes = if path == "-" {
@@ -40,94 +33,102 @@ fn select(diagrams: &[Diagram], name: &str) -> anyhow::Result<Diagram> {
     Ok(diagram.clone())
 }
 
-fn phase_link(value: &str, diagram: &Diagram, plan: &Value) -> anyhow::Result<DiagramPhaseLink> {
-    let (number, url) = value.split_once('=').context("expected PHASE=OBJECT_URL")?;
-    let number = number.parse::<i32>()?;
-    let phase = plan["phases"]
-        .as_array()
-        .context("missing phase list")?
-        .iter()
-        .find(|phase| phase["position"].as_i64() == Some(i64::from(number)))
-        .ok_or_else(|| anyhow!("phase {number} not found"))?;
-    let object_id = url
-        .strip_prefix(&format!("{}&item=", diagram.url()))
-        .context("expected an object link from this Arconis room")?;
-    Ok(DiagramPhaseLink {
-        phase_id: serde_json::from_value(phase["id"].clone())?,
-        object_id: object_id.to_owned(),
-    })
+fn extract_object_id(raw: &str, diagram: &Diagram) -> String {
+    let trimmed = raw.trim();
+    if let Some(id) = trimmed.strip_prefix(&format!("{}&item=", diagram.url())) {
+        id.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
 }
 
-pub(super) async fn run(mut args: Vec<String>, json: bool) -> anyhow::Result<i32> {
+pub(super) async fn run(mut args: Vec<String>, json: bool) -> Result<i32, CliError> {
     match args.as_slice() {
         [action] if action == "list" => {
-            let result = data(ControlRequest::PlanDiagramList).await?;
+            let result = call_data(ControlRequest::PlanDiagramList).await?;
             reminder::print_attached(json).await;
             if json {
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&result)
+                        .map_err(|e| CliError::Service(e.into()))?
+                );
             } else {
-                for diagram in serde_json::from_value::<Vec<Diagram>>(result["diagrams"].clone())? {
-                    println!("{}  {}", diagram.title, diagram.url());
+                let diagrams: Vec<Diagram> = serde_json::from_value(result["diagrams"].clone())
+                    .map_err(|e| CliError::Service(e.into()))?;
+                if diagrams.is_empty() {
+                    println!("No diagrams registered.");
+                } else {
+                    for diagram in diagrams {
+                        println!("{}  {}", diagram.title, diagram.url());
+                    }
                 }
             }
             return Ok(0);
         }
         [action, path] if action == "register" => {
-            let result = data(ControlRequest::PlanDiagramRegister {
-                diagram: registration(path)?,
-            })
-            .await?;
+            let diagram = registration(path).map_err(CliError::Usage)?;
+            let result = call_data(ControlRequest::PlanDiagramRegister { diagram }).await?;
             reminder::print_attached(json).await;
             if json {
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&result)
+                        .map_err(|e| CliError::Service(e.into()))?
+                );
             } else {
-                let diagram: Diagram = serde_json::from_value(result["diagram"].clone())?;
+                let diagram: Diagram = serde_json::from_value(result["diagram"].clone())
+                    .map_err(|e| CliError::Service(e.into()))?;
                 println!("Registered {}  {}", diagram.title, diagram.url());
             }
             return Ok(0);
         }
         [action, ..] if action == "attach" || action == "detach" => {}
         _ => {
-            bail!("expected diagram list, register, attach or detach; see sulion plan help diagram")
+            return Err(CliError::Usage(anyhow!(
+                "expected diagram list, register, attach or detach; see sulion plan help diagram"
+            )));
         }
     }
+
     let attach = args.remove(0) == "attach";
-    let plan_id = take_uuid_option(&mut args, "--plan")?;
-    let mut links = Vec::new();
-    if attach {
-        while let Some(link) = take_option(&mut args, "--link")? {
-            links.push(link);
-        }
-    }
+    let node_id = match take_option(&mut args, "--node").map_err(CliError::Usage)? {
+        Some(raw) => Some(resolve_node_ref(&raw).await?),
+        None => None,
+    };
+    let object_arg = take_option(&mut args, "--object").map_err(CliError::Usage)?;
     let (name, remaining) = args
         .split_first()
-        .context("diagram title or room URL required")?;
-    reject_unknown_options(remaining)?;
-    let registry = data(ControlRequest::PlanDiagramList).await?;
-    let diagrams: Vec<Diagram> = serde_json::from_value(registry["diagrams"].clone())?;
-    let diagram = select(&diagrams, name)?;
-    let plan = data(ControlRequest::PlanShow { plan_id }).await?;
-    let workspace_id = diagram.workspace_id;
-    let operation = if attach {
-        let phase_links = links
-            .iter()
-            .map(|link| phase_link(link, &diagram, &plan))
-            .collect::<anyhow::Result<_>>()?;
-        PlanEdit::AttachDiagram {
-            workspace_id,
-            phase_links,
+        .context("diagram title or room URL required")
+        .map_err(CliError::Usage)?;
+    reject_unknown_options(remaining).map_err(CliError::Usage)?;
+
+    let registry = call_data(ControlRequest::PlanDiagramList).await?;
+    let diagrams: Vec<Diagram> = serde_json::from_value(registry["diagrams"].clone())
+        .map_err(|e| CliError::Service(e.into()))?;
+    let diagram = select(&diagrams, name).map_err(CliError::Service)?;
+
+    let request = if attach {
+        let object_id = object_arg
+            .as_deref()
+            .map(|raw| extract_object_id(raw, &diagram))
+            .unwrap_or_default();
+        ControlRequest::PlanDiagramAttach {
+            node_id,
+            workspace_id: diagram.workspace_id,
+            object_id,
         }
     } else {
-        PlanEdit::DetachDiagram { workspace_id }
+        let object_id = object_arg
+            .as_deref()
+            .map(|raw| extract_object_id(raw, &diagram));
+        ControlRequest::PlanDiagramDetach {
+            node_id,
+            workspace_id: diagram.workspace_id,
+            object_id,
+        }
     };
-    // Pin both the plan and its authored state while translating displayed phase numbers.
-    let request = ControlRequest::PlanEdit {
-        plan_id: Some(serde_json::from_value(plan["id"].clone())?),
-        input: Box::new(DirectEdit {
-            operation,
-            reason: None,
-            revision: plan["authoring"]["revision"].as_i64(),
-        }),
-    };
-    reminder::run(request, json, false).await
+    reminder::run(request, json, false)
+        .await
+        .map_err(CliError::Service)
 }

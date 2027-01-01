@@ -31,6 +31,7 @@ mod data_sets;
 mod host;
 mod maintenance;
 mod messages;
+mod plan_worker;
 mod requests;
 mod uploads;
 
@@ -347,7 +348,83 @@ impl NodeRuntime {
             });
         }
 
-        let workspace = if let Some(id) = request.existing_workspace_id {
+        let plan_node_id = plan_worker::plan_node_id(&request);
+        let created_plan_worktree = request.existing_workspace_id.is_none()
+            && request.workspace_mode == "isolated"
+            && plan_node_id.is_some();
+
+        let workspace = self
+            .resolve_session_workspace(&request, &repo_root, plan_node_id)
+            .await?;
+
+        let spawn_result: Result<PtyMetadata, RuntimeError> = async {
+            let working_dir = match request.working_dir {
+                Some(relative) if request.workspace_mode == "main" => {
+                    let (path, _) = crate::workspace::resolve_in_repo(&workspace.path, &relative)
+                        .map_err(|error| RuntimeError::BadRequest(error.to_string()))?;
+                    if !path.is_dir() {
+                        return Err(RuntimeError::BadRequest(
+                            "working directory does not exist".into(),
+                        ));
+                    }
+                    path
+                }
+                Some(_) => {
+                    return Err(RuntimeError::BadRequest(
+                        "working_dir is supported only for the main workspace".into(),
+                    ))
+                }
+                None => workspace.path.clone(),
+            };
+            let (shell, args, initial_agent) =
+                self.resolve_launch(request.session_id, &request.launch)?;
+            let meta_repo = request.meta_repo.map(|group| PtyMetaRepoMetadata {
+                id: group.id,
+                name: group.name,
+            });
+            let worker_claim = plan_worker::worker_claim(&request.launch, workspace.id);
+            let metadata = self
+                .pty
+                .spawn_with_options(
+                    SpawnParams {
+                        id: Some(request.session_id),
+                        node_id: Some(self.node_id),
+                        node_boot_id: Some(self.boot_id),
+                        repo: request.repo,
+                        working_dir,
+                        workspace: Some(pty_workspace_metadata(&workspace)),
+                        meta_repo,
+                        additional_repo_roots,
+                        shell,
+                        args,
+                        cols: request.cols,
+                        rows: request.rows,
+                        initial_agent_runtime_agent: initial_agent,
+                    },
+                    true,
+                    worker_claim,
+                )
+                .await?;
+            self.workspace_state
+                .bind_created_session(workspace.id, metadata.id)
+                .await?;
+            Ok(metadata)
+        }
+        .await;
+
+        if spawn_result.is_err() && created_plan_worktree {
+            plan_worker::cleanup_failed_plan_worktree(&self.workspace_state, workspace.id).await;
+        }
+        spawn_result
+    }
+
+    async fn resolve_session_workspace(
+        &self,
+        request: &SessionCreateRequest,
+        repo_root: &Path,
+        plan_node_id: Option<Uuid>,
+    ) -> Result<WorkspaceRecord, RuntimeError> {
+        if let Some(id) = request.existing_workspace_id {
             let workspace = self.load_workspace(id).await?;
             if workspace.repo_name != request.repo || workspace.state != "active" {
                 return Err(RuntimeError::BadRequest(
@@ -362,85 +439,40 @@ impl NodeRuntime {
             .bind(self.node_id)
             .execute(&self.pool)
             .await?;
-            workspace
-        } else {
-            match request.workspace_mode.as_str() {
-                "main" => {
-                    self.workspace_state
-                        .ensure_main_workspace_owned(
-                            &request.repo,
-                            &repo_root,
-                            Some(request.allocated_workspace_id),
-                            Some(self.node_id),
-                        )
-                        .await?
-                }
-                "isolated" => {
-                    self.workspace_state
-                        .create_worktree_workspace_owned(
-                            &request.repo,
-                            request.allocated_workspace_id,
-                            Some(self.node_id),
-                        )
-                        .await?
-                }
-                _ => unreachable!("workspace mode was validated"),
-            }
-        };
-        let working_dir = match request.working_dir {
-            Some(relative) if request.workspace_mode == "main" => {
-                let (path, _) = crate::workspace::resolve_in_repo(&workspace.path, &relative)
-                    .map_err(|error| RuntimeError::BadRequest(error.to_string()))?;
-                if !path.is_dir() {
-                    return Err(RuntimeError::BadRequest(
-                        "working directory does not exist".into(),
-                    ));
-                }
-                path
-            }
-            Some(_) => {
-                return Err(RuntimeError::BadRequest(
-                    "working_dir is supported only for the main workspace".into(),
-                ))
-            }
-            None => workspace.path.clone(),
-        };
-        let (shell, args, initial_agent) =
-            self.resolve_launch(request.session_id, &request.launch)?;
-        let meta_repo = request.meta_repo.map(|group| PtyMetaRepoMetadata {
-            id: group.id,
-            name: group.name,
-        });
-        let phase = match &request.launch {
-            SessionLaunch::Project { assignment } => assignment.phase_id,
-            _ => None,
-        };
-        let metadata = self
-            .pty
-            .spawn_with_options(
-                SpawnParams {
-                    id: Some(request.session_id),
-                    node_id: Some(self.node_id),
-                    node_boot_id: Some(self.boot_id),
-                    repo: request.repo,
-                    working_dir,
-                    workspace: Some(pty_workspace_metadata(&workspace)),
-                    meta_repo,
-                    additional_repo_roots,
-                    shell,
-                    args,
-                    cols: request.cols,
-                    rows: request.rows,
-                    initial_agent_runtime_agent: initial_agent,
-                },
-                true,
-                phase,
-            )
-            .await?;
-        self.workspace_state
-            .bind_created_session(workspace.id, metadata.id)
-            .await?;
-        Ok(metadata)
+            return Ok(workspace);
+        }
+
+        match request.workspace_mode.as_str() {
+            "main" => Ok(self
+                .workspace_state
+                .ensure_main_workspace_owned(
+                    &request.repo,
+                    repo_root,
+                    Some(request.allocated_workspace_id),
+                    Some(self.node_id),
+                )
+                .await?),
+            "isolated" => match plan_node_id {
+                Some(node_id) => Ok(self
+                    .workspace_state
+                    .create_plan_worktree_owned(
+                        &request.repo,
+                        request.allocated_workspace_id,
+                        node_id,
+                        Some(self.node_id),
+                    )
+                    .await?),
+                None => Ok(self
+                    .workspace_state
+                    .create_worktree_workspace_owned(
+                        &request.repo,
+                        request.allocated_workspace_id,
+                        Some(self.node_id),
+                    )
+                    .await?),
+            },
+            _ => unreachable!("workspace mode was validated"),
+        }
     }
 
     fn resolve_launch(
@@ -449,24 +481,20 @@ impl NodeRuntime {
         launch: &SessionLaunch,
     ) -> Result<(PathBuf, Vec<String>, Option<String>), RuntimeError> {
         match launch {
-            SessionLaunch::Project { assignment } => {
-                let (agent, command) = project_command(id, assignment);
-                #[cfg(feature = "integration-tests")]
-                let command = {
-                    let dir = shell_quote(&self.repos_root);
-                    let cmd = command.replacen(
-                        &shell_quote(&crate::agent::binary_path()),
-                        &format!("{dir}/sulion"),
-                        1,
-                    );
-                    format!("export SULION_REAL_CLAUDE={dir}/fixture SULION_REAL_CODEX={dir}/fixture SULION_CODEX_SESSIONS={dir}/sessions SULION_CORRELATE_SOCK={dir}/fixture.sock SULION_RETRIEVAL_URL=http://127.0.0.1:1\n{cmd} 2>{dir}/{id}.err")
-                };
-                Ok((
-                    "/bin/bash".into(),
-                    vec!["-c".into(), command],
-                    Some(agent.as_str().into()),
-                ))
-            }
+            SessionLaunch::PlanWorker {
+                agent,
+                role,
+                instructions,
+                assignment,
+                ..
+            } => Ok(plan_worker::resolve_plan_worker_launch(
+                &self.repos_root,
+                id,
+                *agent,
+                role,
+                instructions,
+                assignment,
+            )),
             SessionLaunch::Background { .. } => {
                 unreachable!("finite launch handled by run_background")
             }
@@ -592,38 +620,6 @@ fn upgrade_launch(session: Option<&PtyMetadata>) -> SessionLaunch {
         agent: agent.as_str().into(),
         resume_session_uuid,
     }
-}
-
-fn project_command(id: Uuid, task: &crate::project::Assignment) -> (AgentType, String) {
-    use crate::project::Harness;
-    let instructions = format!("Role: {}\n{}", task.role, task.instructions);
-    let session = id.to_string();
-    let prompt = format!("{instructions}\n\nAssignment:\n{}", task.assignment);
-    let (agent, args) = match task.agent {
-        Harness::Claude => (
-            AgentType::Claude,
-            vec![
-                "--print",
-                "--model",
-                "opus",
-                "--dangerously-skip-permissions",
-                "--session-id",
-                &session,
-                "--append-system-prompt",
-                &instructions,
-                "--",
-                &task.assignment,
-            ],
-        ),
-        Harness::Codex => (
-            AgentType::Codex,
-            vec!["--yolo", "exec", "--model", "gpt-6.2-sol", "--", &prompt],
-        ),
-    };
-    (
-        agent,
-        format!("exec {} </dev/null", launcher_command(agent, &args)),
-    )
 }
 
 fn agent_launch_command(

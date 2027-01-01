@@ -1,25 +1,45 @@
-WITH hits AS (
+WITH RECURSIVE hits AS (
     SELECT hit_idx, plan_id, session_uuid, turn_id
       FROM unnest($1::INT[], $2::UUID[], $3::UUID[], $4::BIGINT[])
         AS h(hit_idx, plan_id, session_uuid, turn_id)
+), hit_anc AS (
+    SELECT h.hit_idx, h.plan_id AS src_id, n.id, n.parent_id, ARRAY[n.id] AS path
+      FROM hits h
+      JOIN visible_plan_nodes($5) n ON n.id = h.plan_id
+     WHERE h.plan_id IS NOT NULL
+    UNION ALL
+    SELECT a.hit_idx, a.src_id, p.id, p.parent_id, a.path || p.id
+      FROM hit_anc a
+      JOIN visible_plan_nodes($5) p ON p.id = a.parent_id
+     WHERE NOT (p.id = ANY(a.path))
+), hit_roots AS (
+    SELECT DISTINCT hit_idx, src_id, id AS root_id
+      FROM hit_anc
+     WHERE parent_id IS NULL
+), tree_nodes AS (
+    SELECT hr.hit_idx, hr.src_id, n.id, n.repo_name, n.title, n.state, n.updated_at, ARRAY[n.id] AS path
+      FROM hit_roots hr
+      JOIN visible_plan_nodes($5) n ON n.id = hr.root_id
+    UNION ALL
+    SELECT t.hit_idx, t.src_id, c.id, c.repo_name, c.title, c.state, c.updated_at, t.path || c.id
+      FROM tree_nodes t
+      JOIN visible_plan_nodes($5) c ON c.parent_id = t.id
+     WHERE c.state <> 'canceled'
+       AND NOT (c.id = ANY(t.path))
 ), branch_ranked AS (
-    SELECT h.hit_idx,
+    SELECT dst.hit_idx,
            'branch'::TEXT AS via,
-           dst.title || ' [' || dst.status || ']' AS label,
+           dst.title || ' [' || dst.state || ']' AS label,
            dst.id AS plan_id,
            NULL::UUID AS agent_session_uuid,
            NULL::BIGINT AS turn_id,
            NULL::TEXT AS file_path,
            ROW_NUMBER() OVER (
-               PARTITION BY h.hit_idx
+               PARTITION BY dst.hit_idx
                ORDER BY dst.updated_at DESC, dst.id
            ) AS rn
-      FROM hits h
-      JOIN visible_plans($5) src ON src.id = h.plan_id
-      JOIN visible_plans($5) dst
-        ON dst.root_plan_id = src.root_plan_id
-       AND dst.id <> src.id
-     WHERE h.plan_id IS NOT NULL
+      FROM tree_nodes dst
+     WHERE dst.id <> dst.src_id
        AND ($6::TEXT IS NULL OR dst.repo_name = $6)
        AND ($7::TIMESTAMPTZ IS NULL OR dst.updated_at >= $7)
        AND ($8::TIMESTAMPTZ IS NULL OR dst.updated_at <= $8)

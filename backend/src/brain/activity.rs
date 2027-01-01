@@ -50,7 +50,8 @@ pub struct TurnKey {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize, JsonSchema)]
 pub struct PlanEventKey {
-    pub plan_id: Uuid,
+    #[serde(alias = "plan_id")]
+    pub node_id: Uuid,
     pub event_id: i64,
 }
 
@@ -96,14 +97,14 @@ pub struct FollowupLead {
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct PlanChangeLead {
-    pub plan_id: Uuid,
+    pub node_id: Uuid,
     pub event_id: i64,
-    pub plan_title: String,
+    pub node_title: String,
     pub repository: String,
     pub event_type: String,
     pub actor_kind: String,
-    pub from_status: Option<String>,
-    pub to_status: Option<String>,
+    pub from_state: Option<String>,
+    pub to_state: Option<String>,
     pub note: Option<String>,
     pub created_at: DateTime<Utc>,
     pub reviewed: bool,
@@ -278,20 +279,25 @@ pub async fn list_leads(pool: &Pool, query: LeadsQuery) -> Result<ActivityLeads,
         .await?;
 
     let plan_changes = sqlx::query_as::<_, PlanChangeLead>(
-        "SELECT e.plan_id, e.id AS event_id, p.title AS plan_title, p.repo_name AS repository,
-                e.event_type, e.actor_kind, e.from_status, e.to_status, e.note, e.created_at,
+        "SELECT e.node_id, e.id AS event_id, n.title AS node_title, n.repo_name AS repository,
+                e.event_type, e.actor_kind, e.from_state, e.to_state, e.note, e.created_at,
                 (rp.event_id IS NOT NULL) AS reviewed
          FROM plan_events e
-         JOIN visible_plans($6) p ON p.id = e.plan_id
-         LEFT JOIN brain_reviewed_plan_events rp ON (rp.plan_id, rp.event_id) = (e.plan_id, e.id)
+         JOIN visible_plan_nodes($6) n ON n.id = e.node_id
+         LEFT JOIN brain_reviewed_plan_events rp ON (rp.node_id, rp.event_id) = (e.node_id, e.id)
          WHERE e.created_at >= $1 AND e.created_at <= $2
-           AND ($3::text IS NULL OR p.repo_name = $3)
+           AND ($3::text IS NULL OR n.repo_name = $3)
            AND (NOT $4 OR rp.event_id IS NULL)
            AND e.event_type IN (
+               'node_created', 'node_edited', 'node_state_changed', 'node_moved',
+               'entry_added', 'entry_edited', 'entry_retired', 'question_reopened',
+               'evidence_recorded', 'worker_claimed', 'plan_integrated',
                'plan_created', 'branch_created', 'authoring_changed',
                'phase_status_changed', 'plan_status_changed', 'plan_closed'
            )
-         ORDER BY (e.actor_kind = 'user' OR e.event_type = 'authoring_changed') DESC,
+         ORDER BY (e.actor_kind = 'user' OR e.event_type IN (
+                      'entry_added', 'entry_edited', 'entry_retired', 'authoring_changed'
+                  )) DESC,
                   e.created_at DESC, e.id DESC
          LIMIT $5",
     )
@@ -441,7 +447,7 @@ async fn earliest_retained_activity(pool: &Pool) -> Result<Option<DateTime<Utc>>
         "SELECT LEAST(
             (SELECT MIN(t.end_timestamp) FROM timeline_turns t JOIN visible_sessions('personal') own USING(session_uuid)
               WHERE NOT t.is_sidechain_turn),
-            (SELECT MIN(e.created_at) FROM plan_events e JOIN visible_plans('personal') p ON p.id=e.plan_id),
+            (SELECT MIN(e.created_at) FROM plan_events e JOIN visible_plan_nodes('personal') n ON n.id = e.node_id),
             (SELECT MIN(deployed_at) FROM dora_deployments)
          )",
     )
@@ -626,15 +632,15 @@ pub async fn mark_reviewed(
     let mut marked_plan_events = 0usize;
     for key in input.plan_events {
         let written = sqlx::query(
-            "INSERT INTO brain_reviewed_plan_events (plan_id, event_id, reflection_job_id)
-             SELECT e.plan_id, e.id, $3
-             FROM plan_events e JOIN visible_plans($4) p ON p.id=e.plan_id
-             WHERE (e.plan_id, e.id) = ($1, $2)
-             ON CONFLICT (plan_id, event_id) DO UPDATE SET
+            "INSERT INTO brain_reviewed_plan_events (node_id, event_id, reflection_job_id)
+             SELECT e.node_id, e.id, $3
+             FROM plan_events e JOIN visible_plan_nodes($4) n ON n.id = e.node_id
+             WHERE (e.node_id, e.id) = ($1, $2)
+             ON CONFLICT (node_id, event_id) DO UPDATE SET
                reviewed_at = NOW(),
                reflection_job_id = COALESCE(EXCLUDED.reflection_job_id, brain_reviewed_plan_events.reflection_job_id)",
         )
-        .bind(key.plan_id)
+        .bind(key.node_id)
         .bind(key.event_id)
         .bind(reflection_job_id)
         .bind(crate::tenant::current()).execute(&mut *tx)

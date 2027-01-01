@@ -156,7 +156,7 @@ fn print_leads(data: &Value) {
         println!(
             "  [plan] {} {} event={} ({}/{}) {}",
             p["repository"].as_str().unwrap_or("?"),
-            p["plan_title"].as_str().unwrap_or("?"),
+            p["node_title"].as_str().unwrap_or("?"),
             p["event_id"].as_i64().unwrap_or(0),
             p["event_type"].as_str().unwrap_or("?"),
             p["actor_kind"].as_str().unwrap_or("?"),

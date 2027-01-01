@@ -2,7 +2,7 @@ import type {
   AppStateResponse,
   MetaRepoView,
   NodeView,
-  PlanSummaryView,
+  PlanNodeSummary,
   RepoView,
   SessionView,
   StatsResponse,
@@ -73,7 +73,7 @@ export function appStatePayload({
   metaRepos?: MetaRepoView[] | Array<Record<string, unknown>>;
   workspaces?: WorkspaceView[] | Array<Record<string, unknown>>;
   stats?: StatsResponse;
-  plans?: PlanSummaryView[];
+  plans?: PlanNodeSummary[];
 } = {}): AppStateResponse {
   return {
     generated_at: "2026-05-02T00:00:00Z",

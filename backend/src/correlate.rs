@@ -22,6 +22,7 @@
 //! agent session X."
 
 mod names;
+mod plan_control;
 mod plan_reads;
 
 use std::io;
@@ -39,15 +40,19 @@ use crate::plans;
 
 const CORRELATE_IO_TIMEOUT: Duration = Duration::from_millis(750);
 const CONTROL_IO_TIMEOUT: Duration = Duration::from_secs(5);
+const DISPATCH_IO_TIMEOUT: Duration = Duration::from_secs(70);
 const RUNTIME_UPDATE_RETRY_DELAY: Duration = Duration::from_millis(50);
 const RUNTIME_UPDATE_MAX_ATTEMPTS: usize = 20;
+
+#[derive(Clone)]
+pub struct CorrelateContext {
+    pub pool: Pool,
+    pub dispatch: plans::dispatch::DispatchLink,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum SocketMsg {
-    Project {
-        project: Box<crate::project::Request>,
-    },
     Control(Box<ControlMsg>),
     Runtime(RuntimeMsg),
     Correlate(CorrelateMsg),
@@ -83,79 +88,111 @@ pub struct ControlMsg {
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum ControlRequest {
     Message(crate::message::Request),
-    PlanStart {
-        title: String,
-        summary: String,
-        #[serde(flatten)]
-        guidance: crate::plans::PlanGuidance,
-        phases: Vec<crate::plans::NewPhase>,
-        all_pending: bool,
-    },
-    PlanBranch {
-        plan_id: Option<Uuid>,
-        input: crate::plans::BranchPlanInput,
-    },
+
+    // Unified Plan Tree commands (ADR 0046)
     PlanTree {
-        plan_id: Option<Uuid>,
+        node_id: Option<Uuid>,
+        #[serde(default)]
+        include_closed: bool,
+    },
+    PlanShow {
+        node_id: Option<Uuid>,
     },
     PlanCurrent,
+    PlanReady {
+        root_id: Option<Uuid>,
+    },
+    PlanQuestions {
+        root_id: Option<Uuid>,
+    },
+    PlanHistory {
+        node_id: Option<Uuid>,
+    },
+    PlanLookup {
+        query: String,
+    },
+    PlanCreateNode {
+        input: plans::CreateNodeInput,
+    },
+    PlanEditNode {
+        node_id: Option<Uuid>,
+        input: plans::EditNodeInput,
+    },
+    PlanMoveNode {
+        node_id: Uuid,
+        input: plans::MoveNodeInput,
+    },
+    PlanAddDependency {
+        node_id: Uuid,
+        depends_on_id: Uuid,
+    },
+    PlanRemoveDependency {
+        node_id: Uuid,
+        depends_on_id: Uuid,
+    },
+    PlanAddEntry {
+        node_id: Option<Uuid>,
+        input: plans::CreateEntryInput,
+    },
+    PlanEditEntry {
+        entry_id: Uuid,
+        input: plans::EditEntryInput,
+    },
+    PlanRetireEntry {
+        entry_id: Uuid,
+        #[serde(default)]
+        superseded_by: Option<Uuid>,
+    },
+    PlanSetBasis {
+        node_id: Uuid,
+        entry_ids: Vec<Uuid>,
+    },
+    PlanRecordEvidence {
+        node_id: Option<Uuid>,
+        input: plans::RecordEvidenceInput,
+    },
+    PlanPatch {
+        input: plans::PlanPatchInput,
+    },
+    PlanAttach {
+        node_id: Uuid,
+    },
+    PlanDetach {
+        node_id: Option<Uuid>,
+    },
     PlanDiagramList,
     PlanDiagramRegister {
         diagram: plans::diagrams::Diagram,
     },
-    PlanList {
-        include_closed: bool,
+    PlanDiagramAttach {
+        node_id: Option<Uuid>,
+        workspace_id: Uuid,
+        #[serde(default)]
+        object_id: String,
     },
-    PlanLookup {
-        title: String,
+    PlanDiagramDetach {
+        node_id: Option<Uuid>,
+        workspace_id: Uuid,
+        #[serde(default)]
+        object_id: Option<String>,
     },
-    PlanShow {
-        plan_id: Option<Uuid>,
+    PlanDispatch {
+        input: plans::DispatchNodeInput,
     },
-    PlanEdit {
-        plan_id: Option<Uuid>,
-        input: Box<crate::plans::DirectEdit<crate::plans::PhaseReference>>,
+    PlanWorkers {
+        root_id: Option<Uuid>,
     },
-    PlanReview {
-        plan_id: Option<Uuid>,
-        phase_id: Option<crate::plans::PhaseReference>,
+    PlanWorkerStatus {
+        pty_id: Uuid,
     },
-    PlanUpdate {
-        plan_id: Option<Uuid>,
-        input: crate::plans::UpdatePlanInput,
+    PlanWorkerInterrupt {
+        pty_id: Uuid,
     },
-    PlanPatch {
-        plan_id: Option<Uuid>,
-        input: crate::plans::PlanPatch<Option<i64>>,
+    PlanIntegrate {
+        input: plans::IntegrateNodeInput,
     },
-    PlanCommands {
-        plan_id: Option<Uuid>,
-        input: crate::plans::PlanCommands,
-    },
-    PlanRollover {
-        plan_id: Option<Uuid>,
-        to: Uuid,
-        phases: Vec<crate::plans::PhaseReference>,
-        revision: Option<i64>,
-    },
-    PlanAddPhase {
-        plan_id: Option<Uuid>,
-        phase: crate::plans::NewPhase,
-    },
-    PlanUpdatePhase {
-        plan_id: Option<Uuid>,
-        phase_reference: String,
-        input: crate::plans::UpdatePhaseInput,
-    },
-    PlanAttach {
-        plan_id: Uuid,
-    },
-    PlanDetach {
-        plan_id: Option<Uuid>,
-    },
-    PlanHistory {
-        plan_id: Option<Uuid>,
-    },
+
+    // Activity & terminal naming
     ActivitySet {
         state: crate::activity::ActivityState,
         summary: Option<String>,
@@ -178,6 +215,7 @@ pub enum ControlRequest {
         focus: bool,
     },
     SessionNameGet,
+
     /// Transcript archive: queue a cycle run (optionally a dry run that
     /// only reports the eligible sets). Executed by the control process's
     /// archive loop; the response is the queued request.
@@ -271,14 +309,18 @@ fn transcript_agent(display_agent: &str) -> &str {
 /// Bind the socket and run an accept loop. The socket file is removed
 /// if it already exists (stale from a crashed prior instance).
 pub async fn run(pool: Pool, sock_path: PathBuf) -> anyhow::Result<()> {
-    run_with_projects(pool, sock_path, crate::project::Link::Unavailable).await
+    run_with_dispatch(pool, sock_path, plans::dispatch::DispatchLink::Unavailable).await
 }
 
-pub async fn run_with_projects(
+pub async fn run_with_dispatch(
     pool: Pool,
     sock_path: PathBuf,
-    projects: crate::project::Link,
+    dispatch: plans::dispatch::DispatchLink,
 ) -> anyhow::Result<()> {
+    run_with_context(CorrelateContext { pool, dispatch }, sock_path).await
+}
+
+pub async fn run_with_context(ctx: CorrelateContext, sock_path: PathBuf) -> anyhow::Result<()> {
     if sock_path.exists() {
         let _ = std::fs::remove_file(&sock_path);
     }
@@ -292,10 +334,9 @@ pub async fn run_with_projects(
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
-                let pool = pool.clone();
-                let projects = projects.clone();
+                let ctx = ctx.clone();
                 tokio::spawn(async move {
-                    if let Err(err) = handle_conn(&pool, stream, projects).await {
+                    if let Err(err) = handle_conn(&ctx, stream).await {
                         tracing::warn!(%err, "correlate: handle_conn error");
                     }
                 });
@@ -308,11 +349,7 @@ pub async fn run_with_projects(
     }
 }
 
-async fn handle_conn(
-    pool: &Pool,
-    stream: UnixStream,
-    projects: crate::project::Link,
-) -> anyhow::Result<()> {
+async fn handle_conn(ctx: &CorrelateContext, stream: UnixStream) -> anyhow::Result<()> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     let bytes_read = tokio::time::timeout(CORRELATE_IO_TIMEOUT, reader.read_line(&mut line))
@@ -328,24 +365,23 @@ async fn handle_conn(
     let msg: SocketMsg = serde_json::from_str(line)?;
     let response = match msg {
         SocketMsg::Runtime(msg) => {
-            apply_runtime(pool, &msg).await?;
+            apply_runtime(&ctx.pool, &msg).await?;
             b"ok\n".to_vec()
         }
         SocketMsg::Correlate(msg) => {
-            apply(pool, &msg).await?;
+            apply(&ctx.pool, &msg).await?;
             b"ok\n".to_vec()
         }
         SocketMsg::Control(msg) => {
-            ControlResponse::from(dispatch_control(pool, *msg).await).line()?
+            ControlResponse::from(dispatch_control(ctx, *msg).await).line()?
         }
-        SocketMsg::Project { project } => projects.call(pool, *project).await.line()?,
     };
 
     let _ = tokio::time::timeout(CORRELATE_IO_TIMEOUT, reader.get_mut().write_all(&response)).await;
     Ok(())
 }
 
-async fn dispatch_control(pool: &Pool, msg: ControlMsg) -> anyhow::Result<Value> {
+async fn dispatch_control(ctx: &CorrelateContext, msg: ControlMsg) -> anyhow::Result<Value> {
     if let ControlRequest::AntigravityStatus {
         session_uuid,
         activity,
@@ -353,7 +389,7 @@ async fn dispatch_control(pool: &Pool, msg: ControlMsg) -> anyhow::Result<Value>
     } = &msg.control
     {
         crate::agent::apply_antigravity_status(
-            pool,
+            &ctx.pool,
             msg.pty_id,
             *session_uuid,
             *activity,
@@ -362,96 +398,49 @@ async fn dispatch_control(pool: &Pool, msg: ControlMsg) -> anyhow::Result<Value>
         .await?;
         Ok(Value::Null)
     } else {
-        let scope = crate::tenant::control_scope(pool, &msg).await?;
+        let scope = crate::tenant::control_scope(&ctx.pool, &msg).await?;
         crate::tenant::SCOPE
-            .scope(scope, dispatch_pty_control(pool, msg))
+            .scope(scope, dispatch_pty_control(ctx, msg))
             .await
     }
 }
 
-async fn dispatch_pty_control(pool: &Pool, msg: ControlMsg) -> anyhow::Result<Value> {
+async fn dispatch_pty_control(ctx: &CorrelateContext, msg: ControlMsg) -> anyhow::Result<Value> {
+    let pool = &ctx.pool;
     let (actor, repo_name) = plans::PlanActor::for_pty(pool, msg.pty_id).await?;
     match msg.control {
-        ControlRequest::PlanStart {
-            title,
-            summary,
-            guidance,
-            phases,
-            all_pending,
-        } => {
-            let input = plans::CreatePlanInput {
-                repo_name,
-                title,
-                summary,
-                guidance,
-                phases,
-                all_pending,
-                attach_current_pty: true,
-            };
-            Ok(serde_json::to_value(
-                plans::create(pool, input, &actor).await?,
-            )?)
-        }
-        ControlRequest::PlanBranch { plan_id, input } => {
-            let parent_id = plans::resolve_plan_id(pool, msg.pty_id, plan_id, &repo_name).await?;
-            Ok(serde_json::to_value(
-                plans::branch(pool, parent_id, input, &actor).await?,
-            )?)
-        }
-        request @ (ControlRequest::PlanCurrent
-        | ControlRequest::PlanTree { .. }
-        | ControlRequest::PlanDiagramList
-        | ControlRequest::PlanDiagramRegister { .. }
-        | ControlRequest::PlanList { .. }
-        | ControlRequest::PlanLookup { .. }
+        request @ (ControlRequest::PlanTree { .. }
         | ControlRequest::PlanShow { .. }
-        | ControlRequest::PlanReview { .. }) => {
+        | ControlRequest::PlanCurrent
+        | ControlRequest::PlanReady { .. }
+        | ControlRequest::PlanQuestions { .. }
+        | ControlRequest::PlanHistory { .. }
+        | ControlRequest::PlanLookup { .. }
+        | ControlRequest::PlanDiagramList
+        | ControlRequest::PlanDiagramRegister { .. }) => {
             plan_reads::dispatch(pool, msg.pty_id, &repo_name, request).await
         }
-        ControlRequest::PlanEdit { plan_id, input } => {
-            let id = plans::resolve_plan_id(pool, msg.pty_id, plan_id, &repo_name).await?;
-            Ok(serde_json::to_value(
-                plans::apply_direct(pool, id, *input, &actor, "pty", None, Some(&repo_name))
-                    .await?,
-            )?)
-        }
-        ControlRequest::PlanUpdate { plan_id, input } => {
-            let id = plans::resolve_plan_id(pool, msg.pty_id, plan_id, &repo_name).await?;
-            Ok(serde_json::to_value(
-                plans::update(pool, id, input, &actor, false).await?,
-            )?)
-        }
-        ControlRequest::PlanPatch { plan_id, input } => {
-            let id = plans::resolve_plan_id(pool, msg.pty_id, plan_id, &repo_name).await?;
-            Ok(serde_json::to_value(
-                plans::apply_patch(pool, id, input, &actor, "pty", None, Some(&repo_name)).await?,
-            )?)
-        }
-        ControlRequest::PlanCommands { plan_id, input } => {
-            let id = plans::resolve_plan_id(pool, msg.pty_id, plan_id, &repo_name).await?;
-            Ok(serde_json::to_value(
-                plans::apply_commands(pool, id, input, &actor, "pty", None, Some(&repo_name))
-                    .await?,
-            )?)
-        }
-        request @ (ControlRequest::PlanRollover { plan_id, .. }
-        | ControlRequest::PlanAddPhase { plan_id, .. }
-        | ControlRequest::PlanUpdatePhase { plan_id, .. }) => {
-            let id = plans::resolve_plan_id(pool, msg.pty_id, plan_id, &repo_name).await?;
-            dispatch_phase(pool, &repo_name, id, &actor, request).await
-        }
-        ControlRequest::PlanAttach { plan_id } => Ok(serde_json::to_value(
-            plans::attach(pool, plan_id, msg.pty_id, &actor).await?,
-        )?),
-        ControlRequest::PlanDetach { plan_id } => {
-            let id = plans::resolve_plan_id(pool, msg.pty_id, plan_id, &repo_name).await?;
-            Ok(serde_json::to_value(
-                plans::detach(pool, id, msg.pty_id, &actor).await?,
-            )?)
-        }
-        ControlRequest::PlanHistory { plan_id } => {
-            let id = plans::resolve_plan_id(pool, msg.pty_id, plan_id, &repo_name).await?;
-            Ok(serde_json::to_value(plans::events(pool, id).await?)?)
+        request @ (ControlRequest::PlanCreateNode { .. }
+        | ControlRequest::PlanEditNode { .. }
+        | ControlRequest::PlanMoveNode { .. }
+        | ControlRequest::PlanAddDependency { .. }
+        | ControlRequest::PlanRemoveDependency { .. }
+        | ControlRequest::PlanAddEntry { .. }
+        | ControlRequest::PlanEditEntry { .. }
+        | ControlRequest::PlanRetireEntry { .. }
+        | ControlRequest::PlanSetBasis { .. }
+        | ControlRequest::PlanRecordEvidence { .. }
+        | ControlRequest::PlanPatch { .. }
+        | ControlRequest::PlanAttach { .. }
+        | ControlRequest::PlanDetach { .. }
+        | ControlRequest::PlanDiagramAttach { .. }
+        | ControlRequest::PlanDiagramDetach { .. }
+        | ControlRequest::PlanDispatch { .. }
+        | ControlRequest::PlanWorkers { .. }
+        | ControlRequest::PlanWorkerStatus { .. }
+        | ControlRequest::PlanWorkerInterrupt { .. }
+        | ControlRequest::PlanIntegrate { .. }) => {
+            plan_control::dispatch(ctx, msg.pty_id, &repo_name, &actor, request).await
         }
         ControlRequest::ActivitySet {
             state,
@@ -499,36 +488,6 @@ async fn dispatch_pty_control(pool: &Pool, msg: ControlMsg) -> anyhow::Result<Va
     }
 }
 
-async fn dispatch_phase(
-    pool: &Pool,
-    repo: &str,
-    id: Uuid,
-    actor: &plans::PlanActor,
-    request: ControlRequest,
-) -> anyhow::Result<Value> {
-    let plan = match request {
-        ControlRequest::PlanRollover {
-            to,
-            phases,
-            revision,
-            ..
-        } => return plans::rollover(pool, repo, id, to, &phases, revision, actor).await,
-        ControlRequest::PlanAddPhase { phase, .. } => {
-            plans::add_phase(pool, id, phase, actor).await?
-        }
-        ControlRequest::PlanUpdatePhase {
-            phase_reference,
-            input,
-            ..
-        } => {
-            let phase = phase_reference.parse::<plans::PhaseReference>()?;
-            plans::update_phase(pool, id, phase, input, actor, false).await?
-        }
-        _ => unreachable!("only phase commands are routed here"),
-    };
-    Ok(serde_json::to_value(plan)?)
-}
-
 /// Transcript archive commands: queue work for the control process's loop
 /// or read its state. The PTY is recorded as the requester.
 async fn dispatch_archive(
@@ -559,7 +518,6 @@ async fn dispatch_archive(
 /// Apply a correlation to the database. Idempotent and race-tolerant:
 /// the ingester or the hook might arrive first; both upsert.
 pub async fn apply(pool: &Pool, msg: &CorrelateMsg) -> anyhow::Result<()> {
-    // Upsert agent session with the pty linkage.
     sqlx::query(
         "INSERT INTO claude_sessions (session_uuid, agent, pty_session_id) \
          VALUES ($1, $2, $3) \
@@ -573,11 +531,6 @@ pub async fn apply(pool: &Pool, msg: &CorrelateMsg) -> anyhow::Result<()> {
     .execute(pool)
     .await?;
 
-    // An agent session lives in exactly one PTY. Resuming it in a new PTY
-    // moves it there, so first release it from whichever PTY held it —
-    // otherwise the old (usually dead) PTY keeps listing the same
-    // conversation and the sidebar shows it twice. Its focus and task belong
-    // to the conversation, so they move with it.
     let carried: Option<(Option<String>, Option<String>)> = sqlx::query_as(
         "UPDATE pty_sessions \
          SET current_session_uuid = NULL, \
@@ -591,15 +544,6 @@ pub async fn apply(pool: &Pool, msg: &CorrelateMsg) -> anyhow::Result<()> {
     .await?;
     let (focus, task) = carried.unwrap_or_default();
 
-    // Point the PTY row at this now-current agent session. A different
-    // conversation in the same terminal drops the previous one's names; a name
-    // set before the first correlation stays.
-    //
-    // `current_claude_session_uuid` is deliberately no longer written. It held
-    // the same value as `current_session_uuid` for Claude rows and NULL for
-    // everything else, and nothing reads it any more. The column stays until a
-    // later release drops it, so that this backend and an older one writing the
-    // old shape can run against the same database.
     sqlx::query(
         "UPDATE pty_sessions \
          SET current_session_uuid = $2, \
@@ -762,9 +706,23 @@ pub(crate) async fn call(control: ControlRequest) -> anyhow::Result<ControlRespo
     let pty_id = std::env::var("SULION_PTY_ID")
         .map_err(|_| anyhow::anyhow!("SULION_PTY_ID is required inside a Sulion PTY"))?;
     let pty_id = Uuid::parse_str(&pty_id).map_err(|_| anyhow::anyhow!("invalid SULION_PTY_ID"))?;
-    send_control(&socket_path(), pty_id, control)
-        .await
-        .map_err(Into::into)
+    let timeout = match &control {
+        ControlRequest::PlanDispatch { .. }
+        | ControlRequest::PlanIntegrate { .. }
+        | ControlRequest::PlanWorkerInterrupt { .. } => DISPATCH_IO_TIMEOUT,
+        _ => CONTROL_IO_TIMEOUT,
+    };
+    send_payload(
+        &socket_path(),
+        &ControlMsg {
+            pty_id,
+            control,
+            tenant: crate::tenant::selected(),
+        },
+        timeout,
+    )
+    .await
+    .map_err(Into::into)
 }
 
 pub async fn send_control(

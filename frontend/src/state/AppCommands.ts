@@ -14,7 +14,7 @@ export type AppCommand =
   | { type: "open-diff"; repo: string; path?: string; workspaceId?: string }
   | { type: "open-future-prompts"; sessionId: string }
   | { type: "open-submitted-prompts"; sessionId: string }
-  | { type: "open-plan"; repo: string; planId?: string }
+  | { type: "open-plan"; repo: string; nodeId?: string }
   | { type: "reveal-file"; repo: string; path: string }
   | { type: "reveal-repo"; repo: string }
   | { type: "reveal-meta-repo"; metaRepoId: string }

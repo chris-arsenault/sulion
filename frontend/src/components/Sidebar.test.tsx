@@ -25,7 +25,7 @@ import { appCommands, subscribeToAppCommands } from "../state/AppCommands";
 import { appStatePayload, jsonResponse } from "../test/appState";
 import { resetDisplayStore, useDisplay } from "../state/DisplayStore";
 import { useSessionStore } from "../state/SessionStore";
-import type { PlanSummaryView } from "../api/types";
+import type { PlanNodeSummary } from "../api/types";
 
 const REPO_ALPHA = "alpha";
 const REPO_ALPHA_PATH = "/tmp/alpha";
@@ -36,7 +36,7 @@ interface MockState {
   repos: Array<Record<string, unknown>>;
   metaRepos: Array<Record<string, unknown>>;
   workspaces: Array<Record<string, unknown>>;
-  plans: PlanSummaryView[];
+  plans: PlanNodeSummary[];
   secrets: Array<Record<string, unknown>>;
   grantsBySession: Record<string, Array<Record<string, unknown>>>;
   createSessionCalls: Array<unknown>;
@@ -485,27 +485,41 @@ describe("Sidebar", () => {
     },
   );
 
-  it("nests published plans in the main sidebar, retains progress, and keeps collapsed branches on refresh", async () => {
+  it("lists plan nodes in the main sidebar with leaf progress, questions, and worker indicators", async () => {
     const state = installFetchMock();
     state.repos.push({ name: REPO_ALPHA, path: REPO_ALPHA_PATH });
-    const plans = Array.from({ length: 9 }, (_, depth): PlanSummaryView => ({
-      id: `plan-${depth}`,
+    const plans = Array.from({ length: 9 }, (_, depth): PlanNodeSummary => ({
+      id: `node-${depth}`,
       repo_name: REPO_ALPHA,
-      title: depth ? `Sub-plan ${depth}: investigate regional terrain generation` : "World relief: make the built mechanism visible",
-      summary: "Nested atlas delivery",
-      status: "active",
+      parent_id: depth ? `node-${depth - 1}` : null,
+      position: 1,
+      title: depth
+        ? `Sub-node ${depth}: investigate regional terrain generation`
+        : "World relief: make the built mechanism visible",
+      state: "in_progress",
+      size: "m",
+      assigned_role: null,
       revision: 1,
-      total_phases: 12,
-      completed_phases: 6,
-      blocked_phases: depth === 8 ? 1 : 0,
-      current_phase_id: `phase-${depth}`,
-      current_phase_title: `Current phase at depth ${depth}`,
-      current_phase_status: "in_progress",
+      is_leaf: depth === 8,
+      total_leaves: 12,
+      done_leaves: 6,
+      blocked_leaves: depth === 8 ? 1 : 0,
+      ready_leaves: 2,
+      open_questions: depth === 8 ? 2 : 0,
+      active_worker:
+        depth === 8
+          ? {
+              pty_id: "pty-worker-1",
+              role: "implementer",
+              agent: "claude",
+              state: "live",
+              workspace_id: "ws-1",
+              branch_name: "plan/node-8",
+              session_uuid: null,
+              started_at: "2026-11-06T00:00:00Z",
+            }
+          : null,
       attached_pty_ids: [],
-      parent_plan_id: depth ? `plan-${depth - 1}` : null,
-      root_plan_id: "plan-0",
-      depth,
-      open_branches: depth < 8 ? 1 : 0,
       updated_at: "2026-11-06T00:00:00Z",
     }));
     state.plans.push(...[...plans].reverse());
@@ -514,9 +528,10 @@ describe("Sidebar", () => {
     const leaf = within(tree).getByRole("treeitem", { name: plans[8]!.title });
     expect(leaf.getAttribute("aria-level")).toBe("9");
     expect(leaf.closest('[role="group"]')?.parentElement?.getAttribute("aria-label")).toBe(plans[7]!.title);
-    expect(within(leaf).getByText("6/12 phases")).toBeDefined();
-    expect(within(leaf).getByText("Current phase at depth 8")).toBeDefined();
+    expect(within(leaf).getByText("6/12 leaves")).toBeDefined();
     expect(within(leaf).getByText("1 blocked")).toBeDefined();
+    expect(within(leaf).getByText("2 questions")).toBeDefined();
+    expect(within(leaf).getByText("implementer")).toBeDefined();
     const progress = within(leaf).getByRole("progressbar") as HTMLProgressElement;
     expect(progress.value).toBe(6);
     expect(progress.max).toBe(12);
@@ -533,9 +548,9 @@ describe("Sidebar", () => {
     await user.click(within(tree).getByRole("button", { name: `Expand ${plans[0]!.title}` }));
     expect(within(tree).getAllByRole("treeitem")).toHaveLength(9);
     await user.click(within(tree).getByText(plans[8]!.title));
-    expect(opened).toEqual([{ type: "open-plan", repo: REPO_ALPHA, planId: "plan-8" }]);
+    expect(opened).toEqual([{ type: "open-plan", repo: REPO_ALPHA, nodeId: "node-8" }]);
     unsubscribe();
-    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).startsWith("/api/plans/"))).toBe(false);
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).startsWith("/api/plan-nodes/"))).toBe(false);
   });
 
   it("shows only running sessions in Open with stable pin order, collection scope and attention", async () => {

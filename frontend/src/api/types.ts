@@ -56,20 +56,40 @@ export interface SessionActivity {
   updated_at: string | null;
 }
 
-export interface CurrentPlanView {
-  id: string;
+export type NodeState =
+  | "draft"
+  | "ready"
+  | "in_progress"
+  | "blocked"
+  | "done"
+  | "canceled";
+
+export type EntryKind =
+  | "requirement"
+  | "boundary"
+  | "decision"
+  | "question"
+  | "assumption";
+
+export type BoundaryAttribution =
+  | "user_requirement"
+  | "user_correction"
+  | "agent_proposal";
+
+export type DispatchAgent = "claude" | "codex" | "antigravity";
+
+export interface AppCurrentPlanView {
+  node_id: string;
+  root_id: string;
+  root_title: string;
   title: string;
-  status: PlanStatus;
+  state: NodeState;
   revision: number;
-  /** 0 for a root plan; higher means this PTY is working a branch. */
-  depth: number;
-  /** Title of the tree's root, present only when depth > 0. */
-  root_title: string | null;
-  total_phases: number;
-  completed_phases: number;
-  current_phase_id: string | null;
-  current_phase_title: string | null;
-  current_phase_status: PlanPhaseStatus | null;
+  claimed: boolean;
+  total_leaves: number;
+  done_leaves: number;
+  blocked_leaves: number;
+  open_questions: number;
 }
 
 export interface SessionView {
@@ -111,8 +131,8 @@ export interface SessionView {
   agent_usage?: AgentSessionUsage | null;
   /** Backend-owned operational state for the live PTY/agent process. */
   activity?: SessionActivity;
-  /** Published plan currently attached to this PTY, if any. */
-  current_plan?: CurrentPlanView | null;
+  /** Plan node currently attached to this PTY, if any. */
+  current_plan?: AppCurrentPlanView | null;
   /** Count of queued `pending` future prompts for the session's
    * currently correlated transcript session. Drives the sidebar
    * future-prompts badge. 0 when there's no correlated session. */
@@ -312,7 +332,7 @@ export interface AppStateResponse {
   repos: RepoView[];
   meta_repos?: MetaRepoView[];
   workspaces?: WorkspaceView[];
-  plans?: PlanSummaryView[];
+  plans?: PlanNodeSummary[];
   notifications?: NotificationView[];
   stats: StatsResponse;
 }
@@ -428,235 +448,312 @@ export interface MaintenanceStatusView {
   rollouts: RolloutView[];
 }
 
-export type PlanStatus = "active" | "paused" | "completed" | "canceled";
-export type PlanPhaseStatus =
-  | "pending"
-  | "in_progress"
-  | "blocked"
-  | "completed"
-  | "skipped";
+export interface ActiveWorkerSummary {
+  pty_id: string;
+  role: string | null;
+  agent: string | null;
+  state: string;
+  workspace_id: string | null;
+  branch_name: string | null;
+  session_uuid: string | null;
+  started_at: string;
+}
 
-export interface PlanPhaseView {
+export interface PlanNodeSummary {
   id: string;
-  plan_id: string;
+  repo_name: string;
+  parent_id: string | null;
   position: number;
   title: string;
-  description: string;
-  status: PlanPhaseStatus;
-  status_note: string | null;
-  /** Optional t-shirt weight for burndown (s=1, m=2, l=3). */
-  size: "s" | "m" | "l" | null;
-  started_at: string | null;
-  completed_at: string | null;
-  retired_at?: string;
+  state: NodeState;
+  size: string | null;
+  assigned_role: string | null;
+  revision: number;
+  is_leaf: boolean;
+  total_leaves: number;
+  done_leaves: number;
+  blocked_leaves: number;
+  ready_leaves: number;
+  open_questions: number;
+  active_worker: ActiveWorkerSummary | null;
+  attached_pty_ids: string[];
+  updated_at: string;
+}
+
+export interface PlanTreeNode {
+  depth: number;
+  root_id: string;
+  parent_id: string | null;
+  position: number;
+  id: string;
+  repo_name: string;
+  title: string;
+  state: NodeState;
+  size: string | null;
+  assigned_role: string | null;
+  is_leaf: boolean;
+  total_leaves: number;
+  done_leaves: number;
+  blocked_leaves: number;
+  open_questions: number;
+  dependency_count: number;
+  active_worker: ActiveWorkerSummary | null;
+  attached_pty_ids: string[];
+  updated_at: string;
+}
+
+export interface PlanEntryView {
+  id: string;
+  node_id: string;
+  position: number;
+  kind: EntryKind;
+  text: string;
+  rationale: string | null;
+  source: string | null;
+  attribution: BoundaryAttribution | null;
+  provisional: boolean;
+  blocking: boolean;
+  answer_entry_id: string | null;
+  revision: number;
+  retired_at: string | null;
+  superseded_by: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface PlanAncestor {
+  id: string;
+  title: string;
+  state: NodeState;
+  depth: number;
+  revision: number;
+  entries: PlanEntryView[];
+}
+
+export interface PlanDependencyView {
+  node_id: string;
+  title: string;
+  state: NodeState;
+}
+
+export interface PlanBasisView {
+  entry_id: string;
+  node_id: string;
+  kind: EntryKind;
+  text: string;
+  recorded_revision: number;
+  current_revision: number;
+  retired: boolean;
+  stale: boolean;
+}
+
+export interface PlanEvidenceView {
+  id: string;
+  node_id: string;
+  observation: string;
+  reference: string | null;
+  node_revision: number;
+  ancestor_revisions: Record<string, unknown>;
+  actor_kind: string;
+  pty_session_id: string | null;
+  agent_session_uuid: string | null;
+  created_at: string;
 }
 
 export interface PlanAttachmentView {
+  id: string;
+  node_id: string;
   pty_session_id: string;
   agent_session_uuid: string | null;
+  workspace_id: string | null;
+  claimed: boolean;
   attached_at: string;
+  detached_at: string | null;
 }
 
-export interface PlanDiagram {
+export interface PlanWorktreeView {
+  workspace_id: string;
+  branch_name: string | null;
+  path: string;
+  state: string;
+  merge_target: string | null;
+}
+
+export interface NodeDiagramView {
   workspace_id: string;
   room_id: string;
   title: string;
+  object_id: string;
   url: string;
-  phase_links: { phase_id: string; object_id: string; url: string }[];
 }
 
-export interface PlanBoundary {
-  source: "user_requirement" | "user_correction" | "agent_proposal";
-  text: string;
-}
-
-export interface PlanGuidance {
-  outcome: string;
-  principles: string[];
-  assumptions: string[];
-  boundaries: PlanBoundary[];
-}
-
-export interface PlanAncestorView extends PlanGuidance {
-  id: string;
-  title: string;
-  status: PlanStatus;
-  depth: number;
-  revision: number;
-}
-
-/** A direct sub-plan, with the parent phases it covers. */
-export interface PlanBranchView {
-  id: string;
-  title: string;
-  summary: string;
-  status: PlanStatus;
-  depth: number;
-  total_phases: number;
-  completed_phases: number;
-  anchor_phase_ids: string[];
-}
-
-export interface PlanTreeNodeView {
-  id: string;
-  title: string;
-  status: PlanStatus;
-  depth: number;
-  parent_plan_id: string | null;
-  total_phases: number;
-  completed_phases: number;
-  blocked_phases: number;
-  attached_pty_ids: string[];
-}
-
-export interface PlanView extends PlanGuidance {
+export interface PlanNodeView {
   id: string;
   repo_name: string;
-  title: string;
-  summary: string;
-  status: PlanStatus;
-  revision: number;
-  parent_plan_id: string | null;
-  root_plan_id: string;
+  parent_id: string | null;
+  root_id: string;
   depth: number;
-  created_by_pty_id: string | null;
-  created_by_agent_session_uuid: string | null;
+  position: number;
+  title: string;
+  body: string;
+  acceptance: string;
+  size: string | null;
+  state: NodeState;
+  blocked_reason: string | null;
+  assigned_role: string | null;
+  superseded_by: string | null;
+  revision: number;
+  is_leaf: boolean;
+  dispatchable: boolean;
+  needs_review: boolean;
+  started_at: string | null;
+  completed_at: string | null;
   created_at: string;
   updated_at: string;
-  closed_at: string | null;
-  phases: PlanPhaseView[];
+  ancestors: PlanAncestor[];
+  entries: PlanEntryView[];
+  basis: PlanBasisView[];
+  dependencies: PlanDependencyView[];
+  dependents: PlanDependencyView[];
+  evidence: PlanEvidenceView[];
+  diagrams?: NodeDiagramView[];
+  children: PlanNodeSummary[];
   attachments: PlanAttachmentView[];
-  diagrams?: PlanDiagram[];
-  /** Phases in the parent plan this plan covers; empty for a root. */
-  anchor_phase_ids: string[];
-  /** Root first, immediate parent last; empty for a root. */
-  ancestors: PlanAncestorView[];
-  /** Direct sub-plans, open ones first. */
-  branches: PlanBranchView[];
-  authoring?: AuthoredPlan;
-  inherited_authoring?: { plan_id: string; revision: number; entries: PlanEntry[] }[];
+  worktree: PlanWorktreeView | null;
 }
 
-export interface PlanEntry {
-  id: string;
-  kind: string;
-  text: string;
-  source?: string;
-  rationale?: string;
-  generalization?: string;
-  test?: string;
-  result?: string | null;
-  evidence?: string | null;
-  retired: boolean;
-  successors?: string[];
-}
-
-export interface PhaseAuthoringDetails {
-  implementation: string;
-  acceptance: string;
-  basis: string[];
-  depends_on: string[];
-  follows_up?: string[];
-  evidence: { observation: string; reference: string | null; revision: number }[];
-  successors: string[];
-}
-
-export interface AuthoredPlan {
-  revision: number;
-  technical_details: string;
-  entries: PlanEntry[];
-  phases: Record<string, PhaseAuthoringDetails>;
-  needs_review?: Record<string, string[]>;
-}
-
-export interface PlanAuthoringPatch {
-  revision: number;
-  operations: (
-    | { op: "edit_plan"; technical_details: string }
-    | { op: "edit_phase"; id: string; implementation: string; acceptance: string }
-  )[];
-}
-
-export interface BranchPlanRequest extends Partial<PlanGuidance> {
-  title: string;
-  summary?: string;
-  phases: NewPlanPhaseInput[];
-  all_pending?: boolean;
-  parent_phase_refs?: string[];
-  note?: string;
-}
-
-export interface PlanSummaryView {
-  id: string;
-  repo_name: string;
-  title: string;
-  summary: string;
-  status: PlanStatus;
-  revision: number;
-  total_phases: number;
-  completed_phases: number;
-  blocked_phases: number;
-  current_phase_id: string | null;
-  current_phase_title: string | null;
-  current_phase_status: PlanPhaseStatus | null;
-  attached_pty_ids: string[];
-  parent_plan_id: string | null;
-  root_plan_id: string;
-  depth: number;
-  open_branches: number;
-  updated_at: string;
+export interface OpenQuestionView {
+  entry: PlanEntryView;
+  node_title: string;
+  ancestor_titles: string[];
 }
 
 export interface PlanEventView {
   id: number;
-  plan_id: string;
-  phase_id: string | null;
+  node_id: string;
   event_type: string;
-  actor_kind: "agent" | "user" | "system";
+  actor_kind: string;
   pty_session_id: string | null;
   agent_session_uuid: string | null;
-  from_status: string | null;
-  to_status: string | null;
+  from_state: string | null;
+  to_state: string | null;
   note: string | null;
   from_title: string | null;
   to_title: string | null;
-  guidance_before: PlanGuidance | null;
-  guidance_after: PlanGuidance | null;
+  node_revision?: number | null;
+  change_detail?: Record<string, unknown> | null;
   created_at: string;
 }
 
-export interface NewPlanPhaseInput {
-  title: string;
-  description?: string;
-  status?: PlanPhaseStatus;
+export interface DispatchResult {
+  pty_id: string;
+  workspace_id: string;
+  branch_name: string;
+  node_id: string;
+  agent: DispatchAgent;
+  role: string | null;
 }
 
-export interface CreatePlanInput extends Partial<PlanGuidance> {
-  title: string;
-  summary?: string;
-  phases: NewPlanPhaseInput[];
-  all_pending?: boolean;
-  attach_pty_id?: string;
+export interface WorkerSessionView {
+  pty_id: string;
+  repo: string;
+  node_id: string | null;
+  node_title: string | null;
+  role: string | null;
+  agent: string | null;
+  state: string;
+  exit_code: number | null;
+  workspace_id: string | null;
+  branch_name: string | null;
+  started_at: string;
+  ended_at: string | null;
+  session_uuid: string | null;
 }
 
-export interface UpdatePlanInput extends Partial<PlanGuidance> {
-  authoring_revision?: number;
+export interface WorkerStatusView {
+  session: WorkerSessionView;
+  activity: Record<string, unknown> | null;
+  operations: Array<Record<string, unknown>>;
+  latest_turn: Record<string, unknown> | null;
+}
+
+export interface IntegrateResult {
+  node_id: string;
+  merged_branch: string;
+  target_branch: string;
+  merge_commit: string;
+  workspace_deleted: boolean;
+  node_state: NodeState;
+}
+
+export interface CreatePlanNodeInput {
+  parent_id?: string | null;
+  title: string;
+  body?: string;
+  acceptance?: string;
+  size?: string | null;
+  state?: NodeState;
+  assigned_role?: string | null;
+  note?: string | null;
+  attach_pty_id?: string | null;
+}
+
+export interface EditPlanNodeInput {
   title?: string;
-  summary?: string;
-  status?: PlanStatus;
+  body?: string;
+  acceptance?: string;
+  size?: string;
+  state?: NodeState;
+  blocked_reason?: string;
+  assigned_role?: string;
+  superseded_by?: string;
+  revision?: number;
   note?: string;
-  skip_remaining?: boolean;
 }
 
-export interface UpdatePlanPhaseInput {
-  authoring_revision?: number;
-  title?: string;
-  description?: string;
-  status?: PlanPhaseStatus;
-  status_note?: string;
-  position?: number;
+export interface MovePlanNodeInput {
+  parent_id?: string;
+  to_root?: boolean;
+  after_sibling_id?: string;
+  to_start?: boolean;
+  revision?: number;
+  note?: string;
+}
+
+export interface CreatePlanEntryInput {
+  kind: EntryKind;
+  text: string;
+  rationale?: string;
+  source?: string;
+  attribution?: BoundaryAttribution;
+  provisional?: boolean;
+  blocking?: boolean;
+}
+
+export interface EditPlanEntryInput {
+  text?: string;
+  rationale?: string;
+  source?: string;
+  attribution?: BoundaryAttribution;
+  provisional?: boolean;
+  blocking?: boolean;
+  answer_entry_id?: string;
+  reopen?: boolean;
+}
+
+export interface RecordPlanEvidenceInput {
+  observation: string;
+  reference?: string;
+}
+
+export interface DispatchPlanNodeInput {
+  agent: DispatchAgent;
+  role?: string;
+  instructions?: string;
+}
+
+export interface IntegratePlanNodeInput {
+  note?: string;
 }
 
 export interface WorkspaceView {

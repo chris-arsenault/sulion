@@ -72,6 +72,7 @@ pub(crate) async fn launch(
         launch: SessionLaunch::Background { job: Box::new(job) },
         meta_repo: None,
         additional_repos: vec![],
+        plan_node_id: None,
     };
     let output = state
         .node_control

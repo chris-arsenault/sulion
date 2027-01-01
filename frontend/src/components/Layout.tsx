@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import type { PlanSummaryView } from "../api/types";
+import type { PlanNodeSummary } from "../api/types";
 import { Icon } from "../icons";
 import { sessionName } from "../lib/sessionIdentity";
 import { Rail } from "./Rail";
@@ -55,18 +55,16 @@ function readInt(key: string, fallback: number): number {
 
 interface PlanTarget {
   repo: string | null;
-  planId?: string;
-  phaseId?: string;
+  nodeId?: string;
 }
 
 const planUuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 function linkedPlan(): PlanTarget | null {
   const query = new URLSearchParams(window.location.search);
-  const planId = query.get("plan");
-  const phaseId = query.get("phase");
-  if (!planId || !planUuid.test(planId)) return null;
-  return { repo: null, planId, phaseId: phaseId && planUuid.test(phaseId) ? phaseId : undefined };
+  const nodeId = query.get("node") ?? query.get("plan");
+  if (!nodeId || !planUuid.test(nodeId)) return null;
+  return { repo: null, nodeId };
 }
 
 /** Root layout: rail + sidebar + work area. On mobile the rail disappears
@@ -90,6 +88,7 @@ export function Layout() {
     if (!linkedPlan()) return;
     const url = new URL(window.location.href);
     url.searchParams.delete("plan");
+    url.searchParams.delete("node");
     url.searchParams.delete("phase");
     window.history.replaceState(window.history.state, "", url);
   }, []);
@@ -182,8 +181,8 @@ export function Layout() {
     setSubmittedPromptsSessionId(sessionId);
     setDrawerOpen(false);
   });
-  useAppCommand("open-plan", ({ repo, planId }) => {
-    setPlanTarget({ repo, planId });
+  useAppCommand("open-plan", ({ repo, nodeId }) => {
+    setPlanTarget({ repo, nodeId });
     setDrawerOpen(false);
   });
   useAppCommand("close-drawer", () => {
@@ -316,8 +315,7 @@ export function Layout() {
           key="plan-browser"
           open={planTarget !== null}
           repo={planTarget?.repo ?? null}
-          planId={planTarget?.planId}
-          phaseId={planTarget?.phaseId}
+          nodeId={planTarget?.nodeId}
           onClose={closePlan}
         />
         <NotificationsModal open={notificationsOpen} onClose={closeNotifications} />
@@ -385,8 +383,7 @@ export function Layout() {
         key="plan-browser"
         open={planTarget !== null}
         repo={planTarget?.repo ?? null}
-        planId={planTarget?.planId}
-        phaseId={planTarget?.phaseId}
+        nodeId={planTarget?.nodeId}
         onClose={closePlan}
       />
       <NotificationsModal open={notificationsOpen} onClose={closeNotifications} />
@@ -603,22 +600,15 @@ function MobileTopBar({
   );
 }
 
-/** A branch is only meaningful next to the plan it hangs off, so its palette
- * entry leads with the root title and sorts just under its own root. */
-function planCommand(
-  plan: PlanSummaryView,
-  planTitles: Map<string, string>,
-): PaletteCommand {
-  const root = plan.depth > 0 ? planTitles.get(plan.root_plan_id) : undefined;
-  const trail = root ? `${root} › ${plan.title}` : plan.title;
+function planCommand(plan: PlanNodeSummary): PaletteCommand {
   return {
     id: `plan.${plan.id}`,
-    label: `Open plan · ${plan.repo_name} / ${trail}`,
-    icon: plan.depth > 0 ? "git-branch" : "list",
+    label: `Open plan · ${plan.repo_name} / ${plan.title}`,
+    icon: "list",
     group: "plan",
     searchOnly: true,
-    rank: plan.depth > 0 ? 9 : 10,
-    run: () => appCommands.openPlan({ repo: plan.repo_name, planId: plan.id }),
+    rank: 10,
+    run: () => appCommands.openPlan({ repo: plan.repo_name, nodeId: plan.id }),
   };
 }
 
@@ -740,9 +730,8 @@ function usePaletteCommands({
         run: () => appCommands.openPlan({ repo: r.name }),
       });
     }
-    const planTitles = new Map(plans.map((plan) => [plan.id, plan.title]));
     for (const plan of plans) {
-      out.push(planCommand(plan, planTitles));
+      out.push(planCommand(plan));
     }
     const liveSessions = sessions
       .filter((s) => s.state === "live")

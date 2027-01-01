@@ -45,7 +45,9 @@ async fn fresh_pool() -> db::Pool {
          brain_recall_events, brain_reviewed_turns, brain_reviewed_plan_events, \
          brain_reviewed_deployments, brain_backfill_state, brain_cognition_sessions, \
          retrieval_embedding_backfills, retrieval_embedding_sources, retrieval_embeddings, \
-         plan_events, plan_attachments, plan_phases, plans, session_activity_state, \
+         plan_events, plan_attachments, plan_node_diagrams, plan_evidence, plan_node_basis, \
+         plan_entries, plan_dependencies, plan_embeddings, plan_nodes, repo_arconis_diagrams, \
+         session_activity_state, \
          events, ingester_state, claude_sessions, pty_sessions, repos, \
          repo_runtime_state, repo_dirty_paths, dora_deployments, dora_commit_deployments, timeline_session_state, library_entries, \
          future_prompt_session_state, future_prompts, submitted_prompts, \
@@ -653,35 +655,42 @@ async fn metrics_endpoint_rolls_up_usage_and_plan_flow() {
     )
     .unwrap();
 
-    let plan = sulion::plans::create(
+    let actor = sulion::plans::PlanActor::user();
+    let plan = sulion::plans::create_node(
         &h.state.pool,
-        sulion::plans::CreatePlanInput {
+        sulion::plans::CreateNodeInput {
             repo_name: "metrics-repo".to_string(),
             title: "Flow plan".to_string(),
-            summary: String::new(),
-            guidance: Default::default(),
-            phases: vec![
-                sulion::plans::NewPhase {
-                    title: "Build".to_string(),
-                    description: String::new(),
-                    status: None,
-                    size: Some("l".to_string()),
-                },
-                sulion::plans::NewPhase {
-                    title: "Verify".to_string(),
-                    description: String::new(),
-                    status: None,
-                    size: None,
-                },
-            ],
-            all_pending: false,
-            attach_current_pty: false,
+            ..Default::default()
         },
-        &sulion::plans::PlanActor {
-            kind: "user".to_string(),
-            pty_session_id: None,
-            agent_session_uuid: None,
+        &actor,
+    )
+    .await
+    .unwrap();
+    sulion::plans::create_node(
+        &h.state.pool,
+        sulion::plans::CreateNodeInput {
+            repo_name: "metrics-repo".to_string(),
+            parent_id: Some(plan.id),
+            title: "Build".to_string(),
+            size: Some("l".to_string()),
+            state: Some(sulion::plans::NodeState::InProgress),
+            ..Default::default()
         },
+        &actor,
+    )
+    .await
+    .unwrap();
+    sulion::plans::create_node(
+        &h.state.pool,
+        sulion::plans::CreateNodeInput {
+            repo_name: "metrics-repo".to_string(),
+            parent_id: Some(plan.id),
+            title: "Verify".to_string(),
+            state: Some(sulion::plans::NodeState::Ready),
+            ..Default::default()
+        },
+        &actor,
     )
     .await
     .unwrap();
@@ -1935,11 +1944,11 @@ async fn rename_repo_moves_checkout_and_updates_session_records() {
     assert_eq!(resp.status(), 200);
     let body: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(body["name"], "newrepo");
-    assert!(sulion::plans::diagrams::list(&h.state.pool, "oldrepo")
+    assert!(sulion::plans::diagrams::list_repo(&h.state.pool, "oldrepo")
         .await
         .unwrap()
         .is_empty());
-    let diagrams = sulion::plans::diagrams::list(&h.state.pool, "newrepo")
+    let diagrams = sulion::plans::diagrams::list_repo(&h.state.pool, "newrepo")
         .await
         .unwrap();
     assert_eq!(diagrams[0].workspace_id, workspace_id);
@@ -2046,12 +2055,12 @@ async fn health_endpoint_reports_ok_when_db_reachable() {
 }
 
 #[tokio::test]
-async fn plan_editor_rejects_an_old_draft_after_a_patch() {
+async fn plan_node_editor_rejects_stale_revision_after_patch() {
     let h = Harness::new().await;
     let initial: serde_json::Value = h
         .client
-        .post(format!("{}/api/repos/authoring/plans", h.base))
-        .json(&json!({"title": "Draft", "all_pending": true, "phases": [{"title": "Implement"}]}))
+        .post(format!("{}/api/repos/authoring/plan-nodes", h.base))
+        .json(&json!({"title": "Draft", "body": "Initial scope"}))
         .send()
         .await
         .unwrap()
@@ -2061,181 +2070,30 @@ async fn plan_editor_rejects_an_old_draft_after_a_patch() {
         .await
         .unwrap();
     let id = initial["id"].as_str().unwrap();
-    let revision = &initial["authoring"]["revision"];
-    let url = format!("{}/api/plans/{id}", h.base);
-    let changed: serde_json::Value = h.client.patch(format!("{url}/authoring"))
-        .json(&json!({"revision": revision, "operations": [{"op": "edit_plan", "summary": "Current decision", "technical_details": "Reuse the existing owner"}]}))
-        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-    assert_eq!(changed["summary"], "Current decision");
-    let stale = h
-        .client
-        .patch(&url)
-        .json(&json!({"authoring_revision": revision, "summary": "Stale form"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(stale.status(), reqwest::StatusCode::CONFLICT);
-    let without_revision = h
-        .client
-        .patch(&url)
-        .json(&json!({"summary": "Old client"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(without_revision.status(), reqwest::StatusCode::BAD_REQUEST);
-    let phase_id = initial["phases"][0]["id"].as_str().unwrap();
-    let phase_url = format!("{url}/phases/{phase_id}");
-    let stale_phase = h
-        .client
-        .patch(&phase_url)
-        .json(
-            &json!({"authoring_revision": revision, "title": "Stale phase", "status": "completed"}),
-        )
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(stale_phase.status(), reqwest::StatusCode::CONFLICT);
-    let listed: serde_json::Value = h
-        .client
-        .get(format!("{}/api/repos/authoring/plans", h.base))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert!(listed[0].get("authoring").is_none());
-    let current: serde_json::Value = h
-        .client
-        .get(&url)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(current, changed);
-    let saved: serde_json::Value = h.client.patch(&phase_url)
-        .json(&json!({"authoring_revision": current["authoring"]["revision"], "title": "Current phase", "status": "in_progress"}))
-        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-    assert_eq!(saved["authoring"]["revision"], 2);
-    assert_eq!(saved["phases"][0]["title"], "Current phase");
-    assert_eq!(saved["phases"][0]["status"], "in_progress");
-    assert_eq!(
-        saved["authoring"]["technical_details"],
-        "Reuse the existing owner"
-    );
-}
+    let revision = initial["revision"].as_i64().unwrap();
+    let url = format!("{}/api/plan-nodes/{id}", h.base);
 
-#[tokio::test]
-async fn plan_lineage_preserves_branch_evidence_and_retires_pending_scope() {
-    let h = Harness::new().await;
-    let root: serde_json::Value = h.client.post(format!("{}/api/repos/lineage/plans", h.base))
-        .json(&json!({"title": "City", "all_pending": true, "phases": [{"title": "Explore"}, {"title": "Future work"}]}))
-        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-    let root_id = root["id"].as_str().unwrap();
-    let root_url = format!("{}/api/plans/{root_id}", h.base);
-    let old = Uuid::new_v4();
-    let new = Uuid::new_v4();
-    let question = Uuid::new_v4();
-    let blocks = Uuid::new_v4();
-    let landmarks = Uuid::new_v4();
-    let delivery = Uuid::new_v4();
-    let first: serde_json::Value = h.client.patch(format!("{root_url}/authoring"))
-        .json(&json!({"revision": 0, "operations": [
-            {"op": "put_entry", "id": old, "entry": {"kind": "decision", "text": "Use street scale"}},
-            {"op": "put_entry", "id": question, "entry": {"kind": "question", "text": "Which scale?", "answer": old}}
-        ]})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-    let branch: serde_json::Value = h.client.post(format!("{root_url}/branches"))
-        .json(&json!({"title": "Prototype", "all_pending": true, "phases": [{"title": "Try it"}], "parent_phase_refs": [root["phases"][0]["id"]]}))
-        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-    let branch_id = branch["id"].as_str().unwrap();
-    let branch_url = format!("{}/api/plans/{branch_id}", h.base);
-    let branch_phase = branch["phases"][0]["id"].as_str().unwrap();
-    let root_pending: serde_json::Value = h
+    let patched: serde_json::Value = h
         .client
-        .get(&root_url)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(root_pending["phases"][0]["status"], "pending");
-    h.client.patch(format!("{branch_url}/authoring"))
-        .json(&json!({"revision": 0, "operations": [
-            {"op": "edit_phase", "id": branch_phase, "basis": [old], "implementation": "Grow an ordinary town"}
-        ]})).send().await.unwrap().error_for_status().unwrap();
-    h.client.patch(format!("{branch_url}/authoring"))
-        .json(&json!({"revision": 1, "operations": [
-            {"op": "record_evidence", "id": branch_phase, "observation": "The model builds street-scale features", "revision": 1, "ancestors": { (root_id): first["authoring"]["revision"] }}
-        ]})).send().await.unwrap().error_for_status().unwrap();
-    let changed: serde_json::Value = h.client.patch(format!("{root_url}/authoring"))
-        .json(&json!({"revision": first["authoring"]["revision"], "operations": [
-            {"op": "retire_entry", "id": old, "successors": [new]},
-            {"op": "put_entry", "id": new, "entry": {"kind": "decision", "text": "Use city scale"}},
-            {"op": "put_entry", "id": question, "entry": {"kind": "question", "text": "Which scale?", "answer": new}},
-            {"op": "retire_phase", "id": root["phases"][1]["id"], "successors": [blocks, landmarks]},
-            {"op": "add_phase", "id": blocks, "title": "Grow city blocks"},
-            {"op": "add_phase", "id": landmarks, "title": "Grow city landmarks"}
-        ]})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-    assert_eq!(changed["phases"][1]["status"], "skipped");
-    assert!(changed["phases"][1]["retired_at"].is_string());
-    assert!(changed["phases"][1]["completed_at"].is_null());
-    let replaced_id = root["phases"][1]["id"].as_str().unwrap();
-    assert_eq!(
-        changed["authoring"]["phases"][replaced_id]["successors"],
-        json!([blocks, landmarks])
-    );
-    let reconsidered: serde_json::Value = h.client.patch(format!("{root_url}/authoring"))
-        .json(&json!({"revision": changed["authoring"]["revision"], "reason": "The prototype leaves the scale open", "operations": [
-            {"op": "retire_entry", "id": new},
-            {"op": "put_entry", "id": question, "entry": {"kind": "question", "text": "Which scale?"}},
-            {"op": "add_phase", "id": delivery, "title": "Develop city fabric"},
-            {"op": "edit_phase", "id": delivery, "follows_up": [root["phases"][0]["id"]]},
-            {"op": "retire_phase", "id": blocks, "successors": [delivery]},
-            {"op": "retire_phase", "id": landmarks, "successors": [delivery]}
-        ]})).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-    assert!(reconsidered["authoring"]["entries"][1]["answer"].is_null());
-    assert_eq!(
-        reconsidered["phases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|phase| phase["retired_at"].is_null())
-            .count(),
-        2
-    );
-    let inherited: serde_json::Value = h
-        .client
-        .get(&branch_url)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(
-        inherited["authoring"]["needs_review"][branch_phase],
-        json!([old])
-    );
-    assert_eq!(
-        inherited["authoring"]["phases"][branch_phase]["evidence"][0]["ancestors"][root_id],
-        first["authoring"]["revision"]
-    );
-}
-
-#[tokio::test]
-async fn plan_guidance_inherits_live_values_and_audits_revisions() {
-    let h = Harness::new().await;
-    let root: serde_json::Value = h
-        .client
-        .post(format!("{}/api/repos/guidance/plans", h.base))
+        .post(format!("{}/api/repos/authoring/plan-patch", h.base))
         .json(&json!({
-            "title": "Root", "phases": [{"title": "Build"}],
-            "outcome": " User benefit ", "principles": [" Preserve requirements "],
-            "assumptions": ["The approach fits"],
-            "boundaries": [{"source": "user_requirement", "text": " Browser only "}]
+            "reason": "Refine architecture",
+            "operations": [
+                {
+                    "op": "edit_node",
+                    "node_id": id,
+                    "body": "Reuse the existing owner",
+                    "revision": revision
+                },
+                {
+                    "op": "create_node",
+                    "temp_id": "child",
+                    "parent_id": id,
+                    "title": "Implement",
+                    "state": "ready",
+                    "size": "m"
+                }
+            ]
         }))
         .send()
         .await
@@ -2245,23 +2103,164 @@ async fn plan_guidance_inherits_live_values_and_audits_revisions() {
         .json()
         .await
         .unwrap();
-    let root_id = root["id"].as_str().unwrap();
-    assert_eq!(root["outcome"], "User benefit");
-    assert_eq!(root["principles"], json!(["Preserve requirements"]));
-    assert_eq!(
-        root["boundaries"],
-        json!([{"source": "user_requirement", "text": "Browser only"}])
-    );
+    assert_eq!(patched["applied"], 2);
+    let child_id = patched["created_node_ids"]["child"].as_str().unwrap();
 
-    let branch: serde_json::Value = h.client
-        .post(format!("{}/api/plans/{root_id}/branches", h.base))
-        .json(&json!({"title": "Branch", "phases": [{"title": "Investigate"}], "outcome": "Local benefit"}))
-        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    // Stale revision on root fails with 409 Conflict.
+    let stale = h
+        .client
+        .patch(&url)
+        .json(&json!({"revision": revision, "body": "Stale form"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), reqwest::StatusCode::CONFLICT);
+
+    // Listing repo roots returns summaries with leaf rollups.
+    let listed: serde_json::Value = h
+        .client
+        .get(format!("{}/api/repos/authoring/plan-nodes", h.base))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed[0]["id"], id);
+    assert_eq!(listed[0]["total_leaves"], 1);
+    assert_eq!(listed[0]["ready_leaves"], 1);
+
+    let current: serde_json::Value = h
+        .client
+        .get(&url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(current["body"], "Reuse the existing owner");
+    assert_eq!(current["children"][0]["id"], child_id);
+
+    // Editing child with its current revision succeeds.
+    let child_url = format!("{}/api/plan-nodes/{child_id}", h.base);
+    let saved: serde_json::Value = h
+        .client
+        .patch(&child_url)
+        .json(&json!({"revision": 1, "title": "Current task", "state": "in_progress"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(saved["title"], "Current task");
+    assert_eq!(saved["state"], "in_progress");
+}
+
+#[tokio::test]
+async fn plan_node_lineage_entries_basis_evidence_and_dependencies() {
+    let h = Harness::new().await;
+
+    let root: serde_json::Value = h
+        .client
+        .post(format!("{}/api/repos/lineage/plan-nodes", h.base))
+        .json(&json!({"title": "City", "body": "Grow urban fabric"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let root_id = root["id"].as_str().unwrap();
+
+    // Add boundary + blocking question + decision on root.
+    let boundary: serde_json::Value = h
+        .client
+        .post(format!("{}/api/plan-nodes/{root_id}/entries", h.base))
+        .json(&json!({
+            "kind": "boundary",
+            "attribution": "user_requirement",
+            "text": "Browser only"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let boundary_id = boundary["id"].as_str().unwrap();
+
+    let question: serde_json::Value = h
+        .client
+        .post(format!("{}/api/plan-nodes/{root_id}/entries", h.base))
+        .json(&json!({
+            "kind": "question",
+            "text": "Which scale?",
+            "blocking": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let question_id = question["id"].as_str().unwrap();
+
+    let decision: serde_json::Value = h
+        .client
+        .post(format!("{}/api/plan-nodes/{root_id}/entries", h.base))
+        .json(&json!({
+            "kind": "decision",
+            "text": "Use street scale"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let decision_id = decision["id"].as_str().unwrap();
+
+    // Create child + grandchild.
+    let branch: serde_json::Value = h
+        .client
+        .post(format!("{}/api/repos/lineage/plan-nodes", h.base))
+        .json(&json!({"parent_id": root_id, "title": "Prototype"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     let branch_id = branch["id"].as_str().unwrap();
+
     let leaf: serde_json::Value = h
         .client
-        .post(format!("{}/api/plans/{branch_id}/branches", h.base))
-        .json(&json!({"title": "Leaf", "phases": [{"title": "Probe"}]}))
+        .post(format!("{}/api/repos/lineage/plan-nodes", h.base))
+        .json(&json!({
+            "parent_id": branch_id,
+            "title": "Try it",
+            "state": "ready",
+            "acceptance": "Renders in browser"
+        }))
         .send()
         .await
         .unwrap()
@@ -2271,22 +2270,24 @@ async fn plan_guidance_inherits_live_values_and_audits_revisions() {
         .await
         .unwrap();
     let leaf_id = leaf["id"].as_str().unwrap();
-    assert_eq!(leaf["outcome"], "");
-    assert_eq!(leaf["principles"], json!([]));
-    assert_eq!(leaf["assumptions"], json!([]));
-    assert_eq!(leaf["boundaries"], json!([]));
-    assert_eq!(leaf["ancestors"][0]["boundaries"], root["boundaries"]);
-    assert_eq!(leaf["ancestors"][0]["id"], root_id);
-    assert_eq!(leaf["ancestors"][1]["outcome"], "Local benefit");
+    assert_eq!(leaf["depth"], 2);
+    assert_eq!(leaf["ancestors"].as_array().unwrap().len(), 2);
+    assert_eq!(leaf["dispatchable"], false);
 
-    let updated: serde_json::Value = h.client
-        .patch(format!("{}/api/plans/{root_id}", h.base))
-        .json(&json!({"principles": ["Evidence before changes", "Preserve requirements"], "assumptions": [], "boundaries": [{"source": "user_correction", "text": "No durable recovery machinery"}], "note": "Probe disproved assumption"}))
-        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-    assert_eq!(updated["outcome"], "User benefit");
-    let reread: serde_json::Value = h
+    // Move cycle rejected (root under leaf -> 400).
+    let bad_move = h
         .client
-        .get(format!("{}/api/plans/{leaf_id}", h.base))
+        .post(format!("{}/api/plan-nodes/{root_id}/move", h.base))
+        .json(&json!({"parent_id": leaf_id}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_move.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // Open questions endpoint lists the blocking question; ready endpoint is empty.
+    let questions: serde_json::Value = h
+        .client
+        .get(format!("{}/api/repos/lineage/plan-nodes/questions", h.base))
         .send()
         .await
         .unwrap()
@@ -2295,104 +2296,189 @@ async fn plan_guidance_inherits_live_values_and_audits_revisions() {
         .json()
         .await
         .unwrap();
-    assert_eq!(reread["ancestors"][0]["principles"], updated["principles"]);
-    assert_eq!(reread["ancestors"][0]["revision"], updated["revision"]);
-    assert_eq!(reread["ancestors"][0]["assumptions"], json!([]));
-    assert_eq!(reread["ancestors"][0]["boundaries"], updated["boundaries"]);
-    assert_eq!(
-        reread["revision"], leaf["revision"],
-        "ancestor edits must not copy into descendants"
-    );
+    assert_eq!(questions.as_array().unwrap().len(), 1);
+    assert_eq!(questions[0]["entry"]["id"], question_id);
 
-    for invalid in [
-        json!({"outcome": "x".repeat(1001)}),
-        json!({"principles": [" "]}),
-        json!({"principles": vec!["rule"; 11]}),
-        json!({"assumptions": ["x".repeat(501)]}),
-        json!({"boundaries": [{"source": "agent_proposal", "text": " "}]}),
-        json!({"boundaries": [{"source": "user_correction", "text": "x".repeat(501)}]}),
-        json!({"boundaries": vec![json!({"source": "user_requirement", "text": "Limit"}); 11]}),
-    ] {
-        let response = h
-            .client
-            .patch(format!("{}/api/plans/{root_id}", h.base))
-            .json(&invalid)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 400);
-    }
-    let unchanged: serde_json::Value = h
+    let ready_blocked: serde_json::Value = h
         .client
-        .get(format!("{}/api/plans/{root_id}", h.base))
+        .get(format!("{}/api/repos/lineage/plan-nodes/ready", h.base))
         .send()
         .await
+        .unwrap()
+        .error_for_status()
         .unwrap()
         .json()
         .await
         .unwrap();
-    assert_eq!(unchanged["revision"], updated["revision"]);
+    assert_eq!(ready_blocked, json!([]));
 
-    // Repeating the current values must not manufacture a guidance change.
+    // Answer the question with the decision -> leaf becomes ready.
     h.client
-        .patch(format!("{}/api/plans/{root_id}", h.base))
-        .json(&json!({"outcome": "User benefit", "assumptions": []}))
+        .patch(format!("{}/api/plan-entries/{question_id}", h.base))
+        .json(&json!({"answer_entry_id": decision_id}))
         .send()
         .await
         .unwrap()
         .error_for_status()
         .unwrap();
+
+    let ready_now: serde_json::Value = h
+        .client
+        .get(format!("{}/api/repos/lineage/plan-nodes/ready", h.base))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ready_now.as_array().unwrap().len(), 1);
+    assert_eq!(ready_now[0]["id"], leaf_id);
+
+    // Cross-tree dependency + cycle rejection.
+    let prereq: serde_json::Value = h
+        .client
+        .post(format!("{}/api/repos/lineage/plan-nodes", h.base))
+        .json(&json!({"title": "Asset pipeline", "state": "ready"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let prereq_id = prereq["id"].as_str().unwrap();
+
+    let dep_added: serde_json::Value = h
+        .client
+        .post(format!("{}/api/plan-nodes/{leaf_id}/dependencies", h.base))
+        .json(&json!({"depends_on_id": prereq_id}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(dep_added["dispatchable"], false);
+
+    let dep_cycle = h
+        .client
+        .post(format!(
+            "{}/api/plan-nodes/{prereq_id}/dependencies",
+            h.base
+        ))
+        .json(&json!({"depends_on_id": leaf_id}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dep_cycle.status(), reqwest::StatusCode::BAD_REQUEST);
+
     h.client
-        .patch(format!("{}/api/plans/{root_id}", h.base))
-        .json(&json!({"outcome": "", "principles": [], "boundaries": []}))
+        .delete(format!(
+            "{}/api/plan-nodes/{leaf_id}/dependencies/{prereq_id}",
+            h.base
+        ))
         .send()
         .await
         .unwrap()
         .error_for_status()
         .unwrap();
+
+    // Basis staleness + evidence + retiring decision reopens question.
+    h.client
+        .put(format!("{}/api/plan-nodes/{leaf_id}/basis", h.base))
+        .json(&json!({"entry_ids": [decision_id, boundary_id]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let evidence: serde_json::Value = h
+        .client
+        .post(format!("{}/api/plan-nodes/{leaf_id}/evidence", h.base))
+        .json(&json!({
+            "observation": "The model builds street-scale features",
+            "reference": "src/city.rs"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(evidence["ancestor_revisions"][root_id].is_number());
+
+    // Retire the decision -> marks basis stale (retired) AND reopens the question!
+    h.client
+        .post(format!("{}/api/plan-entries/{decision_id}/retire", h.base))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let leaf_after: serde_json::Value = h
+        .client
+        .get(format!("{}/api/plan-nodes/{leaf_id}", h.base))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(leaf_after["needs_review"], true);
+    assert_eq!(leaf_after["dispatchable"], false);
+    assert!(leaf_after["basis"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b["entry_id"] == decision_id && b["retired"] == true && b["stale"] == true));
+
+    // Tree and events endpoints.
+    let tree: serde_json::Value = h
+        .client
+        .get(format!(
+            "{}/api/repos/lineage/plan-nodes/tree?root_id={root_id}",
+            h.base
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(tree.as_array().unwrap().len(), 3);
+
     let events: Vec<serde_json::Value> = h
         .client
-        .get(format!("{}/api/plans/{root_id}/events", h.base))
+        .get(format!("{}/api/plan-nodes/{root_id}/events", h.base))
         .send()
         .await
+        .unwrap()
+        .error_for_status()
         .unwrap()
         .json()
         .await
         .unwrap();
-    let changes: Vec<_> = events
+    assert!(events
         .iter()
-        .filter(|event| event["event_type"] == "guidance_changed")
-        .collect();
-    assert_eq!(changes.len(), 3);
-    assert_eq!(
-        changes[0]["guidance_after"],
-        json!({"outcome": "", "principles": [], "assumptions": [], "boundaries": []})
-    );
-    assert_eq!(
-        changes[1]["guidance_before"]["assumptions"],
-        json!(["The approach fits"])
-    );
-    assert_eq!(changes[1]["guidance_after"]["assumptions"], json!([]));
-    assert_eq!(
-        changes[1]["guidance_before"]["boundaries"],
-        root["boundaries"]
-    );
-    assert_eq!(
-        changes[1]["guidance_after"]["boundaries"],
-        updated["boundaries"]
-    );
-    assert_eq!(
-        changes[0]["guidance_before"]["boundaries"],
-        updated["boundaries"]
-    );
-    assert_eq!(changes[1]["note"], "Probe disproved assumption");
-    assert_eq!(changes[1]["actor_kind"], "user");
-    assert!(changes[2]["guidance_before"].is_null());
-    assert_eq!(changes[2]["guidance_after"]["outcome"], "User benefit");
+        .any(|e| e["event_type"] == "question_reopened"));
 }
 
 #[tokio::test]
-async fn published_plan_lifecycle_projects_into_app_state() {
+async fn published_plan_tree_lifecycle_projects_into_app_state() {
     let h = Harness::new().await;
     let repo_name = "planned";
     let repo_path = h.repos_root().join(repo_name);
@@ -2422,52 +2508,80 @@ async fn published_plan_lifecycle_projects_into_app_state() {
 
     let response = h
         .client
-        .post(format!("{}/api/repos/{repo_name}/plans", h.base))
+        .post(format!("{}/api/repos/{repo_name}/plan-nodes", h.base))
         .json(&json!({
             "title": "Native plans",
-            "summary": "Publish durable phases",
-            "attach_pty_id": pty_id,
-            "phases": [
-                { "title": "Backend", "description": "Schema and service" },
-                { "title": "Frontend", "description": "Plan workspace" }
-            ]
+            "body": "Publish durable plan tree",
+            "state": "in_progress",
+            "attach_pty_id": pty_id
         }))
         .send()
         .await
         .unwrap();
     assert_eq!(response.status(), 201);
-    let created: serde_json::Value = response.json().await.unwrap();
-    let plan_id = created["id"].as_str().unwrap();
-    let first_phase_id = created["phases"][0]["id"].as_str().unwrap();
-    let second_phase_id = created["phases"][1]["id"].as_str().unwrap();
-    assert_eq!(created["phases"][0]["status"], "in_progress");
-    assert_eq!(created["phases"][1]["status"], "pending");
-    assert_eq!(
-        created["attachments"][0]["pty_session_id"],
-        pty_id.to_string()
-    );
+    let root: serde_json::Value = response.json().await.unwrap();
+    let root_id = root["id"].as_str().unwrap();
+    assert_eq!(root["attachments"][0]["pty_session_id"], pty_id.to_string());
 
-    let reordered: serde_json::Value = h
+    let first: serde_json::Value = h
         .client
-        .patch(format!(
-            "{}/api/plans/{plan_id}/phases/{second_phase_id}",
-            h.base
-        ))
-        .json(&json!({ "position": 1 }))
+        .post(format!("{}/api/repos/{repo_name}/plan-nodes", h.base))
+        .json(&json!({
+            "parent_id": root_id,
+            "title": "Backend",
+            "body": "Schema and service",
+            "state": "in_progress"
+        }))
         .send()
         .await
+        .unwrap()
+        .error_for_status()
         .unwrap()
         .json()
         .await
         .unwrap();
-    assert_eq!(reordered["phases"][0]["id"], second_phase_id);
-    assert_eq!(reordered["phases"][1]["id"], first_phase_id);
+    let first_id = first["id"].as_str().unwrap();
 
+    let second: serde_json::Value = h
+        .client
+        .post(format!("{}/api/repos/{repo_name}/plan-nodes", h.base))
+        .json(&json!({
+            "parent_id": root_id,
+            "title": "Frontend",
+            "body": "Plan workspace",
+            "state": "ready"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let second_id = second["id"].as_str().unwrap();
+
+    // Reorder second before first via /move.
+    let reordered: serde_json::Value = h
+        .client
+        .post(format!("{}/api/plan-nodes/{second_id}/move", h.base))
+        .json(&json!({"to_start": true}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reordered["position"], 1);
+
+    // Cross-repo attachment is rejected with 400.
     let other_pty = insert_test_pty(&h.state.pool, "other-repo", &repo_path).await;
     let cross_repo = h
         .client
-        .post(format!("{}/api/plans/{plan_id}/attachments", h.base))
-        .json(&json!({ "pty_session_id": other_pty }))
+        .post(format!("{}/api/plan-nodes/{root_id}/attach", h.base))
+        .json(&json!({"pty_session_id": other_pty}))
         .send()
         .await
         .unwrap();
@@ -2478,6 +2592,8 @@ async fn published_plan_lifecycle_projects_into_app_state() {
         .get(format!("{}/api/app-state", h.base))
         .send()
         .await
+        .unwrap()
+        .error_for_status()
         .unwrap()
         .json()
         .await
@@ -2490,45 +2606,37 @@ async fn published_plan_lifecycle_projects_into_app_state() {
         .unwrap();
     assert_eq!(session["activity"]["state"], "working");
     assert_eq!(session["activity"]["summary"], "Implementing the API");
-    assert_eq!(session["current_plan"]["id"], plan_id);
-    assert_eq!(session["current_plan"]["current_phase_title"], "Backend");
+    assert_eq!(session["current_plan"]["node_id"], root_id);
+    assert_eq!(session["current_plan"]["root_id"], root_id);
+    assert_eq!(session["current_plan"]["total_leaves"], 2);
+    assert_eq!(session["current_plan"]["done_leaves"], 0);
     assert_eq!(state["plans"][0]["title"], "Native plans");
 
-    let premature = h
-        .client
-        .patch(format!("{}/api/plans/{plan_id}", h.base))
-        .json(&json!({ "status": "completed" }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(premature.status(), 400);
-
-    for phase_id in [first_phase_id, second_phase_id] {
-        let response = h
+    // Complete leaves and root, and detach PTY.
+    for node_id in [first_id, second_id, root_id] {
+        let resp = h
             .client
-            .patch(format!("{}/api/plans/{plan_id}/phases/{phase_id}", h.base))
-            .json(&json!({ "status": "completed", "status_note": "done" }))
+            .patch(format!("{}/api/plan-nodes/{node_id}", h.base))
+            .json(&json!({"state": "done", "note": "shipped"}))
             .send()
             .await
             .unwrap();
-        assert_eq!(response.status(), 200);
+        assert_eq!(resp.status(), 200);
     }
-
-    let response = h
+    let detached = h
         .client
-        .patch(format!("{}/api/plans/{plan_id}", h.base))
-        .json(&json!({ "status": "completed", "note": "shipped" }))
+        .delete(format!(
+            "{}/api/plan-nodes/{root_id}/attach/{pty_id}",
+            h.base
+        ))
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), 200);
-    let closed: serde_json::Value = response.json().await.unwrap();
-    assert_eq!(closed["status"], "completed");
-    assert_eq!(closed["attachments"], json!([]));
+    assert_eq!(detached.status(), 200);
 
     let open: serde_json::Value = h
         .client
-        .get(format!("{}/api/repos/{repo_name}/plans", h.base))
+        .get(format!("{}/api/repos/{repo_name}/plan-nodes", h.base))
         .send()
         .await
         .unwrap()
@@ -2536,10 +2644,11 @@ async fn published_plan_lifecycle_projects_into_app_state() {
         .await
         .unwrap();
     assert_eq!(open, json!([]));
+
     let all: serde_json::Value = h
         .client
         .get(format!(
-            "{}/api/repos/{repo_name}/plans?include_closed=true",
+            "{}/api/repos/{repo_name}/plan-nodes?include_closed=true",
             h.base
         ))
         .send()
@@ -2548,11 +2657,12 @@ async fn published_plan_lifecycle_projects_into_app_state() {
         .json()
         .await
         .unwrap();
-    assert_eq!(all[0]["status"], "completed");
+    assert_eq!(all[0]["state"], "done");
+    assert_eq!(all[0]["done_leaves"], 2);
 
     let history: serde_json::Value = h
         .client
-        .get(format!("{}/api/plans/{plan_id}/events", h.base))
+        .get(format!("{}/api/plan-nodes/{root_id}/events", h.base))
         .send()
         .await
         .unwrap()
@@ -2560,7 +2670,7 @@ async fn published_plan_lifecycle_projects_into_app_state() {
         .await
         .unwrap();
     assert!(
-        history.as_array().unwrap().len() >= 6,
+        history.as_array().unwrap().len() >= 3,
         "plan transitions should be auditable"
     );
 

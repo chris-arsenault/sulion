@@ -108,9 +108,9 @@ async fn root_plan_collapse_balanced_budget_refill_and_session_cap() {
             .unwrap();
     let root_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO plans (id, root_plan_id, repo_name, title, summary, status, \
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, state, \
              created_by_pty_id, created_by_agent_session_uuid, created_at, updated_at) \
-         VALUES ($1, $1, 'sulion', 'Nebula rollout root', 'Coordinate nebula rollout', 'active', $2, $3, $4, $4)",
+         VALUES ($1, 'sulion', NULL, 1, 'Nebula rollout root', 'Coordinate nebula rollout', 'in_progress', $2, $3, $4, $4)",
     )
     .bind(root_id)
     .bind(plan_pty)
@@ -125,9 +125,9 @@ async fn root_plan_collapse_balanced_budget_refill_and_session_cap() {
         let bid = Uuid::new_v4();
         branch_ids.push(bid);
         sqlx::query(
-            "INSERT INTO plans (id, root_plan_id, parent_plan_id, depth, repo_name, title, summary, status, \
+            "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, state, \
                  created_by_pty_id, created_by_agent_session_uuid, created_at, updated_at) \
-             VALUES ($1, $2, $2, 1, 'sulion', $3, 'Nebula rollout branch work', 'active', $4, $5, $6, $6)",
+             VALUES ($1, 'sulion', $2, $7, $3, 'Nebula rollout branch work', 'in_progress', $4, $5, $6, $6)",
         )
         .bind(bid)
         .bind(root_id)
@@ -135,6 +135,7 @@ async fn root_plan_collapse_balanced_budget_refill_and_session_cap() {
         .bind(plan_pty)
         .bind(plan_session)
         .bind(base + ChronoDuration::minutes(10 - i))
+        .bind(i as i32)
         .execute(&pool)
         .await
         .unwrap();
@@ -198,15 +199,16 @@ async fn root_plan_collapse_balanced_budget_refill_and_session_cap() {
     for i in 0..8 {
         let rid = Uuid::new_v4();
         sqlx::query(
-            "INSERT INTO plans (id, root_plan_id, repo_name, title, summary, status, \
+            "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, state, \
                  created_by_pty_id, created_by_agent_session_uuid, created_at, updated_at) \
-             VALUES ($1, $1, 'sulion', $2, 'Orion refill work', 'active', $3, $4, $5, $5)",
+             VALUES ($1, 'sulion', NULL, $6, $2, 'Orion refill work', 'in_progress', $3, $4, $5, $5)",
         )
         .bind(rid)
         .bind(format!("Orion migration root {i}"))
         .bind(plan_pty)
         .bind(plan_session)
         .bind(base + ChronoDuration::minutes(40 + i))
+        .bind((i + 2) as i32)
         .execute(&pool)
         .await
         .unwrap();
@@ -376,9 +378,9 @@ async fn multi_turn_chronological_episode_for_plan_and_direct_topic() {
     let plan_id = Uuid::new_v4();
     let phase_id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO plans (id, root_plan_id, repo_name, title, summary, status, \
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, state, \
              created_by_pty_id, created_by_agent_session_uuid, created_at, updated_at) \
-         VALUES ($1, $1, 'sulion', 'Webhook retry queue fix', 'Fix webhook stall under bursts', 'completed', \
+         VALUES ($1, 'sulion', NULL, 1, 'Webhook retry queue fix', 'Fix webhook stall under bursts', 'done', \
                  $2, $3, $4, $5)",
     )
     .bind(plan_id)
@@ -390,8 +392,8 @@ async fn multi_turn_chronological_episode_for_plan_and_direct_topic() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_phases (id, plan_id, position, title, description, status, created_at, updated_at) \
-         VALUES ($1, $2, 1, 'Jittered backoff', 'Fix webhook retry queue stall', 'completed', $3, $4)",
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, state, created_at, updated_at) \
+         VALUES ($1, 'sulion', $2, 1, 'Jittered backoff', 'Fix webhook retry queue stall', 'done', $3, $4)",
     )
     .bind(phase_id)
     .bind(plan_id)
@@ -401,7 +403,7 @@ async fn multi_turn_chronological_episode_for_plan_and_direct_topic() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_attachments (id, plan_id, pty_session_id, agent_session_uuid, attached_at, detached_at) \
+        "INSERT INTO plan_attachments (id, node_id, pty_session_id, agent_session_uuid, attached_at, detached_at) \
          VALUES (gen_random_uuid(), $1, $2, $3, $4, $5)",
     )
     .bind(plan_id)
@@ -413,10 +415,10 @@ async fn multi_turn_chronological_episode_for_plan_and_direct_topic() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_events (plan_id, phase_id, event_type, actor_kind, agent_session_uuid, to_status, created_at) \
-         VALUES ($1, NULL, 'plan_created', 'agent', $3, 'active', $4), \
-                ($1, $2, 'phase_status_changed', 'agent', $3, 'in_progress', $5), \
-                ($1, $2, 'phase_status_changed', 'agent', $3, 'completed', $6)",
+        "INSERT INTO plan_events (node_id, event_type, actor_kind, agent_session_uuid, to_state, created_at) \
+         VALUES ($1, 'node_created', 'agent', $3, 'in_progress', $4), \
+                ($2, 'node_state_changed', 'agent', $3, 'in_progress', $5), \
+                ($2, 'node_state_changed', 'agent', $3, 'done', $6)",
     )
     .bind(plan_id)
     .bind(phase_id)
@@ -959,9 +961,9 @@ async fn bounded_one_hop_provenance_enforces_tenant_isolation_on_both_ends() {
     let root_plan = Uuid::new_v4();
     let visible_branch = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO plans (id, root_plan_id, repo_name, title, summary, status, \
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, state, \
              created_by_pty_id, created_by_agent_session_uuid, created_at, updated_at) \
-         VALUES ($1, $1, 'sulion', 'Hyperion router rollout', 'hyperion_router_edge plan', 'active', $2, $3, $4, $4)",
+         VALUES ($1, 'sulion', NULL, 1, 'Hyperion router rollout', 'hyperion_router_edge plan', 'in_progress', $2, $3, $4, $4)",
     )
     .bind(root_plan)
     .bind(parent_pty)
@@ -971,7 +973,7 @@ async fn bounded_one_hop_provenance_enforces_tenant_isolation_on_both_ends() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_attachments (id, plan_id, pty_session_id, agent_session_uuid, attached_at, detached_at) \
+        "INSERT INTO plan_attachments (id, node_id, pty_session_id, agent_session_uuid, attached_at, detached_at) \
          VALUES (gen_random_uuid(), $1, $2, $3, $4, $5)",
     )
     .bind(root_plan)
@@ -983,8 +985,8 @@ async fn bounded_one_hop_provenance_enforces_tenant_isolation_on_both_ends() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plan_events (plan_id, event_type, actor_kind, agent_session_uuid, to_status, created_at) \
-         VALUES ($1, 'plan_created', 'agent', $2, 'active', $3)",
+        "INSERT INTO plan_events (node_id, event_type, actor_kind, agent_session_uuid, to_state, created_at) \
+         VALUES ($1, 'node_created', 'agent', $2, 'in_progress', $3)",
     )
     .bind(root_plan)
     .bind(parent_session)
@@ -993,9 +995,9 @@ async fn bounded_one_hop_provenance_enforces_tenant_isolation_on_both_ends() {
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO plans (id, root_plan_id, parent_plan_id, depth, repo_name, title, summary, status, \
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, state, \
              created_by_pty_id, created_by_agent_session_uuid, created_at, updated_at) \
-         VALUES ($1, $2, $2, 1, 'sulion', 'Visible sibling subplan', 'Followup branch', 'active', $3, $4, $5, $5)",
+         VALUES ($1, 'sulion', $2, 1, 'Visible sibling subplan', 'Followup branch', 'in_progress', $3, $4, $5, $5)",
     )
     .bind(visible_branch)
     .bind(root_plan)
@@ -1067,12 +1069,12 @@ async fn bounded_one_hop_provenance_enforces_tenant_isolation_on_both_ends() {
     .await
     .unwrap();
 
-    // 1) Foreign-tenant branch sharing root_plan_id.
+    // 1) Foreign-tenant branch sharing root parent.
     let foreign_branch = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO plans (id, root_plan_id, parent_plan_id, depth, repo_name, title, summary, status, \
-             created_by_pty_id, created_at, updated_at) \
-         VALUES ($1, $2, $2, 1, 'sulion', 'FOREIGN_SECRET_BRANCH', 'Secret', 'active', $3, $4, $4)",
+        "INSERT INTO plan_nodes (id, repo_name, parent_id, position, title, body, state, \
+             owner_id, created_by_pty_id, created_at, updated_at) \
+         VALUES ($1, 'sulion', $2, 2, 'FOREIGN_SECRET_BRANCH', 'Secret', 'in_progress', $3, $3, $4, $4)",
     )
     .bind(foreign_branch)
     .bind(root_plan)

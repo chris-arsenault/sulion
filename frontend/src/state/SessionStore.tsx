@@ -22,7 +22,7 @@ import type {
   MetaRepoView,
   NodeView,
   NotificationView,
-  PlanSummaryView,
+  PlanNodeSummary,
   RepoView,
   SessionView,
   StatsResponse,
@@ -58,7 +58,7 @@ export interface SessionStore {
   metaRepos: MetaRepoView[];
   workspaces: WorkspaceView[];
   stats: StatsResponse | null;
-  plans: PlanSummaryView[];
+  plans: PlanNodeSummary[];
   notifications: NotificationView[];
   selectedSessionId: string | null;
   lastError: string | null;

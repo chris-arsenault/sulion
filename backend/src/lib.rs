@@ -42,7 +42,6 @@ pub mod node_runtime;
 pub mod notifications;
 pub mod plan_cli;
 pub mod plans;
-pub mod project;
 pub mod pty;
 pub mod repo_ci;
 pub mod repo_lifecycle;

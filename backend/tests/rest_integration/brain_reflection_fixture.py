@@ -40,7 +40,7 @@ if leads["user_followups"]:
     locator = opened["parts"][0]["locator"]
     evidence = [{"role": "correction", "source": locator}]
     for plan in leads["plan_changes"]:
-        key = {k: plan[k] for k in ("plan_id", "event_id")}
+        key = {k: plan[k] for k in ("node_id", "event_id")}
         evidence.append({"role": "motivation", "source": {"kind": "plan_event", **key}})
         plans.append(key)
     for deployment in leads["deployments"]:

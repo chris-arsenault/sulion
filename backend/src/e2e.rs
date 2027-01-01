@@ -157,7 +157,8 @@ pub fn mock_terminal_script_path(repos_root: &Path) -> PathBuf {
 async fn reset_database(pool: &db::Pool) -> anyhow::Result<()> {
     sqlx::query(
         "TRUNCATE retrieval_embedding_backfills, retrieval_embedding_sources, retrieval_embeddings, \
-         plan_events, plan_attachments, plan_phases, plans, session_activity_state, \
+         plan_events, plan_attachments, plan_evidence, plan_node_basis, plan_node_diagrams, \
+         plan_entries, plan_dependencies, plan_embeddings, plan_nodes, session_activity_state, \
          events, event_blocks, timeline_turns, ingester_state, library_entries, \
          future_prompts, claude_sessions, pty_sessions, repos RESTART IDENTITY CASCADE",
     )
@@ -486,10 +487,10 @@ fn plan_transcript_records() -> [serde_json::Value; 2] {
     [
         json!({"type":"assistant","timestamp":"2026-04-20T01:00:07Z","message":{"role":"assistant","content":[{
             "type":"tool_use","id":"toolu_plan_1","name":"Bash",
-            "input":{"command":"sulion plan phase set 2 completed --note 'Timeline checks passed'"}
+            "input":{"command":"sulion plan edit --state done --note 'Timeline checks passed'"}
         }]}}),
         json!({"type":"user","timestamp":"2026-04-20T01:00:08Z","message":{"role":"user","content":[{
-            "type":"tool_result","tool_use_id":"toolu_plan_1","content":"2. [completed] Verify — Timeline checks passed","is_error":false
+            "type":"tool_result","tool_use_id":"toolu_plan_1","content":"[done] Verify — Timeline checks passed","is_error":false
         }]}}),
     ]
 }

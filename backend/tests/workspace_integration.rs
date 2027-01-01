@@ -22,7 +22,8 @@ async fn fresh_pool() -> db::Pool {
     sqlx::query(
         "TRUNCATE meta_repo_members, meta_repos, \
          retrieval_embedding_backfills, retrieval_embedding_sources, retrieval_embeddings, \
-         plan_events, plan_attachments, plan_phases, plans, session_activity_state, \
+         plan_events, plan_attachments, plan_node_diagrams, plan_evidence, plan_node_basis, \
+         plan_entries, plan_dependencies, plan_embeddings, plan_nodes, session_activity_state, \
          events, ingester_state, claude_sessions, pty_sessions, repos, \
          repo_runtime_state, repo_dirty_paths, timeline_session_state, \
          future_prompt_session_state, workspaces, workspace_dirty_paths RESTART IDENTITY CASCADE",

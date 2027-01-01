@@ -16,7 +16,7 @@ use super::{WorkspaceDirtyPaths, WorkspaceRecord, WorkspaceView};
 pub async fn load_workspace(pool: &Pool, id: Uuid) -> anyhow::Result<WorkspaceRecord> {
     let row = sqlx::query_as::<_, WorkspaceRecordRow>(
         "SELECT id, repo_name, kind, path, branch_name, base_ref, base_sha, merge_target, \
-                created_by_session_id, state, created_at, updated_at \
+                created_by_session_id, plan_node_id, state, created_at, updated_at \
            FROM workspaces \
           WHERE id = $1 AND state <> 'deleted'",
     )
@@ -32,7 +32,7 @@ pub async fn load_workspace_views(pool: &Pool) -> anyhow::Result<Vec<WorkspaceVi
     let rows = workspace_view_rows(
         pool,
         "SELECT id, repo_name, kind, path, branch_name, base_ref, base_sha, merge_target, \
-                created_by_session_id, state, git_revision, head_sha, head_subject, head_committed_at, \
+                created_by_session_id, plan_node_id, state, git_revision, head_sha, head_subject, head_committed_at, \
                 recent_commits_json, dirty_count, untracked_count, status_started_at, \
                 status_finished_at, status_error, created_at, updated_at \
            FROM workspaces \
@@ -46,7 +46,7 @@ pub async fn load_workspace_views(pool: &Pool) -> anyhow::Result<Vec<WorkspaceVi
 pub async fn load_workspace_view(pool: &Pool, id: Uuid) -> anyhow::Result<WorkspaceView> {
     let row = sqlx::query_as::<_, WorkspaceViewRow>(
         "SELECT id, repo_name, kind, path, branch_name, base_ref, base_sha, merge_target, \
-                created_by_session_id, state, git_revision, head_sha, head_subject, head_committed_at, \
+                created_by_session_id, plan_node_id, state, git_revision, head_sha, head_subject, head_committed_at, \
                 recent_commits_json, dirty_count, untracked_count, status_started_at, \
                 status_finished_at, status_error, created_at, updated_at \
            FROM workspaces \
@@ -123,6 +123,7 @@ struct WorkspaceRecordRow {
     base_sha: Option<String>,
     merge_target: Option<String>,
     created_by_session_id: Option<Uuid>,
+    plan_node_id: Option<Uuid>,
     state: String,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -140,6 +141,7 @@ impl WorkspaceRecordRow {
             base_sha: self.base_sha,
             merge_target: self.merge_target,
             created_by_session_id: self.created_by_session_id,
+            plan_node_id: self.plan_node_id,
             state: self.state,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -158,6 +160,7 @@ struct WorkspaceViewRow {
     base_sha: Option<String>,
     merge_target: Option<String>,
     created_by_session_id: Option<Uuid>,
+    plan_node_id: Option<Uuid>,
     state: String,
     git_revision: i64,
     head_sha: Option<String>,
@@ -212,6 +215,7 @@ impl WorkspaceViewRow {
             base_sha: self.base_sha,
             merge_target: self.merge_target,
             created_by_session_id: self.created_by_session_id,
+            plan_node_id: self.plan_node_id,
             state: self.state,
             created_at: self.created_at,
             updated_at: self.updated_at,

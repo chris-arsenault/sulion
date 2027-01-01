@@ -147,7 +147,8 @@ async fn plan_connector_authenticates_and_shares_plans_across_repositories() {
         "{initialize}"
     );
     let instructions = initialize["result"]["instructions"].as_str().unwrap();
-    assert!(instructions.contains("numbered phases and entries"));
+    assert!(instructions.contains("list_plan_roots"));
+    assert!(instructions.contains("get_plan_tree"));
     let rpc = |body: Value| {
         let request = request()
             .bearer_auth(&token)
@@ -167,32 +168,68 @@ async fn plan_connector_authenticates_and_shares_plans_across_repositories() {
     };
     let listed = rpc(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await;
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert!(tools.iter().any(|tool| tool["name"] == "update_plan_entry"));
+    for expected_tool in [
+        "list_repositories",
+        "list_plan_roots",
+        "get_plan_tree",
+        "read_plan_node",
+        "list_ready_nodes",
+        "list_open_questions",
+        "create_plan_node",
+        "edit_plan_node",
+        "move_plan_node",
+        "add_plan_dependency",
+        "remove_plan_dependency",
+        "add_plan_entry",
+        "edit_plan_entry",
+        "retire_plan_entry",
+        "set_plan_basis",
+        "record_plan_evidence",
+        "patch_plan",
+        "plan_history",
+        "list_repo_arconis_diagrams",
+        "register_arconis_diagram",
+        "attach_arconis_diagram",
+        "detach_arconis_diagram",
+    ] {
+        assert!(
+            tools.iter().any(|tool| tool["name"] == expected_tool),
+            "missing canonical MCP tool {expected_tool}"
+        );
+    }
     assert!(!tools.iter().any(|tool| tool["name"] == "save_plan"));
+    assert!(!tools.iter().any(|tool| tool["name"] == "create_plan"));
     let schema =
         |name: &str| &tools.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"];
-    assert!(!schema("update_plan_phase")["required"]
+    assert!(!schema("edit_plan_node")["required"]
         .as_array()
         .unwrap()
         .contains(&json!("revision")));
     let required = schema("patch_plan")["required"].as_array().unwrap();
-    assert_eq!(required.len(), 2);
-    assert!(required.contains(&json!("plan")) && required.contains(&json!("edits")));
-    assert!(schema("patch_plan")["properties"]
-        .get("operations")
-        .is_none());
-    let denied = rpc(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_plans", "arguments": {"repo": "../alpha"}}})).await;
+    assert!(required.contains(&json!("repo")) && required.contains(&json!("operations")));
+
+    let call = |name: &str, arguments: Value| {
+        rpc(json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments }
+        }))
+    };
+
+    let denied = call("list_plan_roots", json!({"repo": "../alpha"})).await;
     assert_eq!(denied["result"]["isError"], true);
+
     sqlx::query(
         "INSERT INTO repo_runtime_state (repo_name, path) VALUES ('alpha', '/repos/alpha')",
     )
     .execute(&h.state.pool)
     .await
     .unwrap();
-    let second_repo_plan: Value = h
+    let second_repo_node: Value = h
         .client
-        .post(format!("{}/api/repos/second-repo/plans", h.base))
-        .json(&json!({"title": "Second project", "phases": [{"title": "Build"}]}))
+        .post(format!("{}/api/repos/second-repo/plan-nodes", h.base))
+        .json(&json!({"title": "Second project", "body": "Build"}))
         .send()
         .await
         .unwrap()
@@ -201,160 +238,334 @@ async fn plan_connector_authenticates_and_shares_plans_across_repositories() {
         .json()
         .await
         .unwrap();
-    let repositories = rpc(json!({"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "list_plan_repositories", "arguments": {}}})).await;
+    let second_repo_id = second_repo_node["id"].as_str().unwrap();
+
+    let repositories = call("list_repositories", json!({})).await;
     assert_eq!(
         repositories["result"]["structuredContent"]["repositories"],
         json!(["alpha", "second-repo"])
     );
-    let second_repo_id = &second_repo_plan["id"];
-    let plans = rpc(json!({"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "list_plans", "arguments": {"repo": "second-repo"}}})).await;
+
+    let roots = call("list_plan_roots", json!({"repo": "second-repo"})).await;
     assert_eq!(
-        plans["result"]["structuredContent"]["plans"][0]["id"],
-        *second_repo_id
+        roots["result"]["structuredContent"]["roots"][0]["id"],
+        second_repo_id
     );
-    let read = rpc(json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "read_plan", "arguments": {"repo":"second-repo","plan":"Second project"}}})).await;
+
+    let read = call(
+        "read_plan_node",
+        json!({"repo": "second-repo", "node": "Second project"}),
+    )
+    .await;
     assert_eq!(
-        read["result"]["structuredContent"]["plan"]["id"],
-        *second_repo_id
+        read["result"]["structuredContent"]["node"]["id"],
+        second_repo_id
     );
-    let edited = rpc(json!({"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "update_plan", "arguments": {"plan_id": second_repo_id, "summary": "Edited from MCP"}}})).await;
+    assert!(read["result"]["structuredContent"]["node"]
+        .get("attachments")
+        .is_none());
+
+    let edited = call(
+        "edit_plan_node",
+        json!({"node_id": second_repo_id, "body": "Edited from MCP"}),
+    )
+    .await;
     assert_eq!(
-        edited["result"]["structuredContent"]["plan"]["summary"],
+        edited["result"]["structuredContent"]["node"]["body"],
         "Edited from MCP"
     );
-    let opened = rpc(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "create_plan", "arguments": {"repo": "alpha", "title": "City design", "phases": [{"title": "Build"}]}}})).await;
-    let plan = &opened["result"]["structuredContent"]["plan"];
-    let id = plan["id"].as_str().unwrap_or_else(|| panic!("{opened}"));
-    let phase_id = &plan["phases"][0]["id"];
-    let edited = rpc(json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "add_plan_entry", "arguments": {
-        "plan_id": id, "kind": "example", "text": "An inn seeds development",
-        "generalization": "Use site conditions and the template to choose the seed"
-    }}})).await;
-    assert_eq!(edited["result"]["isError"], false, "{edited}");
-    let example = &edited["result"]["structuredContent"]["plan"]["authoring"]["entries"][0]["id"];
-    assert!(example.is_string());
-    let phase_update = rpc(json!({"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "update_plan_phase", "arguments": {
-        "plan": "City design", "phase": 1, "implementation": "Extend the current field producer",
-        "acceptance": "The next round consumes the updated fields"
-    }}})).await;
-    assert_eq!(phase_update["result"]["isError"], false, "{phase_update}");
-    let patch = json!({"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "patch_plan", "arguments": {
-        "plan_id": id, "revision": 2, "operations": [
-            {"op": "edit_plan", "summary": "Refine city fabric"},
-            {"op": "edit_entry", "id": example, "rationale": "The site's conditions drive the choice"}
+
+    // Create root + child in `alpha` via MCP.
+    let created_root = call(
+        "create_plan_node",
+        json!({"repo": "alpha", "title": "City design", "body": "Initial draft"}),
+    )
+    .await;
+    let root = &created_root["result"]["structuredContent"]["node"];
+    let root_id = root["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{created_root}"));
+    assert_eq!(root["url"], format!("https://sulion.test/?node={root_id}"));
+
+    let created_child = call(
+        "create_plan_node",
+        json!({
+            "repo": "alpha",
+            "parent_id": root_id,
+            "title": "Build streets",
+            "state": "ready",
+            "size": "m",
+            "acceptance": "Streets connect cleanly"
+        }),
+    )
+    .await;
+    let child = &created_child["result"]["structuredContent"]["node"];
+    let child_id = child["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{created_child}"));
+
+    // Add boundary, blocking question, and decision entries via MCP.
+    let added_boundary = call(
+        "add_plan_entry",
+        json!({
+            "node_id": root_id,
+            "kind": "boundary",
+            "attribution": "user_requirement",
+            "text": "Keep existing refinement loop"
+        }),
+    )
+    .await;
+    assert_eq!(
+        added_boundary["result"]["isError"], false,
+        "{added_boundary}"
+    );
+    let boundary_id = added_boundary["result"]["structuredContent"]["entry"]["id"]
+        .as_str()
+        .unwrap();
+
+    let added_question = call(
+        "add_plan_entry",
+        json!({
+            "node_id": root_id,
+            "kind": "question",
+            "text": "Which grid spacing?",
+            "blocking": true
+        }),
+    )
+    .await;
+    assert_eq!(
+        added_question["result"]["isError"], false,
+        "{added_question}"
+    );
+    let question_id = added_question["result"]["structuredContent"]["entry"]["id"]
+        .as_str()
+        .unwrap();
+
+    let open_qs = call("list_open_questions", json!({"repo": "alpha"})).await;
+    assert_eq!(
+        open_qs["result"]["structuredContent"]["questions"][0]["entry"]["id"],
+        question_id
+    );
+    let ready_blocked = call("list_ready_nodes", json!({"repo": "alpha"})).await;
+    assert_eq!(
+        ready_blocked["result"]["structuredContent"]["nodes"],
+        json!([])
+    );
+
+    let added_decision = call(
+        "add_plan_entry",
+        json!({
+            "node_id": root_id,
+            "kind": "decision",
+            "text": "Use 32m blocks"
+        }),
+    )
+    .await;
+    let decision_id = added_decision["result"]["structuredContent"]["entry"]["id"]
+        .as_str()
+        .unwrap();
+
+    let answered = call(
+        "edit_plan_entry",
+        json!({"entry_id": question_id, "answer_entry_id": decision_id}),
+    )
+    .await;
+    assert_eq!(answered["result"]["isError"], false, "{answered}");
+
+    let ready_now = call("list_ready_nodes", json!({"repo": "alpha"})).await;
+    assert_eq!(
+        ready_now["result"]["structuredContent"]["nodes"][0]["id"],
+        child_id
+    );
+
+    // Basis + evidence + move + dependency via MCP.
+    let basis_res = call(
+        "set_plan_basis",
+        json!({"node_id": child_id, "entry_ids": [boundary_id]}),
+    )
+    .await;
+    assert_eq!(basis_res["result"]["isError"], false, "{basis_res}");
+
+    let ev_res = call(
+        "record_plan_evidence",
+        json!({
+            "node_id": child_id,
+            "observation": "Verified street spacing fixture",
+            "reference": "src/grid.rs"
+        }),
+    )
+    .await;
+    assert_eq!(ev_res["result"]["isError"], false, "{ev_res}");
+
+    // Patch plan atomically with temp_id / parent_ref + stale revision rejection.
+    let root_before_patch = call("read_plan_node", json!({"node": root_id})).await;
+    let root_rev = root_before_patch["result"]["structuredContent"]["node"]["revision"]
+        .as_i64()
+        .unwrap();
+    let patch_args = json!({
+        "repo": "alpha",
+        "reason": "Refine city fabric",
+        "operations": [
+            {
+                "op": "edit_node",
+                "node_id": root_id,
+                "body": "Refine city fabric",
+                "revision": root_rev
+            },
+            {
+                "op": "create_node",
+                "temp_id": "drainage",
+                "parent_id": root_id,
+                "title": "City drainage",
+                "state": "ready"
+            },
+            {
+                "op": "create_node",
+                "parent_ref": "drainage",
+                "title": "Drain streets",
+                "state": "ready"
+            }
         ]
-    }}});
-    let batched = rpc(patch.clone()).await;
+    });
+    let batched = call("patch_plan", patch_args.clone()).await;
     assert_eq!(batched["result"]["isError"], false, "{batched}");
-    let stale = rpc(patch).await;
+    let drainage_id = batched["result"]["structuredContent"]["created_node_ids"]["drainage"]
+        .as_str()
+        .unwrap();
+
+    // Re-running with stale revision fails.
+    let stale = call("patch_plan", patch_args).await;
     assert_eq!(stale["result"]["isError"], true);
-    let edit_batch = |edits: Value| {
-        rpc(
-            json!({"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"patch_plan","arguments":{"plan":"Second project","edits":edits}}}),
-        )
-    };
-    let rejected = edit_batch(json!([
-        "update --summary 'Uncommitted'",
-        "entry set 9 --text 'Missing'"
-    ]))
+
+    // Move drainage before child + add & remove dependency.
+    let moved = call(
+        "move_plan_node",
+        json!({"node_id": drainage_id, "to_start": true}),
+    )
     .await;
-    assert_eq!(rejected["result"]["isError"], true, "{rejected}");
-    let applied = edit_batch(json!([
-        "entry add decision 'Product files'",
-        "entry set 1 --rationale 'Git diff'",
-        "phase edit 1 --basis 1 --acceptance 'Diff the document'"
-    ]))
+    assert_eq!(moved["result"]["isError"], false, "{moved}");
+    assert_eq!(moved["result"]["structuredContent"]["node"]["position"], 1);
+
+    let dep_added = call(
+        "add_plan_dependency",
+        json!({"node_id": child_id, "depends_on_id": drainage_id}),
+    )
     .await;
-    let updated = &applied["result"]["structuredContent"]["plan"];
-    assert_eq!(updated["summary"], "Edited from MCP", "{applied}");
-    assert_eq!(updated["authoring"]["entries"][0]["number"], 1);
-    assert_eq!(updated["authoring"]["entries"][0]["rationale"], "Git diff");
-    let review = rpc(json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "read_plan", "arguments": {"plan_id": id, "phase_id": phase_id}}})).await;
-    let reviewed = &review["result"]["structuredContent"];
-    assert_eq!(reviewed["focus_phase"], *phase_id);
-    assert_eq!(reviewed["revision"], 3);
-    assert!(reviewed["guidance"]["hypothesis"].is_string(), "{review}");
-    assert!(reviewed["plan"].get("attachments").is_none());
-    let read: Value = h
+    assert_eq!(dep_added["result"]["isError"], false, "{dep_added}");
+    let dep_removed = call(
+        "remove_plan_dependency",
+        json!({"node_id": child_id, "depends_on_id": drainage_id}),
+    )
+    .await;
+    assert_eq!(dep_removed["result"]["isError"], false, "{dep_removed}");
+
+    // Retire decision -> question reopens.
+    let retired = call("retire_plan_entry", json!({"entry_id": decision_id})).await;
+    assert_eq!(retired["result"]["isError"], false, "{retired}");
+    let reopened = call("list_open_questions", json!({"repo": "alpha"})).await;
+    assert_eq!(
+        reopened["result"]["structuredContent"]["questions"][0]["entry"]["id"],
+        question_id
+    );
+
+    // Tree and history via MCP.
+    let tree = call(
+        "get_plan_tree",
+        json!({"repo": "alpha", "root_id": root_id}),
+    )
+    .await;
+    assert_eq!(
+        tree["result"]["structuredContent"]["nodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    let history = call(
+        "plan_history",
+        json!({"node_id": root_id, "after_revision": 1}),
+    )
+    .await;
+    assert!(!history["result"]["structuredContent"]["events"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // REST reads the same state.
+    let rest_root: Value = h
         .client
-        .get(format!("{}/api/plans/{id}", h.base))
+        .get(format!("{}/api/plan-nodes/{root_id}", h.base))
         .send()
         .await
+        .unwrap()
+        .error_for_status()
         .unwrap()
         .json()
         .await
         .unwrap();
-    assert_eq!(read["authoring"]["entries"][0]["id"], *example);
-    assert_eq!(
-        read["authoring"]["entries"][0]["rationale"],
-        "The site's conditions drive the choice"
-    );
-    assert_eq!(read["summary"], "Refine city fabric");
-    assert_eq!(read["phases"][0]["status"], "pending");
-    assert_eq!(read["attachments"], json!([]));
+    assert_eq!(rest_root["body"], "Refine city fabric");
+    assert_eq!(rest_root["attachments"], json!([]));
+
+    // Terminal handoff via `sulion plan` CLI.
     let mcp_url = std::env::var_os("SULION_PLAN_MCP_URL");
     std::env::set_var("SULION_PLAN_MCP_URL", "https://sulion.test/mcp");
-    let terminal_diagram =
-        verify_terminal_handoff(&h, id, &read, &reviewed["plan"]["phases"]).await;
+    let terminal_diagram = verify_terminal_handoff(&h, root_id, boundary_id, child_id).await;
     restore_env("SULION_PLAN_MCP_URL", mcp_url);
-    let call = |name: &str, arguments: Value| {
-        rpc(
-            json!({"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {
-                "name": name, "arguments": arguments
-            }}),
-        )
-    };
+
+    // Arconis diagram register / attach / detach via MCP.
     let workspace_id = Uuid::new_v4();
     let room_id = "a".repeat(48);
-    let registered = call("register_arconis_diagram", json!({
-        "repo": "alpha", "workspace_id": workspace_id, "room_id": room_id, "title": "City fabric"
-    })).await;
+    let registered = call(
+        "register_arconis_diagram",
+        json!({
+            "repo": "alpha",
+            "workspace_id": workspace_id,
+            "room_id": room_id,
+            "title": "City fabric"
+        }),
+    )
+    .await;
     let diagram = &registered["result"]["structuredContent"]["diagram"];
     assert_eq!(diagram["workspace_id"], json!(workspace_id), "{registered}");
     assert_eq!(
         diagram["url"],
         format!("https://arconis.ahara.io/#room={room_id}")
     );
+
+    // Attaching a diagram registered in `alpha` to a node in `second-repo` fails.
     let other_repo = call(
         "attach_arconis_diagram",
         json!({
-            "plan_id": second_repo_id, "workspace_id": workspace_id, "phase_links": []
+            "node_id": second_repo_id,
+            "workspace_id": workspace_id,
+            "object_id": "streets"
         }),
     )
     .await;
     assert_eq!(other_repo["result"]["isError"], true);
-    let bad_phase = call("attach_arconis_diagram", json!({
-        "plan_id": id, "workspace_id": workspace_id,
-        "phase_links": [{"phase_id": second_repo_plan["phases"][0]["id"], "object_id": "streets"}]
-    })).await;
-    assert_eq!(bad_phase["result"]["isError"], true);
+
     let linked = call(
         "attach_arconis_diagram",
         json!({
-            "plan_id": id, "workspace_id": workspace_id,
-            "phase_links": [{"phase_id": phase_id, "object_id": "streets"}]
+            "node_id": child_id,
+            "workspace_id": workspace_id,
+            "object_id": "streets"
         }),
     )
     .await;
-    let linked_plan = &linked["result"]["structuredContent"]["plan"];
+    let linked_node = &linked["result"]["structuredContent"]["node"];
     assert_eq!(
-        linked_plan["diagrams"][0]["phase_links"][0]["object_id"], "streets",
+        linked_node["diagrams"][0]["object_id"], "streets",
         "{linked}"
     );
     assert_eq!(
-        linked_plan["phases"][0]["url"],
-        format!(
-            "https://sulion.test/?plan={id}&phase={}",
-            phase_id.as_str().unwrap()
-        )
-    );
-    assert_eq!(
-        linked_plan["diagrams"][0]["phase_links"][0]["url"],
+        linked_node["diagrams"][0]["url"],
         format!("https://arconis.ahara.io/#room={room_id}&item=streets")
     );
-    let rest_read: Value = h
+
+    let rest_child: Value = h
         .client
-        .get(format!("{}/api/plans/{id}", h.base))
+        .get(format!("{}/api/plan-nodes/{child_id}", h.base))
         .send()
         .await
         .unwrap()
@@ -363,60 +574,30 @@ async fn plan_connector_authenticates_and_shares_plans_across_repositories() {
         .json()
         .await
         .unwrap();
-    assert_eq!(rest_read["diagrams"], linked_plan["diagrams"]);
-    let new_plan = call(
-        "create_plan",
-        json!({
-            "repo": "alpha", "title": "City drainage", "phases": [{"title": "Drain streets"}]
-        }),
-    )
-    .await;
-    let new_plan = &new_plan["result"]["structuredContent"]["plan"];
+    assert_eq!(rest_child["diagrams"], linked_node["diagrams"]);
+
     let discovered = call("list_repo_arconis_diagrams", json!({"repo": "alpha"})).await;
     assert_eq!(
         discovered["result"]["structuredContent"]["diagrams"],
         json!([diagram, terminal_diagram])
     );
-    let reused = call(
-        "attach_arconis_diagram",
-        json!({
-            "plan_id": new_plan["id"], "revision": 0, "workspace_id": workspace_id,
-            "phase_links": [{"phase_id": new_plan["phases"][0]["id"], "object_id": "streets"}]
-        }),
-    )
-    .await;
-    assert_eq!(reused["result"]["isError"], false, "{reused}");
+
     let detached = call(
         "detach_arconis_diagram",
-        json!({
-            "plan_id": new_plan["id"], "revision": 1, "workspace_id": workspace_id
-        }),
+        json!({"node_id": child_id, "workspace_id": workspace_id}),
     )
     .await;
     assert_eq!(detached["result"]["isError"], false, "{detached}");
+    assert!(detached["result"]["structuredContent"]["node"]
+        .get("diagrams")
+        .is_none());
+
     let discovered_again = call("list_repo_arconis_diagrams", json!({"repo": "alpha"})).await;
     assert_eq!(
         discovered_again["result"]["structuredContent"]["diagrams"],
         json!([diagram, terminal_diagram])
     );
-    let history = sulion::plans::events(&h.state.pool, id.parse().unwrap())
-        .await
-        .unwrap();
-    let recorded = history
-        .iter()
-        .find(|event| event.authoring_revision == Some(1))
-        .and_then(|event| event.authoring_change.as_ref())
-        .unwrap();
-    assert_eq!(recorded["client"], "mcp");
-    assert_eq!(recorded["subject"], "fixture-user");
-    let creation = history
-        .iter()
-        .find(|event| event.event_type == "plan_created")
-        .unwrap();
-    assert_eq!(
-        creation.authoring_change.as_ref().unwrap()["subject"],
-        "fixture-user"
-    );
+
     let upload = tools.iter().find(|t| t["name"] == "upload_file").unwrap();
     let delete = tools
         .iter()
@@ -436,17 +617,12 @@ async fn plan_connector_authenticates_and_shares_plans_across_repositories() {
     let oversize = request()
         .bearer_auth(&token)
         .json(&json!({"jsonrpc":"2.0","id":21,
-        "method":"tools/call","params":{"name":"create_plan","arguments":{"repo":"alpha",
-        "title":"must not be created","summary":"x".repeat(256 * 1024),"phases":[]}}}))
+        "method":"tools/call","params":{"name":"create_plan_node","arguments":{"repo":"alpha",
+        "title":"must not be created","body":"x".repeat(256 * 1024)}}}))
         .send()
         .await
         .unwrap();
     assert_eq!(oversize.status(), 413);
-    let edits: Vec<_> = (0..12)
-        .map(|_| format!("phase edit 1 --implementation '{}'", "x".repeat(6000)))
-        .collect();
-    let larger = call("patch_plan", json!({"plan":"City design","edits":edits})).await;
-    assert_eq!(larger["result"]["isError"], false, "{larger}");
     verify_documents_and_transfer(&h, call).await;
     server.abort();
     issuer_task.abort();
@@ -747,9 +923,9 @@ fn terminal_dataset_batches_and_filtered_exports_preserve_requirements() {
 
 async fn verify_terminal_handoff(
     h: &Harness,
-    id: &str,
-    expected: &Value,
-    mcp_phases: &Value,
+    root_id: &str,
+    boundary_id: &str,
+    child_id: &str,
 ) -> Value {
     let directory = tempfile::tempdir().unwrap();
     let pty = insert_test_pty(&h.state.pool, "alpha", directory.path()).await;
@@ -781,51 +957,42 @@ async fn verify_terminal_handoff(
     };
     cli(&["attach", "City design"]).await;
     let resumed = cli(&["current"]).await;
-    assert_eq!(resumed["id"], id);
-    assert_eq!(resumed["authoring"]["revision"], 3);
-    assert_eq!(resumed["authoring"], expected["authoring"]);
-    assert_eq!(&resumed["phases"], mcp_phases);
-    let example = expected["authoring"]["entries"][0]["id"].as_str().unwrap();
+    assert_eq!(resumed["id"], root_id);
+    assert_eq!(resumed["body"], "Refine city fabric");
+
     let saved = cli(&[
         "entry",
-        "set",
-        "1",
+        "edit",
+        boundary_id,
         "--text",
-        "An inn can seed development on a suitable site",
+        "Keep existing refinement loop intact",
     ])
     .await;
-    assert_eq!(saved["authoring"]["entries"][0]["id"], example);
-    assert_eq!(
-        saved["authoring"]["entries"][0]["generalization"],
-        expected["authoring"]["entries"][0]["generalization"]
-    );
-    assert_eq!(
-        saved["authoring"]["phases"],
-        expected["authoring"]["phases"]
-    );
-    assert_eq!(saved["authoring"]["revision"], 4);
-    let phase = expected["phases"][0]["id"].as_str().unwrap();
+    assert_eq!(saved["id"], boundary_id);
+    assert_eq!(saved["text"], "Keep existing refinement loop intact");
+
     let revised = cli(&[
-        "phase",
         "edit",
-        phase,
-        "--implementation",
+        child_id,
+        "--body",
         "Extend the current producer and consume the field",
     ])
     .await;
-    let detail = &revised["authoring"]["phases"][phase];
+    assert_eq!(revised["id"], child_id);
+    assert_eq!(revised["acceptance"], "Streets connect cleanly");
     assert_eq!(
-        detail["acceptance"],
-        expected["authoring"]["phases"][phase]["acceptance"]
-    );
-    assert_eq!(
-        detail["implementation"],
+        revised["body"],
         "Extend the current producer and consume the field"
     );
+
     let workspace = directory.path().join("workspace.json");
     let room = "b".repeat(48);
-    let diagram = json!({"workspace_id":Uuid::new_v4(),"room_id":room,"title":"Road network"});
-    std::fs::write(&workspace, json!({"structuredContent":diagram}).to_string()).unwrap();
+    let diagram = json!({"workspace_id": Uuid::new_v4(), "room_id": room, "title": "Road network"});
+    std::fs::write(
+        &workspace,
+        json!({"structuredContent": diagram}).to_string(),
+    )
+    .unwrap();
     let registered = cli(&["diagram", "register", workspace.to_str().unwrap()]).await;
     let url = registered["diagram"]["url"].as_str().unwrap();
     let registry = cli(&["diagram", "list"]).await;
@@ -837,12 +1004,14 @@ async fn verify_terminal_handoff(
         "diagram",
         "attach",
         "Road network",
-        "--link",
-        &format!("1={url}&item=roads"),
+        "--node",
+        child_id,
+        "--object",
+        &format!("{url}&item=roads"),
     ])
     .await;
-    assert_eq!(linked["diagrams"][0]["phase_links"][0]["phase_id"], phase);
-    let detached = cli(&["diagram", "detach", url]).await;
+    assert_eq!(linked["diagrams"][0]["object_id"], "roads");
+    let detached = cli(&["diagram", "detach", url, "--node", child_id]).await;
     assert!(detached.get("diagrams").is_none());
     server.abort();
     registered["diagram"].clone()

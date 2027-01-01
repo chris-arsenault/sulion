@@ -20,6 +20,7 @@ use crate::devenv::link::{DevenvLink, LinkEvent};
 
 pub mod host;
 mod metadata;
+mod plan_claim;
 mod spawn;
 
 use host::HostSpawnSpec;
@@ -27,6 +28,7 @@ use metadata::PtyRowWithActivity;
 use spawn::persist_spawn;
 
 pub use metadata::read_meta;
+pub(crate) use plan_claim::PlanWorkerClaim;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PtyState {
@@ -443,7 +445,7 @@ impl PtyManager {
         self: &Arc<Self>,
         params: SpawnParams,
         broker: bool,
-        phase: Option<Uuid>,
+        worker_claim: Option<PlanWorkerClaim>,
     ) -> anyhow::Result<PtyMetadata> {
         let id = params.id.unwrap_or_else(Uuid::new_v4);
         if self.sessions.read().await.contains_key(&id) {
@@ -496,12 +498,17 @@ impl PtyManager {
         };
 
         persist_spawn(&self.pool, &meta, &params).await?;
-        if let Some(phase) = phase {
-            if let Err(error) = crate::plans::claim_assignment(&self.pool, id, phase).await {
-                self.abandon_unspawned_row(id).await;
-                return Err(error);
+        let claimed_node_id = if let Some(claim) = worker_claim {
+            match plan_claim::claim_for_worker(&self.pool, id, claim).await {
+                Ok(node_id) => Some(node_id),
+                Err(error) => {
+                    self.abandon_unspawned_row(id).await;
+                    return Err(error);
+                }
             }
-        }
+        } else {
+            None
+        };
 
         let devenv_ident = match link
             .spawn(HostSpawnSpec {
@@ -518,6 +525,9 @@ impl PtyManager {
             Ok(ident) => ident,
             Err(err) => {
                 self.abandon_unspawned_row(id).await;
+                if let Some(node_id) = claimed_node_id {
+                    plan_claim::rollback_worker_claim(&self.pool, node_id).await;
+                }
                 return Err(err);
             }
         };
@@ -624,6 +634,7 @@ impl PtyManager {
     /// sit in the sidebar as a live husk. Deleted also keeps it out of every
     /// listing.
     async fn abandon_unspawned_row(&self, id: Uuid) {
+        plan_claim::detach_plan_attachments(&self.pool, id).await;
         sqlx::query(
             "UPDATE pty_sessions SET state = 'deleted', ended_at = NOW() \
              WHERE id = $1 AND state = 'live'",
@@ -770,6 +781,7 @@ impl PtyManager {
                 }
             }
         }
+        plan_claim::detach_plan_attachments(&self.pool, id).await;
         sqlx::query(
             "UPDATE pty_sessions SET state = 'deleted', ended_at = COALESCE(ended_at, NOW()) \
              WHERE id = $1",
@@ -784,6 +796,7 @@ impl PtyManager {
     /// Called by the supervisor task when the child process exits.
     async fn mark_dead(&self, id: Uuid, exit_code: Option<i32>) {
         self.sessions.write().await.remove(&id);
+        plan_claim::detach_plan_attachments(&self.pool, id).await;
         if let Err(err) = sqlx::query(
             "UPDATE pty_sessions \
              SET state = 'dead', \
@@ -818,6 +831,7 @@ impl PtyManager {
     /// resumable rather than reading as a shell that chose to end.
     async fn mark_orphaned(&self, id: Uuid) {
         self.sessions.write().await.remove(&id);
+        plan_claim::detach_plan_attachments(&self.pool, id).await;
         if let Err(err) = sqlx::query(
             "UPDATE pty_sessions \
              SET state = 'orphaned', \

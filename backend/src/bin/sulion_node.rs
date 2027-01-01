@@ -104,19 +104,20 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let correlate_socket = config.correlate_sock_path;
-    let (projects, requests) = tokio::sync::mpsc::channel(16);
+    let (dispatch_tx, dispatch_rx) = tokio::sync::mpsc::channel(16);
     tokio::spawn(async move {
-        if let Err(error) = sulion::correlate::run_with_projects(
+        if let Err(error) = sulion::correlate::run_with_dispatch(
             pool,
             correlate_socket,
-            sulion::project::Link::Remote(projects),
+            sulion::plans::DispatchLink::Remote(dispatch_tx),
         )
         .await
         {
             tracing::error!(%error, "node correlation socket exited");
         }
     });
-    sulion::node_protocol::client::run_with_key(client_config, runtime, private_key, requests).await
+    sulion::node_protocol::client::run_with_key(client_config, runtime, private_key, dispatch_rx)
+        .await
 }
 
 /// Backoff between startup attempts. Long enough not to spin against a control

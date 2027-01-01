@@ -1,8 +1,8 @@
 import {
   type ChangeEvent,
+  type FocusEvent,
   type KeyboardEvent,
   type MouseEvent,
-  type FocusEvent,
   useCallback,
   useEffect,
   useId,
@@ -11,119 +11,127 @@ import {
   useState,
 } from "react";
 
-import type { PlanSummaryView, PlanView } from "../api/types";
+import type { NodeState, PlanNodeSummary, PlanTreeNode } from "../api/types";
 import { Icon } from "../icons";
 import type { Maybe } from "../lib/types";
 import "./PlanTree.css";
 
-type NavigablePlan = PlanView | PlanSummaryView;
+export type NavigablePlanNode = PlanTreeNode | PlanNodeSummary;
 
-interface TreeNode {
-  plan: NavigablePlan;
-  children: TreeNode[];
+interface TreeBranch {
+  node: NavigablePlanNode;
+  children: TreeBranch[];
 }
 
 interface PlanTreeProps {
-  plans: NavigablePlan[];
-  selectedPlanId?: string;
+  nodes: NavigablePlanNode[];
+  selectedNodeId?: string;
   showClosed?: boolean;
   variant?: "browser" | "sidebar";
   label?: string;
-  onOpenPlan: (id: string) => void;
+  onOpenNode: (id: string) => void;
+}
+
+function isClosedState(state: NodeState): boolean {
+  return state === "done" || state === "canceled";
+}
+
+function formatStateLabel(state: NodeState): string {
+  return state.replace("_", " ");
 }
 
 export function PlanTree({
-  plans,
-  selectedPlanId,
+  nodes,
+  selectedNodeId,
   showClosed = false,
   variant = "browser",
   label = "Plans",
-  onOpenPlan,
+  onOpenNode,
 }: PlanTreeProps) {
   const [query, setQuery] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const [focusedId, setFocusedId] = useState<Maybe<string>>(selectedPlanId);
+  const [focusedId, setFocusedId] = useState<Maybe<string>>(selectedNodeId);
   const treeRef = useRef<HTMLDivElement>(null);
   const revealedId = useRef<Maybe<string>>(undefined);
   const search = query.trim().toLocaleLowerCase();
   const byId = useMemo(
-    () => new Map(plans.map((plan) => [plan.id, plan])),
-    [plans],
+    () => new Map(nodes.map((node) => [node.id, node])),
+    [nodes],
   );
 
   // Reveal a newly selected path without discarding other branch choices.
   useEffect(() => {
-    if (!selectedPlanId) return;
+    if (!selectedNodeId) return;
     setCollapsed((previous) => {
       const next = new Set(previous);
-      let parentId = selectedPlanId
-        ? byId.get(selectedPlanId)?.parent_plan_id
-        : null;
+      let parentId = byId.get(selectedNodeId)?.parent_id ?? null;
       while (parentId) {
         next.delete(parentId);
-        parentId = byId.get(parentId)?.parent_plan_id;
+        parentId = byId.get(parentId)?.parent_id ?? null;
       }
       return next;
     });
-    setFocusedId(selectedPlanId);
-  }, [byId, selectedPlanId]);
+    setFocusedId(selectedNodeId);
+  }, [byId, selectedNodeId]);
 
   const roots = useMemo(() => {
-    const nodes = new Map<string, TreeNode>();
-    for (const plan of plans) {
+    const branches = new Map<string, TreeBranch>();
+    for (const node of nodes) {
       const matchesStatus =
-        showClosed ||
-        plan.status === "active" ||
-        plan.status === "paused" ||
-        plan.id === selectedPlanId;
+        showClosed || !isClosedState(node.state) || node.id === selectedNodeId;
       if (
         !matchesStatus ||
-        (search && !plan.title.toLocaleLowerCase().includes(search))
-      )
+        (search && !node.title.toLocaleLowerCase().includes(search))
+      ) {
         continue;
-      // Retain every ancestor so filtering never promotes a branch to a root.
-      let current: Maybe<NavigablePlan> = plan;
-      while (current && !nodes.has(current.id)) {
-        nodes.set(current.id, { plan: current, children: [] });
-        current = current.parent_plan_id
-          ? byId.get(current.parent_plan_id)
-          : undefined;
+      }
+      // Retain every ancestor so filtering never promotes a child to a root.
+      let current: Maybe<NavigablePlanNode> = node;
+      while (current && !branches.has(current.id)) {
+        branches.set(current.id, { node: current, children: [] });
+        current = current.parent_id ? byId.get(current.parent_id) : undefined;
       }
     }
-    const result: TreeNode[] = [];
-    for (const plan of plans) {
-      const node = nodes.get(plan.id);
-      if (!node) continue;
-      const parent = plan.parent_plan_id
-        ? nodes.get(plan.parent_plan_id)
-        : null;
-      if (parent) parent.children.push(node);
-      else result.push(node);
+    const result: TreeBranch[] = [];
+    for (const node of nodes) {
+      const branch = branches.get(node.id);
+      if (!branch) continue;
+      const parent = node.parent_id ? branches.get(node.parent_id) : null;
+      if (parent) parent.children.push(branch);
+      else result.push(branch);
     }
+    const sortChildren = (items: TreeBranch[]) => {
+      items.sort((a, b) => a.node.position - b.node.position);
+      for (const item of items) sortChildren(item.children);
+    };
+    sortChildren(result);
     return result;
-  }, [byId, plans, search, selectedPlanId, showClosed]);
+  }, [byId, nodes, search, selectedNodeId, showClosed]);
 
   const visible = useMemo(() => {
-    const rows: TreeNode[] = [];
-    const visit = (node: TreeNode) => {
-      rows.push(node);
-      if (search || !collapsed.has(node.plan.id)) node.children.forEach(visit);
+    const rows: TreeBranch[] = [];
+    const visit = (branch: TreeBranch) => {
+      rows.push(branch);
+      if (search || !collapsed.has(branch.node.id)) {
+        branch.children.forEach(visit);
+      }
     };
     roots.forEach(visit);
     return rows;
   }, [collapsed, roots, search]);
-  const tabStop = visible.some((node) => node.plan.id === focusedId)
+
+  const tabStop = visible.some((branch) => branch.node.id === focusedId)
     ? focusedId
-    : visible[0]?.plan.id;
+    : visible[0]?.node.id;
 
   useEffect(() => {
-    if (revealedId.current === selectedPlanId) return;
+    if (revealedId.current === selectedNodeId) return;
     const selected = treeRef.current?.querySelector('[aria-selected="true"]');
     if (selected) {
       selected.firstElementChild?.scrollIntoView?.({ block: "nearest" });
-      revealedId.current = selectedPlanId;
+      revealedId.current = selectedNodeId;
     }
-  }, [selectedPlanId, visible]);
+  }, [selectedNodeId, visible]);
 
   const toggle = useCallback((id: string) => {
     setCollapsed((previous) => {
@@ -133,48 +141,54 @@ export function PlanTree({
       return next;
     });
   }, []);
+
   const expandAll = useCallback(() => setCollapsed(new Set()), []);
   const collapseAll = useCallback(
-    () => setCollapsed(new Set(plans.map((plan) => plan.id))),
-    [plans],
+    () => setCollapsed(new Set(nodes.map((node) => node.id))),
+    [nodes],
   );
   const onQueryChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => setQuery(event.target.value),
     [],
   );
+
   const onKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
-      const id = event.currentTarget.dataset.planId;
-      const index = visible.findIndex((node) => node.plan.id === id);
-      const node = visible[index];
-      if (!node) return;
+      const id = event.currentTarget.dataset.nodeId;
+      const index = visible.findIndex((branch) => branch.node.id === id);
+      const branch = visible[index];
+      if (!branch) return;
       let target: Maybe<string>;
       switch (event.key) {
         case "ArrowDown":
-          target = visible[index + 1]?.plan.id;
+          target = visible[index + 1]?.node.id;
           break;
         case "ArrowUp":
-          target = visible[index - 1]?.plan.id;
+          target = visible[index - 1]?.node.id;
           break;
         case "Home":
-          target = visible[0]?.plan.id;
+          target = visible[0]?.node.id;
           break;
         case "End":
-          target = visible.at(-1)?.plan.id;
+          target = visible.at(-1)?.node.id;
           break;
         case "ArrowRight":
-          if (node.children.length && collapsed.has(node.plan.id) && !search)
-            toggle(node.plan.id);
-          else target = node.children[0]?.plan.id;
+          if (branch.children.length && collapsed.has(branch.node.id) && !search) {
+            toggle(branch.node.id);
+          } else {
+            target = branch.children[0]?.node.id;
+          }
           break;
         case "ArrowLeft":
-          if (node.children.length && !collapsed.has(node.plan.id) && !search)
-            toggle(node.plan.id);
-          else target = node.plan.parent_plan_id ?? undefined;
+          if (branch.children.length && !collapsed.has(branch.node.id) && !search) {
+            toggle(branch.node.id);
+          } else {
+            target = branch.node.parent_id ?? undefined;
+          }
           break;
         case "Enter":
         case " ":
-          onOpenPlan(node.plan.id);
+          onOpenNode(branch.node.id);
           break;
         default:
           return;
@@ -186,11 +200,11 @@ export function PlanTree({
         const row = Array.from(
           treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ??
             [],
-        ).find((element) => element.dataset.planId === target);
+        ).find((element) => element.dataset.nodeId === target);
         row?.focus();
       }
     },
-    [collapsed, onOpenPlan, search, toggle, visible],
+    [collapsed, onOpenNode, search, toggle, visible],
   );
 
   return (
@@ -200,7 +214,7 @@ export function PlanTree({
           <input
             type="search"
             aria-label="Search plans"
-            placeholder="Find a plan…"
+            placeholder="Find a node…"
             value={query}
             onChange={onQueryChange}
           />
@@ -208,14 +222,14 @@ export function PlanTree({
             <button
               type="button"
               onClick={expandAll}
-              disabled={Boolean(search) || plans.length === 0}
+              disabled={Boolean(search) || nodes.length === 0}
             >
               Expand all
             </button>
             <button
               type="button"
               onClick={collapseAll}
-              disabled={Boolean(search) || plans.length === 0}
+              disabled={Boolean(search) || nodes.length === 0}
             >
               Collapse all
             </button>
@@ -228,25 +242,25 @@ export function PlanTree({
         aria-label={label}
         className={`plan-tree plan-tree--${variant}`}
       >
-        {roots.map((node, index) => (
+        {roots.map((branch, index) => (
           <PlanTreeRow
-            key={node.plan.id}
-            node={node}
+            key={branch.node.id}
+            branch={branch}
             level={1}
             position={index + 1}
             siblingCount={roots.length}
             collapsed={collapsed}
             searching={Boolean(search)}
-            selectedPlanId={selectedPlanId}
+            selectedNodeId={selectedNodeId}
             tabStop={tabStop}
             onToggle={toggle}
-            onOpen={onOpenPlan}
+            onOpen={onOpenNode}
             onKeyDown={onKeyDown}
             onFocus={setFocusedId}
           />
         ))}
       </div>
-      {plans.length > 0 && roots.length === 0 ? (
+      {nodes.length > 0 && roots.length === 0 ? (
         <p className="plan-tree__empty">
           {search
             ? "No matching plans."
@@ -258,13 +272,13 @@ export function PlanTree({
 }
 
 interface PlanTreeRowProps {
-  node: TreeNode;
+  branch: TreeBranch;
   level: number;
   position: number;
   siblingCount: number;
   collapsed: Set<string>;
   searching: boolean;
-  selectedPlanId: Maybe<string>;
+  selectedNodeId: Maybe<string>;
   tabStop: Maybe<string>;
   onToggle: (id: string) => void;
   onOpen: (id: string) => void;
@@ -273,59 +287,62 @@ interface PlanTreeRowProps {
 }
 
 function PlanTreeRow({
-  node,
+  branch,
   level,
   position,
   siblingCount,
   collapsed,
   searching,
-  selectedPlanId,
+  selectedNodeId,
   tabStop,
   onToggle,
   onOpen,
   onKeyDown,
   onFocus,
 }: PlanTreeRowProps) {
-  const { plan, children } = node;
+  const { node, children } = branch;
   const metadataId = useId();
-  const expanded = searching || !collapsed.has(plan.id);
+  const expanded = searching || !collapsed.has(node.id);
   const open = useCallback(
     (event: MouseEvent<HTMLDivElement>) => {
       event.stopPropagation();
-      onOpen(plan.id);
+      onOpen(node.id);
     },
-    [onOpen, plan.id],
+    [onOpen, node.id],
   );
   const focus = useCallback(
     (event: FocusEvent<HTMLDivElement>) => {
       event.stopPropagation();
-      onFocus(plan.id);
+      onFocus(node.id);
     },
-    [onFocus, plan.id],
+    [onFocus, node.id],
   );
   const toggle = useCallback(
     (event: MouseEvent<HTMLButtonElement>) => {
       event.stopPropagation();
       // Pointer disclosure also returns keyboard focus to the owning tree item.
       event.currentTarget.parentElement?.parentElement?.focus();
-      onToggle(plan.id);
+      onToggle(node.id);
     },
-    [onToggle, plan.id],
+    [onToggle, node.id],
   );
-  const { completed, total, blocked, currentPhase } = planProgress(plan);
+
+  const workerLabel = node.active_worker
+    ? node.active_worker.role || node.active_worker.agent || "worker"
+    : null;
 
   return (
     <div
       role="treeitem"
-      aria-label={plan.title}
+      aria-label={node.title}
       aria-describedby={metadataId}
       aria-level={level}
       aria-posinset={position}
       aria-setsize={siblingCount}
-      aria-selected={plan.id === selectedPlanId}
+      aria-selected={node.id === selectedNodeId}
       aria-expanded={children.length ? expanded : undefined}
-      tabIndex={plan.id === tabStop ? 0 : -1}
-      data-plan-id={plan.id}
+      tabIndex={node.id === tabStop ? 0 : -1}
+      data-node-id={node.id}
       className="plan-tree__node"
       onClick={open}
       onKeyDown={onKeyDown}
@@ -338,7 +355,7 @@ function PlanTreeRow({
             tabIndex={-1}
             className="plan-tree__disclosure"
             onClick={toggle}
-            aria-label={`${expanded ? "Collapse" : "Expand"} ${plan.title}`}
+            aria-label={`${expanded ? "Collapse" : "Expand"} ${node.title}`}
             disabled={searching}
           >
             <Icon
@@ -352,28 +369,43 @@ function PlanTreeRow({
           </span>
         )}
         <span className="plan-tree__body">
-          <strong>{plan.title}</strong>
+          <strong>{node.title}</strong>
           <span id={metadataId} className="plan-tree__meta">
             <span
-              className={`plan-tree__status plan-tree__status--${plan.status}`}
+              className={`plan-tree__status plan-tree__status--${node.state}`}
             >
-              {plan.status}
+              {formatStateLabel(node.state)}
             </span>
-            <span>
-              {completed}/{total} phases
-            </span>
-            {blocked ? (
-              <span className="plan-tree__blocked">{blocked} blocked</span>
+            {node.total_leaves > 0 ? (
+              <span className="tabular">
+                {node.done_leaves}/{node.total_leaves} leaves
+              </span>
+            ) : null}
+            {node.blocked_leaves > 0 ? (
+              <span className="plan-tree__blocked tabular">
+                {node.blocked_leaves} blocked
+              </span>
+            ) : null}
+            {node.open_questions > 0 ? (
+              <span className="plan-tree__questions tabular">
+                {node.open_questions}{" "}
+                {node.open_questions === 1 ? "question" : "questions"}
+              </span>
+            ) : null}
+            {workerLabel ? (
+              <span className="plan-tree__worker">
+                <Icon name="activity" size={12} />
+                {workerLabel}
+              </span>
             ) : null}
           </span>
-          <progress
-            className="plan-tree__progress"
-            value={completed}
-            max={Math.max(total, 1)}
-            aria-label={`Phase progress for ${plan.title}`}
-          />
-          {currentPhase ? (
-            <span className="plan-tree__phase">{currentPhase}</span>
+          {node.total_leaves > 0 ? (
+            <progress
+              className="plan-tree__progress"
+              value={node.done_leaves}
+              max={Math.max(node.total_leaves, 1)}
+              aria-label={`Leaf progress for ${node.title}`}
+            />
           ) : null}
         </span>
       </div>
@@ -381,14 +413,14 @@ function PlanTreeRow({
         <div role="group" className="plan-tree__children">
           {children.map((child, index) => (
             <PlanTreeRow
-              key={child.plan.id}
-              node={child}
+              key={child.node.id}
+              branch={child}
               level={level + 1}
               position={index + 1}
               siblingCount={children.length}
               collapsed={collapsed}
               searching={searching}
-              selectedPlanId={selectedPlanId}
+              selectedNodeId={selectedNodeId}
               tabStop={tabStop}
               onToggle={onToggle}
               onOpen={onOpen}
@@ -400,23 +432,4 @@ function PlanTreeRow({
       ) : null}
     </div>
   );
-}
-
-function planProgress(plan: NavigablePlan) {
-  if ("phases" in plan) {
-    return {
-      completed: plan.phases.filter(
-        (phase) => phase.status === "completed" || phase.status === "skipped",
-      ).length,
-      total: plan.phases.length,
-      blocked: plan.phases.filter((phase) => phase.status === "blocked").length,
-      currentPhase: null,
-    };
-  }
-  return {
-    completed: plan.completed_phases,
-    total: plan.total_phases,
-    blocked: plan.blocked_phases,
-    currentPhase: plan.current_phase_title,
-  };
 }
