@@ -670,7 +670,7 @@ resource "kubernetes_deployment_v1" "backend" {
           }
           env {
             name  = "SULION_ARCHIVE_INTERVAL_DAYS"
-            value = "30"
+            value = "14"
           }
           env {
             name  = "SULION_ARCHIVE_PURGE_AFTER_DAYS"
