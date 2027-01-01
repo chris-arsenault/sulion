@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { waitFor } from "@testing-library/react";
 import * as turnStream from "../api/turnStream";
 import type { TurnCursor, TurnRecord } from "../api/turnStream";
-import { applyStreamRecord, hydrateOperation, mergeOperations, refreshTurn, retainTurn, useTurnDetailStore } from "./TurnDetailStore";
+import { applyStreamRecord, hydrateOperation, mergeOperations, refreshTurn, reloadTurn, retainTurn, useTurnDetailStore } from "./TurnDetailStore";
 import { makeTurn } from "../components/timeline/test-helpers";
 
 afterEach(() => vi.restoreAllMocks());
@@ -11,6 +11,33 @@ const header: TurnRecord = { kind: "header", turn: makeTurn(), cursor, reset: tr
 const item = { kind: "assistant" as const, offset: 1, items: [{ kind: "text" as const, text: "first" }], thinking: [] };
 
 describe("stream cache", () => {
+  it("replaces a stalled stream without letting late records overwrite the reloaded turn", async () => {
+    let finish!: () => void;
+    const read = vi.spyOn(turnStream, "readTurnStream")
+      .mockImplementationOnce(async (_session, _turn, _cursor, _signal, receive) => {
+        receive(header);
+        await new Promise<void>((resolve) => { finish = resolve; });
+        receive({ kind: "batch", cursor, items: [{ ...item, offset: 2 }], operations: [] });
+      })
+      .mockImplementationOnce(async (_session, _turn, _cursor, _signal, receive) => {
+        receive(header);
+        receive({ kind: "batch", cursor, items: [item], operations: [] });
+        receive({ kind: "complete", cursor: { ...cursor, since: 10, through: null } });
+      });
+    const release = retainTurn("live", 1);
+    refreshTurn("live", 1, 3);
+    reloadTurn("live", 1, 3);
+    expect(read.mock.calls[0][3].aborted).toBe(true);
+    expect(read.mock.calls[1][2]).toBeUndefined();
+    finish();
+    await Promise.all(read.mock.results.map((result) => result.value));
+    const entry = useTurnDetailStore.getState().entries.get("live:1");
+    expect(entry?.turn?.items).toEqual([item]);
+    expect(entry?.cursor?.through).toBeNull();
+    expect(entry?.loading).toBe(false);
+    release();
+  });
+
   it("rejects late body responses after newer metadata or a generation reset", async () => {
     let finish!: (bodies: turnStream.OperationBody[]) => void;
     vi.spyOn(turnStream, "getOperationBodies").mockImplementation(() => new Promise((resolve) => { finish = resolve; }));

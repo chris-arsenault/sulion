@@ -25,6 +25,19 @@ test("folds long prompts and opens mobile output in a full-screen reader", async
 
     const output = page.locator(".td__text").first();
     await expect(output).toContainText("Claude mock assistant processed:");
+    const reload = page.getByRole("button", { name: "Reload timeline" });
+    await expect(reload).toBeInViewport({ ratio: 1 });
+    expect(await reload.evaluate((button) => Math.min(button.clientWidth, button.clientHeight))).toBeGreaterThanOrEqual(44);
+    const summary = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === `/api/sessions/${sessionId}/timeline` && response.ok());
+    const detail = page.waitForResponse((response) =>
+      response.url().endsWith("/stream") && response.ok());
+    const pageStart = await page.evaluate(() => performance.timeOrigin);
+    await reload.tap();
+    await Promise.all([summary, detail]);
+    await expect(reload).toHaveAttribute("aria-busy", "false");
+    await expect(output).toContainText("Claude mock assistant processed:");
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(pageStart);
     const fontSize = await output.evaluate((element) => getComputedStyle(element.querySelector(".md")!).fontSize);
     await output.tap();
     const reader = page.getByRole("dialog", { name: "Turn output" });

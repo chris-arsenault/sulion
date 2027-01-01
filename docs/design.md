@@ -107,6 +107,9 @@ desktop preference.
 Timeline settings open from the prompt-bar toolbar: shared filters, text size,
 and list/grid/hidden turn navigation. Grid mode exposes a separate turn-grid
 flyout. The Follow latest arrow beside settings uses the same pressed color.
+The reload arrow next to the timeline counts fetches that pane's turn list
+and rereads the selected turn from the beginning. It preserves the draft,
+filters and follow setting and leaves other tabs open.
 The pinned prompt header shows start time, duration and last reply when
 available. The timestamps chip beside the speakers controls a small clock
 in the left gutter beside each timed assistant reply. Hover or focus to

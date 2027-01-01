@@ -307,6 +307,50 @@ describe("TimelinePane", () => {
     expect(screen.queryByTestId("inspector-pane")).toBeNull();
   });
 
+  it("reloads only the chosen timeline and reads its selection from scratch without losing a draft", async () => {
+    const requests: string[] = [];
+    let updated = false;
+    const first = timelinePayload().turns[0]!;
+    const second = { ...first, id: 2, preview: "another prompt", turn_key: "second" };
+    stubFetch((url) => {
+      requests.push(url);
+      if (url.includes("/stream")) {
+        const text = updated ? "recovered reply" : "old reply";
+        return jsonResponse({ turn: { ...first, items: [
+          { offset: 1, kind: "assistant", items: [{ kind: "text", text }] },
+        ] } });
+      }
+      return jsonResponse(timelinePayload({ turns: updated ? [first, second] : [first] }));
+    }, [sessionView(0, {
+      agent_runtime: { agent: "codex", state: "running", started_at: sessionStartedAt, ended_at: null, exit_code: null },
+    })]);
+    const { unmount } = render(<><TimelinePaneRaw sessionId="abc" /><TimelinePaneRaw repo="alpha" /></>);
+    const [session, repo] = screen.getAllByTestId("timeline-pane").map((pane) => within(pane));
+    const user = userEvent.setup();
+    await user.click(await session.findByRole("button", { name: /hello/ }));
+    await session.findByText("old reply");
+    await user.type(await session.findByRole("textbox"), "keep this draft");
+    await repo.findByRole("button", { name: /hello/ });
+    requests.length = 0;
+    updated = true;
+    const reload = session.getByRole("button", { name: "Reload timeline" });
+    await user.click(reload);
+    await session.findByText("recovered reply");
+    await session.findByRole("button", { name: /another prompt/ });
+    expect(session.queryByText("old reply")).toBeNull();
+    expect((session.getByRole("textbox") as HTMLTextAreaElement).value).toBe("keep this draft");
+    expect(requests).toHaveLength(2);
+    expect(requests).toContain(`/api/timeline/${transcriptSessionUuid}/turns/1/stream`);
+    expect(requests.some((url) => url.startsWith("/api/sessions/abc/timeline"))).toBe(true);
+    expect(repo.queryByText("another prompt")).toBeNull();
+    requests.length = 0;
+    await user.click(repo.getByRole("button", { name: "Reload timeline" }));
+    await repo.findByRole("button", { name: /another prompt/ });
+    expect(requests).toEqual([expect.stringMatching(/^\/api\/repos\/alpha\/timeline/)]);
+    expect(session.getByText("recovered reply")).toBeDefined();
+    unmount();
+  });
+
   it("opens the subagent modal, drills into a nested subagent, and returns", async () => {
     // Pairs reference their child transcripts; the modal reads the turns.
     const nested = {

@@ -15,7 +15,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 8px 12px;
+  padding: 2px 6px 2px 12px;
   border-bottom: 1px solid var(--canvas-3);
   background: var(--canvas-2);
   font-size: var(--timeline-t-ui);
@@ -43,6 +43,34 @@
   color: var(--text-lo);
   margin-left: auto;
   font-family: var(--font-mono);
+}
+
+.timeline-pane__reload {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--lane-sm);
+  height: var(--lane-sm);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent-hi);
+  cursor: pointer;
+}
+
+.timeline-pane__reload:hover,
+.timeline-pane__reload:active {
+  background: var(--canvas-3);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .timeline-pane__reload[aria-busy="true"] svg {
+    animation: timeline-reload 1s linear 200ms infinite;
+  }
+}
+
+@keyframes timeline-reload {
+  to { transform: rotate(1turn); }
 }
 
 .timeline-pane__error {
@@ -408,8 +436,13 @@
 
 @media (max-width: 767px) {
   .timeline-pane__header {
-    gap: 8px;
-    padding: 7px 10px;
+    gap: 6px;
+    padding: 0 0 0 10px;
+  }
+
+  .timeline-pane__reload {
+    width: var(--lane-lg);
+    height: var(--lane-lg);
   }
 
   .timeline-pane__session,

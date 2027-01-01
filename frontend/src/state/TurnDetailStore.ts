@@ -91,6 +91,18 @@ export function retainTurn(session: string, turn: number): () => void {
   };
 }
 
+/** A manual reload supersedes even a stalled read, without dropping other turns. */
+export function reloadTurn(session: string, turn: number, revision: number) {
+  const key = detailKey(session, turn);
+  const reader = readers.get(key);
+  if (!reader) return;
+  reader.controller?.abort();
+  reader.controller = undefined;
+  const entry = useTurnDetailStore.getState().entries.get(key);
+  if (entry) put(key, { ...entry, revision: -1, cursor: undefined, loading: true });
+  refreshTurn(session, turn, revision);
+}
+
 export function refreshTurn(session: string, turn: number, revision: number, retry = false) {
   const key = detailKey(session, turn);
   const reader = readers.get(key);
@@ -114,6 +126,7 @@ export function refreshTurn(session: string, turn: number, revision: number, ret
         put(key, current);
         let reset = false;
         await readTurnStream(session, turn, current.cursor, controller.signal, (record) => {
+          if (controller.signal.aborted) return;
           current = applyStreamRecord(useTurnDetailStore.getState().entries.get(key) ?? current, record);
           reset ||= record.kind === "reset";
           put(key, current);

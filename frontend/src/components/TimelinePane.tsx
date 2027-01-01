@@ -1,6 +1,6 @@
 // Renders backend-projected timeline summaries and selected turn detail.
 // The unified app-state poll carries timeline revision markers; this
-// pane fetches summaries only when its active resource revision changes.
+// pane also supports an explicit reload at the same revision.
 // On mobile the detail replaces the list inline so prompt controls remain
 // available; intermediate-width viewports use an overlay instead of a side
 // pane.
@@ -58,7 +58,7 @@ import { SubagentModal } from "./timeline/SubagentModal";
 import { useTurnStream } from "./timeline/useTurnStream";
 import { filterTurn } from "./timeline/filterTurn";
 import { getTurnDigest } from "../api/turnStream";
-import { refreshTurn } from "../state/TurnDetailStore";
+import { refreshTurn, reloadTurn } from "../state/TurnDetailStore";
 import { useSubagentStack } from "./timeline/useSubagentStack";
 import { TimelineControlsFlyout } from "./timeline/TimelineControlsFlyout";
 import { TurnGridFlyout } from "./timeline/TurnGridFlyout";
@@ -93,6 +93,8 @@ export function TimelinePane({
   const [currentSessionUuid, setCurrentSessionUuid] = useState<string | null>(null);
   const [currentSessionAgent, setCurrentSessionAgent] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadId, setReloadId] = useState(0);
+  const [loadingSummary, setLoadingSummary] = useState(false);
   const virtuoso = useRef<VirtuosoHandle | null>(null);
   const [selectedTurnKey, setSelectedTurnKey] = useState<string | null>(null);
   const appliedFocusKeyRef = useRef<string | null>(null);
@@ -186,11 +188,11 @@ export function TimelinePane({
 
   useEffect(() => {
     if (!active || (!sessionId && !repo)) return;
-    const summaryKey = `${sessionId ?? ""}:${repo ?? ""}:${resourceRevision}:${queryKey}`;
+    const summaryKey = `${sessionId ?? ""}:${repo ?? ""}:${resourceRevision}:${queryKey}:${reloadId}`;
     if (loadedSummaryKeyRef.current === summaryKey) return;
     let cancelled = false;
     const load = async () => {
-      if (cancelled) return;
+      setLoadingSummary(true);
       try {
         const resp = sessionId
           ? await getTimeline(sessionId, query)
@@ -205,6 +207,8 @@ export function TimelinePane({
         if (!cancelled) {
           setLoadError(err instanceof Error ? err.message : "timeline fetch failed");
         }
+      } finally {
+        if (!cancelled) setLoadingSummary(false);
       }
     };
 
@@ -212,7 +216,7 @@ export function TimelinePane({
     return () => {
       cancelled = true;
     };
-  }, [active, sessionId, repo, resourceRevision, query, queryKey]);
+  }, [active, sessionId, repo, resourceRevision, query, queryKey, reloadId]);
 
   const turns = useMemo<TurnSummary[]>(
     () => timeline?.turns ?? [],
@@ -251,6 +255,11 @@ export function TimelinePane({
     [detail?.turn, filters],
   );
   const detailError = detail?.error;
+  const timelineError = loadError ?? detailError;
+  const reloadTimeline = useCallback(() => {
+    setReloadId((id) => id + 1);
+    if (detailSession && selectedSummary) reloadTurn(detailSession, selectedSummary.id, resourceRevision);
+  }, [detailSession, selectedSummary, resourceRevision]);
   const retryDetail = useCallback(() => {
     if (detailSession && selectedSummary) refreshTurn(detailSession, selectedSummary.id, resourceRevision, true);
   }, [detailSession, selectedSummary, resourceRevision]);
@@ -375,12 +384,23 @@ export function TimelinePane({
         <span className="timeline-pane__count tabular">
           {turns.length} turn{turns.length === 1 ? "" : "s"} · {timeline?.total_event_count ?? 0} events
         </span>
-        {(loadError || detailError) && (
-          <Tooltip label={loadError ?? detailError ?? ""}>
+        {timelineError && (
+          <Tooltip label={timelineError}>
             <span className="timeline-pane__error">error</span>
           </Tooltip>
         )}
         {detailError && <button type="button" onClick={retryDetail}>Retry turn loading</button>}
+        <Tooltip label="Reload timeline" placement="bottom">
+          <button
+            type="button"
+            className="timeline-pane__reload"
+            aria-label="Reload timeline"
+            aria-busy={loadingSummary || !!detail?.loading}
+            onClick={reloadTimeline}
+          >
+            <Icon name="refresh-cw" size={16} />
+          </button>
+        </Tooltip>
       </div>
       {sessionId && session && (
         <>
