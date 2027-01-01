@@ -72,8 +72,8 @@ pub async fn list_roots(
     include_closed: bool,
 ) -> anyhow::Result<Vec<PlanNodeSummary>> {
     let mut tx = read_snapshot(pool).await?;
-    let rows = load_tree_raw(&mut tx, repo_name, None).await?;
-    let ready_set = load_ready_leaf_ids(&mut tx, repo_name, None).await?;
+    let rows = load_tree_raw(&mut tx, repo_name, None, include_closed).await?;
+    let ready_set = load_ready_leaf_ids(&mut tx, repo_name, None, include_closed).await?;
     let all_ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
     let workers = load_active_workers(&mut tx, &all_ids).await?;
     tx.commit().await?;
@@ -128,8 +128,8 @@ pub async fn tree(
         None
     };
 
-    let rows = load_tree_raw(&mut tx, Some(repo_name), root_id).await?;
-    let ready_set = load_ready_leaf_ids(&mut tx, Some(repo_name), root_id).await?;
+    let rows = load_tree_raw(&mut tx, Some(repo_name), root_id, include_closed).await?;
+    let ready_set = load_ready_leaf_ids(&mut tx, Some(repo_name), root_id, include_closed).await?;
     let all_ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
     let workers = load_active_workers(&mut tx, &all_ids).await?;
     tx.commit().await?;
@@ -192,8 +192,8 @@ pub async fn ready_nodes(
         ensure_node_in_repo(&mut tx, repo_name, rid).await?;
     }
 
-    let rows = load_tree_raw(&mut tx, Some(repo_name), root_id).await?;
-    let ready_set = load_ready_leaf_ids(&mut tx, Some(repo_name), root_id).await?;
+    let rows = load_tree_raw(&mut tx, Some(repo_name), root_id, false).await?;
+    let ready_set = load_ready_leaf_ids(&mut tx, Some(repo_name), root_id, false).await?;
     let ready_ids: Vec<Uuid> = rows
         .iter()
         .filter(|r| ready_set.contains(&r.id))
@@ -578,6 +578,7 @@ pub(super) async fn load_tree_raw(
     connection: &mut PgConnection,
     repo_name: Option<&str>,
     root_id: Option<Uuid>,
+    include_closed_roots: bool,
 ) -> anyhow::Result<Vec<TreeRawRow>> {
     Ok(sqlx::query_as(
         "WITH RECURSIVE tree AS ( \
@@ -589,7 +590,8 @@ pub(super) async fn load_tree_raw(
                FROM visible_plan_nodes($3) n \
               WHERE ($1::text IS NULL OR n.repo_name = $1) \
                 AND ( \
-                    ($2::uuid IS NULL AND n.parent_id IS NULL) \
+                    ($2::uuid IS NULL AND n.parent_id IS NULL \
+                     AND ($4::bool OR n.state NOT IN ('done', 'canceled'))) \
                     OR ($2::uuid IS NOT NULL AND n.id = $2) \
                 ) \
              UNION ALL \
@@ -631,6 +633,7 @@ pub(super) async fn load_tree_raw(
     .bind(repo_name)
     .bind(root_id)
     .bind(crate::tenant::current())
+    .bind(include_closed_roots)
     .fetch_all(connection)
     .await?)
 }
@@ -646,6 +649,7 @@ pub(super) async fn load_ready_leaf_ids(
     connection: &mut PgConnection,
     repo_name: Option<&str>,
     root_id: Option<Uuid>,
+    include_closed_roots: bool,
 ) -> anyhow::Result<HashSet<Uuid>> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "WITH RECURSIVE scope_nodes AS ( \
@@ -653,7 +657,8 @@ pub(super) async fn load_ready_leaf_ids(
                FROM visible_plan_nodes($3) n \
               WHERE ($1::text IS NULL OR n.repo_name = $1) \
                 AND ( \
-                    ($2::uuid IS NULL AND n.parent_id IS NULL) \
+                    ($2::uuid IS NULL AND n.parent_id IS NULL \
+                     AND ($4::bool OR n.state NOT IN ('done', 'canceled'))) \
                     OR ($2::uuid IS NOT NULL AND n.id = $2) \
                 ) \
              UNION ALL \
@@ -706,6 +711,7 @@ pub(super) async fn load_ready_leaf_ids(
     .bind(repo_name)
     .bind(root_id)
     .bind(crate::tenant::current())
+    .bind(include_closed_roots)
     .fetch_all(connection)
     .await?;
     Ok(ids.into_iter().collect())

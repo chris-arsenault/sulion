@@ -6,10 +6,6 @@
 -- below so concurrent readers from an older rolling-update pod cannot trigger
 -- a mid-transaction lock-upgrade deadlock.
 LOCK TABLE
-    pty_sessions,
-    claude_sessions,
-    session_owners,
-    workspaces,
     plans,
     plan_phases,
     plan_branch_anchors,
@@ -20,7 +16,8 @@ LOCK TABLE
     brain_reviewed_plan_events,
     brain_evidence,
     brain_episode_evidence,
-    brain_inquiry_evidence
+    brain_inquiry_evidence,
+    workspaces
 IN ACCESS EXCLUSIVE MODE;
 
 -- ============================================================================

@@ -224,8 +224,9 @@ async fn load_direct_child_summaries(
     repo_name: &str,
     parent_id: Uuid,
 ) -> anyhow::Result<Vec<PlanNodeSummary>> {
-    let rows = load_tree_raw(&mut *connection, Some(repo_name), Some(parent_id)).await?;
-    let ready_set = load_ready_leaf_ids(&mut *connection, Some(repo_name), Some(parent_id)).await?;
+    let rows = load_tree_raw(&mut *connection, Some(repo_name), Some(parent_id), true).await?;
+    let ready_set =
+        load_ready_leaf_ids(&mut *connection, Some(repo_name), Some(parent_id), true).await?;
     let direct_ids: Vec<Uuid> = rows
         .iter()
         .filter(|r| r.parent_id == Some(parent_id))
