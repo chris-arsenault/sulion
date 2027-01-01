@@ -1020,14 +1020,9 @@ async fn claude_edit_tool_result_payload_is_persisted_canonically() {
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(
-        sources,
-        vec![(
-            "operation_call".to_string(),
-            "tool_call".to_string(),
-            "pending".to_string(),
-        )]
-    );
+    // Standalone tool_call embeddings are dropped and non-error Edit results
+    // are not embedded, so no operation_* embedding sources are enqueued.
+    assert_eq!(sources, Vec::<(String, String, String)>::new());
 }
 
 #[tokio::test]
@@ -1042,11 +1037,27 @@ async fn incremental_projection_preserves_unchanged_operation_embeddings() {
         r#"{"type":"assistant","timestamp":"2025-01-01T00:00:01Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_edit_1","name":"Edit","input":{"file_path":"src/lib.rs"}},{"type":"tool_use","id":"toolu_edit_2","name":"Edit","input":{"file_path":"src/unchanged.rs"}}]}}"#,
     );
     fx.append("\n");
+    fx.append(
+        r#"{"type":"user","timestamp":"2025-01-01T00:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_edit_2","content":"permission denied on src/unchanged.rs","is_error":true}]}}"#,
+    );
+    fx.append("\n");
 
     let ingester = Ingester::new();
     ingester.tick(&pool, &fx.config()).await.unwrap();
 
-    let (call_key, content_hash, turn_id, operation_ord, canonical_text): (
+    // Standalone operation_call sources are never enqueued.
+    let call_source_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+           FROM retrieval_embedding_sources \
+          WHERE session_uuid = $1 AND source_family = 'operation_call'",
+    )
+    .bind(fx.session_uuid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(call_source_count, 0);
+
+    let (result_key, content_hash, turn_id, operation_ord, canonical_text): (
         String,
         String,
         i64,
@@ -1054,15 +1065,14 @@ async fn incremental_projection_preserves_unchanged_operation_embeddings() {
         String,
     ) = sqlx::query_as(
         "SELECT s.source_key, s.content_hash, s.turn_id, s.operation_ord, \
-                concat_ws(' ', o.name, o.raw_name, o.operation_type, o.operation_category, \
-                          left(o.input::TEXT, 300)) AS canonical_text \
+                left(concat_ws(' ', o.name, o.result_content, o.result_payload::TEXT), 1000) AS canonical_text \
            FROM retrieval_embedding_sources s \
            JOIN timeline_operations o \
              ON o.session_uuid = s.session_uuid \
             AND o.turn_id = s.turn_id \
             AND o.operation_ord = s.operation_ord \
-          WHERE s.session_uuid = $1 AND s.source_family = 'operation_call' \
-            AND s.operation_ord = 0",
+          WHERE s.session_uuid = $1 AND s.source_family = 'operation_result' \
+            AND s.operation_ord = 1",
     )
     .bind(fx.session_uuid)
     .fetch_one(&pool)
@@ -1083,7 +1093,7 @@ async fn incremental_projection_preserves_unchanged_operation_embeddings() {
             SET index_status = 'indexed', indexed_at = NOW() \
           WHERE source_key = $1",
     )
-    .bind(&call_key)
+    .bind(&result_key)
     .execute(&pool)
     .await
     .unwrap();
@@ -1091,9 +1101,9 @@ async fn incremental_projection_preserves_unchanged_operation_embeddings() {
         "INSERT INTO retrieval_embeddings \
             (source_kind, source_key, session_uuid, turn_id, operation_ord, content_hash, \
              embedding_model, embedding_dimensions, embedding_vector) \
-         VALUES ('tool_call', $1, $2, $3, $4, $5, 'test-model', 768, array_fill(0.5::REAL, ARRAY[768])::vector)",
+         VALUES ('tool_error', $1, $2, $3, $4, $5, 'test-model', 1024, array_fill(0.5::REAL, ARRAY[1024])::vector)",
     )
-    .bind(&call_key)
+    .bind(&result_key)
     .bind(fx.session_uuid)
     .bind(turn_id)
     .bind(operation_ord)
@@ -1101,31 +1111,31 @@ async fn incremental_projection_preserves_unchanged_operation_embeddings() {
     .execute(&pool)
     .await
     .unwrap();
-    let call_version_before: String = sqlx::query_scalar(
+    let result_version_before: String = sqlx::query_scalar(
         "SELECT xmin::TEXT FROM retrieval_embedding_sources WHERE source_key = $1",
     )
-    .bind(&call_key)
+    .bind(&result_key)
     .fetch_one(&pool)
     .await
     .unwrap();
 
     fx.append(
-        r#"{"type":"user","timestamp":"2025-01-01T00:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_edit_1","content":"updated src/lib.rs","is_error":false}]}}"#,
+        r#"{"type":"user","timestamp":"2025-01-01T00:00:03Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_edit_1","content":"updated src/lib.rs","is_error":false}]}}"#,
     );
     fx.append("\n");
     ingester.tick(&pool, &fx.config()).await.unwrap();
 
-    let (call_status, call_version_after): (String, String) = sqlx::query_as(
+    let (result_status, result_version_after): (String, String) = sqlx::query_as(
         "SELECT index_status, xmin::TEXT \
            FROM retrieval_embedding_sources \
           WHERE source_key = $1",
     )
-    .bind(&call_key)
+    .bind(&result_key)
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(call_status, "indexed");
-    assert_eq!(call_version_after, call_version_before);
+    assert_eq!(result_status, "indexed");
+    assert_eq!(result_version_after, result_version_before);
     let unchanged_operation_version_after: String = sqlx::query_scalar(
         "SELECT xmin::TEXT FROM timeline_operations \
           WHERE session_uuid = $1 AND turn_id = $2 AND operation_ord = 1",
@@ -1143,7 +1153,7 @@ async fn incremental_projection_preserves_unchanged_operation_embeddings() {
         sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM retrieval_embeddings WHERE source_key = $1",
         )
-        .bind(&call_key)
+        .bind(&result_key)
         .fetch_one(&pool)
         .await
         .unwrap(),
@@ -1159,7 +1169,7 @@ async fn incremental_projection_preserves_unchanged_operation_embeddings() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(result_source_count, 0);
+    assert_eq!(result_source_count, 1);
 }
 
 #[tokio::test]

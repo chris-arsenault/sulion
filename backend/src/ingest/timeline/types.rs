@@ -298,12 +298,20 @@ pub struct TimelineToolPair {
     pub subagent: Option<Box<TimelineSubagent>>,
 }
 
+fn default_change_kind() -> String {
+    "reference".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TimelineFileTouch {
     pub repo: String,
     pub path: String,
     pub touch_kind: String,
     pub is_write: bool,
+    #[serde(default = "default_change_kind")]
+    pub change_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

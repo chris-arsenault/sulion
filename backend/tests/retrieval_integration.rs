@@ -13,8 +13,14 @@ use uuid::Uuid;
 
 #[path = "retrieval_integration/brain.rs"]
 mod brain;
+#[path = "retrieval_integration/episodes.rs"]
+mod episodes;
+#[path = "retrieval_integration/phase4_evidence.rs"]
+mod phase4_evidence;
 #[path = "retrieval_integration/plan_provenance.rs"]
 mod plan_provenance;
+#[path = "retrieval_integration/regression_harness.rs"]
+mod regression_harness;
 #[path = "retrieval_integration/topics.rs"]
 mod topics;
 
@@ -90,7 +96,7 @@ async fn start_embedding_server() -> String {
             .map(|(index, value)| {
                 let text = value.as_str().unwrap_or_default();
                 // One-hot at the production width: the vector column is
-                // fixed at 768 by migration, so the stub must match it.
+                // fixed at 1024 by migration, so the stub must match it.
                 let hot = if text.contains("semantic retrieval") {
                     0
                 } else if text.contains("exec_command") {
@@ -98,7 +104,7 @@ async fn start_embedding_server() -> String {
                 } else {
                     2
                 };
-                let mut embedding = vec![0.0_f32; 768];
+                let mut embedding = vec![0.0_f32; 1024];
                 embedding[hot] = 1.0;
                 json!({
                     "object": "embedding",
@@ -590,7 +596,7 @@ async fn startup_schedules_initial_backfill_when_source_state_is_empty() {
         token: "test-token".to_string(),
         embedding_service_url: "http://127.0.0.1:1".to_string(),
         embedding_model: "test-embed".to_string(),
-        embedding_dimensions: 768,
+        embedding_dimensions: 1024,
         embedding_batch_size: 8,
         embedding_max_chars: 6000,
         embedding_chunk_max: 10,
@@ -609,9 +615,9 @@ async fn startup_schedules_initial_backfill_when_source_state_is_empty() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    // One run per source family: event blocks, operation calls, operation
-    // results, and the turn digests of archived sessions.
-    assert_eq!(scheduled, 4);
+    // One run per source family: event blocks, operation results, and the
+    // turn digests (and archived user prompts) of purged sessions.
+    assert_eq!(scheduled, 3);
 
     let _second_state = retrieval::RetrievalState::from_config(config)
         .await
@@ -621,7 +627,7 @@ async fn startup_schedules_initial_backfill_when_source_state_is_empty() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(still_scheduled, 4);
+    assert_eq!(still_scheduled, 3);
 }
 
 #[tokio::test]
@@ -641,7 +647,7 @@ async fn reindex_marks_pending_and_worker_refreshes_stale_hashes() {
             token: "test-token".to_string(),
             embedding_service_url: embedding_url,
             embedding_model: "test-embed".to_string(),
-            embedding_dimensions: 768,
+            embedding_dimensions: 1024,
             embedding_batch_size: 8,
             embedding_max_chars: 6000,
             embedding_chunk_max: 10,
@@ -665,7 +671,7 @@ async fn reindex_marks_pending_and_worker_refreshes_stale_hashes() {
         .json()
         .await
         .unwrap();
-    assert_eq!(marked["backfills_started"], 4, "{marked:#}");
+    assert_eq!(marked["backfills_started"], 3, "{marked:#}");
     assert_eq!(marked["sources_seen"], 0, "{marked:#}");
     assert_eq!(marked["sources_marked_pending"], 0, "{marked:#}");
     assert_eq!(
@@ -690,7 +696,7 @@ async fn reindex_marks_pending_and_worker_refreshes_stale_hashes() {
         .json()
         .await
         .unwrap();
-    assert_eq!(refreshed["backfills_started"], 4, "{refreshed:#}");
+    assert_eq!(refreshed["backfills_started"], 3, "{refreshed:#}");
 
     retrieval::run_indexer_once_for_tests(&h.state, 10)
         .await
@@ -699,36 +705,18 @@ async fn reindex_marks_pending_and_worker_refreshes_stale_hashes() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    // assistant_text + tool_call. The exec_command tool_result is no longer
-    // embedded (only failures and `agent` finals are kept among tool results).
-    assert_eq!(indexed_count, 2);
+    // Only assistant_text is embedded: standalone tool_call vectors are dropped
+    // and non-error exec_command tool_results are not embedded.
+    assert_eq!(indexed_count, 1);
+    let tool_call_vectors: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM retrieval_embeddings WHERE source_kind = 'tool_call'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(tool_call_vectors, 0);
 
-    let hidden_tool_semantic: serde_json::Value = h
-        .auth(
-            h.client
-                .get(format!("{}/v1/search", h.base))
-                .query(&[
-                    ("q", "semantic retrieval"),
-                    ("search_mode", "semantic"),
-                    ("include", "tool_call"),
-                ])
-                .header("x-sulion-repo", "sulion"),
-        )
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(
-        hidden_tool_semantic["results"].as_array().unwrap().len(),
-        0,
-        "{hidden_tool_semantic:#}"
-    );
-
-    let low_value_tool_semantic: serde_json::Value = h
+    let semantic_tool_call: serde_json::Value = h
         .auth(
             h.client
                 .get(format!("{}/v1/search", h.base))
@@ -748,14 +736,37 @@ async fn reindex_marks_pending_and_worker_refreshes_stale_hashes() {
         .json()
         .await
         .unwrap();
-    let low_value_tool_results = low_value_tool_semantic["results"].as_array().unwrap();
     assert_eq!(
-        low_value_tool_results.len(),
-        1,
-        "{low_value_tool_semantic:#}"
+        semantic_tool_call["results"].as_array().unwrap().len(),
+        0,
+        "{semantic_tool_call:#}"
     );
-    assert_eq!(low_value_tool_results[0]["source_kind"], "tool_call");
-    assert_eq!(low_value_tool_results[0]["tool"]["name"], "exec_command");
+
+    // Lexical tool_call search still finds exec_command rows when opted in.
+    let lexical_tool_call: serde_json::Value = h
+        .auth(
+            h.client
+                .get(format!("{}/v1/search", h.base))
+                .query(&[
+                    ("q", "rg semantic"),
+                    ("search_mode", "lexical"),
+                    ("include", "tools"),
+                    ("include_low_value", "true"),
+                ])
+                .header("x-sulion-repo", "sulion"),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let lexical_tool_results = lexical_tool_call["results"].as_array().unwrap();
+    assert_eq!(lexical_tool_results.len(), 1, "{lexical_tool_call:#}");
+    assert_eq!(lexical_tool_results[0]["source_kind"], "tool_call");
+    assert_eq!(lexical_tool_results[0]["tool"]["name"], "exec_command");
 
     let status: serde_json::Value = h
         .auth(h.client.get(format!("{}/v1/index/status", h.base)))
@@ -833,7 +844,7 @@ async fn indexing_batch_rolls_back_embeddings_when_source_finalization_fails() {
             token: "test-token".to_string(),
             embedding_service_url: embedding_url,
             embedding_model: "test-embed".to_string(),
-            embedding_dimensions: 768,
+            embedding_dimensions: 1024,
             embedding_batch_size: 8,
             embedding_max_chars: 6000,
             embedding_chunk_max: 10,
@@ -900,7 +911,7 @@ async fn reset_endpoint_wipes_index_and_reschedules_backfill() {
             token: "test-token".to_string(),
             embedding_service_url: embedding_url,
             embedding_model: "test-embed".to_string(),
-            embedding_dimensions: 768,
+            embedding_dimensions: 1024,
             embedding_batch_size: 8,
             embedding_max_chars: 6000,
             embedding_chunk_max: 10,
@@ -910,7 +921,7 @@ async fn reset_endpoint_wipes_index_and_reschedules_backfill() {
     )
     .await;
 
-    // Build an index: assistant_text + tool_call.
+    // Build an index: assistant_text only (standalone tool_call vectors are dropped).
     h.auth(
         h.client
             .post(format!("{}/v1/reindex", h.base))
@@ -928,7 +939,7 @@ async fn reset_endpoint_wipes_index_and_reschedules_backfill() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(before, 2);
+    assert_eq!(before, 1);
 
     // Reset is refused without confirmation.
     let unconfirmed = h
@@ -957,8 +968,8 @@ async fn reset_endpoint_wipes_index_and_reschedules_backfill() {
         .json()
         .await
         .unwrap();
-    assert_eq!(body["embeddings_deleted"], 2, "{body:#}");
-    assert_eq!(body["backfills_started"], 4, "{body:#}");
+    assert_eq!(body["embeddings_deleted"], 1, "{body:#}");
+    assert_eq!(body["backfills_started"], 3, "{body:#}");
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM retrieval_embeddings")
             .fetch_one(&pool)
@@ -976,7 +987,7 @@ async fn reset_endpoint_wipes_index_and_reschedules_backfill() {
             .fetch_one(&pool)
             .await
             .unwrap(),
-        2
+        1
     );
 }
 

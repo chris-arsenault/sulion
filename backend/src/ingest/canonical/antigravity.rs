@@ -146,11 +146,12 @@ fn tool_args(args: &Value) -> Value {
     let mut decoded = Map::new();
     for (key, value) in fields {
         let name = match key.as_str() {
-            "AbsolutePath" | "FilePath" | "TargetFile" | "DirectoryPath" => "path",
+            "AbsolutePath" | "FilePath" | "TargetFile" | "DirectoryPath" | "Path" => "path",
             "CommandLine" => "command",
-            "CodeContent" => "content",
-            "TargetContent" => "old_text",
-            "ReplacementContent" => "new_text",
+            "CodeContent" | "Content" => "content",
+            "TargetContent" | "Target" => "old_text",
+            "ReplacementContent" | "Replacement" => "new_text",
+            "Edits" => "edits",
             "Description" | "toolSummary" => "description",
             "Prompt" => "prompt",
             "TypeName" => "agent",
@@ -160,9 +161,40 @@ fn tool_args(args: &Value) -> Value {
             .as_str()
             .and_then(|string| super::parse_transcript_json(string.as_bytes()).ok())
             .unwrap_or_else(|| value.clone());
+        let value = if name == "edits" {
+            normalize_edits_array(value)
+        } else {
+            value
+        };
         decoded.insert(name.to_string(), value);
     }
     Value::Object(decoded)
+}
+
+fn normalize_edits_array(value: Value) -> Value {
+    let Value::Array(items) = value else {
+        return value;
+    };
+    Value::Array(
+        items
+            .into_iter()
+            .map(|item| {
+                let Value::Object(fields) = item else {
+                    return item;
+                };
+                let mut out = Map::with_capacity(fields.len());
+                for (key, val) in fields {
+                    let mapped = match key.as_str() {
+                        "Target" | "TargetContent" => "old_text",
+                        "Replacement" | "ReplacementContent" => "new_text",
+                        _ => key.as_str(),
+                    };
+                    out.insert(mapped.to_string(), val);
+                }
+                Value::Object(out)
+            })
+            .collect(),
+    )
 }
 
 fn text_field<'a>(value: &'a Value, field: &str) -> Option<&'a str> {

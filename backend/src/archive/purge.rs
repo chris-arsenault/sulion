@@ -299,9 +299,10 @@ async fn fold_touches_into_digest(tx: &mut Tx<'_>, session_uuid: Uuid) -> anyhow
     sqlx::query(
         "UPDATE timeline_turns tt \
             SET files_json = COALESCE(( \
-                SELECT jsonb_agg(DISTINCT jsonb_build_object( \
+                SELECT jsonb_agg(DISTINCT jsonb_strip_nulls(jsonb_build_object( \
                            'repo', ft.repo_name, 'path', ft.repo_rel_path, \
-                           'kind', ft.touch_kind, 'write', ft.is_write)) \
+                           'kind', ft.touch_kind, 'write', ft.is_write, \
+                           'change_kind', ft.change_kind, 'commit_sha', ft.commit_sha))) \
                   FROM timeline_file_touches ft \
                  WHERE ft.session_uuid = tt.session_uuid AND ft.turn_id = tt.turn_id \
             ), '[]'::jsonb) \
@@ -319,7 +320,8 @@ async fn fold_touches_into_digest(tx: &mut Tx<'_>, session_uuid: Uuid) -> anyhow
     Ok(turns)
 }
 
-/// Semantic search over the digest: one source per turn with markdown,
+/// Semantic search over archived turns: one `turn_digest` source per turn with
+/// markdown plus one `user_prompt` source per turn with non-blank prompt text,
 /// replacing every block- and operation-level source the session had.
 async fn replace_embedding_sources(
     tx: &mut Tx<'_>,
@@ -334,7 +336,7 @@ async fn replace_embedding_sources(
         .bind(session_uuid)
         .execute(&mut **tx)
         .await?;
-    let sources = sqlx::query(
+    let turn_sources = sqlx::query(
         "INSERT INTO retrieval_embedding_sources \
             (source_family, source_kind, source_key, session_uuid, turn_id, repo_name, \
              content_hash, index_status, dirty_at) \
@@ -351,7 +353,26 @@ async fn replace_embedding_sources(
     .await
     .context("enqueue turn digest sources")?
     .rows_affected();
-    Ok(sources)
+    let prompt_sources = sqlx::query(
+        "INSERT INTO retrieval_embedding_sources \
+            (source_family, source_kind, source_key, session_uuid, turn_id, repo_name, \
+             content_hash, index_status, dirty_at) \
+         SELECT 'turn_digest', 'user_prompt', \
+                'prompt:' || session_uuid::TEXT || ':' || turn_id::TEXT, \
+                session_uuid, turn_id, $2, \
+                encode(sha256(convert_to(user_prompt_text, 'UTF8')), 'hex'), 'pending', NOW() \
+           FROM timeline_turns \
+          WHERE session_uuid = $1 \
+            AND user_prompt_text IS NOT NULL \
+            AND length(trim(user_prompt_text)) > 0",
+    )
+    .bind(session_uuid)
+    .bind(repo)
+    .execute(&mut **tx)
+    .await
+    .context("enqueue archived user prompt sources")?
+    .rows_affected();
+    Ok(turn_sources + prompt_sources)
 }
 
 /// Everything the session owned beyond its digest and skeleton.

@@ -2,12 +2,16 @@ use super::*;
 
 mod backfill;
 mod client;
+mod context;
 
 use backfill::{
     advance_backfill_runs, next_backfill_generation, source_from_row, start_backfill_runs,
     EmbeddingSource, PendingSourceRow, SourceFamily,
 };
 pub(super) use client::EmbeddingClient;
+pub(super) use client::EMBEDDING_HTTP_MAX_BATCH;
+pub(crate) use context::is_low_value_shell_command;
+use context::{format_embedding_input, load_turn_contexts, TurnEmbeddingContext};
 
 #[derive(Debug, Deserialize)]
 pub(super) struct ReindexRequest {
@@ -165,6 +169,10 @@ pub(super) async fn reset_inner(
             .rows_affected() as i64;
     let embeddings_deleted=sqlx::query("DELETE FROM retrieval_embeddings WHERE session_uuid IN (SELECT session_uuid FROM visible_sessions($1))").bind(&scope).execute(&mut *tx).await?.rows_affected() as i64;
     let sources_deleted=sqlx::query("DELETE FROM retrieval_embedding_sources WHERE session_uuid IN (SELECT session_uuid FROM visible_sessions($1))").bind(&scope).execute(&mut *tx).await?.rows_affected() as i64;
+    sqlx::query("DELETE FROM plan_embeddings WHERE plan_id IN (SELECT id FROM visible_plans($1))")
+        .bind(&scope)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     let (generation, backfills_started) = if request.reschedule.unwrap_or(true) {
         let generation = next_backfill_generation(state).await?;
@@ -253,6 +261,25 @@ pub(super) async fn index_has_work(state: &RetrievalState) -> Result<bool, Retri
              SELECT 1 FROM retrieval_embedding_backfills \
               WHERE status = 'running' \
              UNION ALL SELECT 1 FROM session_topics WHERE embedding_model IS DISTINCT FROM $1 \
+             UNION ALL SELECT 1 FROM plans p \
+               LEFT JOIN plan_embeddings pe ON pe.plan_id = p.id AND pe.phase_id IS NULL \
+              WHERE length(trim(p.title)) > 0 \
+                AND (pe.id IS NULL OR pe.embedding_model IS DISTINCT FROM $1 OR pe.updated_at < p.updated_at) \
+             UNION ALL SELECT 1 FROM plan_phases ph \
+               JOIN plans p ON p.id = ph.plan_id \
+               LEFT JOIN plan_embeddings pe ON pe.plan_id = ph.plan_id AND pe.phase_id = ph.id \
+              WHERE ph.retired_at IS NULL \
+                AND (length(trim(ph.title)) > 0 OR length(trim(p.title)) > 0) \
+                AND (pe.id IS NULL OR pe.embedding_model IS DISTINCT FROM $1 OR pe.updated_at < GREATEST(ph.updated_at, p.updated_at)) \
+             UNION ALL SELECT 1 FROM plan_embeddings pe \
+               JOIN plan_phases ph ON ph.id = pe.phase_id \
+              WHERE ph.retired_at IS NOT NULL \
+             UNION ALL SELECT 1 FROM brain_memories m \
+               JOIN brain_revisions r ON (r.memory_id, r.revision) = (m.id, m.head_revision) \
+              WHERE NOT EXISTS ( \
+                  SELECT 1 FROM brain_embeddings e \
+                   WHERE (e.memory_id, e.revision, e.model) = (r.memory_id, r.revision, $1) \
+              ) \
          )",
     )
     .bind(&state.config.embedding_model)
@@ -269,6 +296,7 @@ pub(super) async fn run_retrieval_indexer_once(
     advance_backfill_runs(state, DEFAULT_REINDEX_LIMIT).await?;
     let stats = index_pending_embeddings(state, limit).await?;
     topic_index::index_batch(state).await?;
+    plan_index::index_plans_and_phases(state).await?;
     Ok(stats)
 }
 
@@ -287,13 +315,31 @@ pub(super) async fn index_pending_embeddings(
         return Ok(stats);
     }
 
-    // Split every source into chunks and flatten the text so the embedding HTTP
-    // batches stay full regardless of how chunks are distributed across sources.
+    let turn_contexts = load_turn_contexts(&state.pool, &sources).await?;
+
+    // Format the embedding input with bounded structural context (leaving
+    // `source.text` and `source.content_hash` untouched), split into chunks,
+    // and flatten so HTTP batches stay full.
     let chunked: Vec<Vec<String>> = sources
         .iter()
         .map(|source| {
+            let repo_only;
+            let ctx = match source
+                .turn_id
+                .and_then(|turn_id| turn_contexts.get(&(source.session_uuid, turn_id)))
+            {
+                Some(ctx) => ctx,
+                None => {
+                    repo_only = TurnEmbeddingContext {
+                        repo: source.repo_name.clone(),
+                        ..TurnEmbeddingContext::default()
+                    };
+                    &repo_only
+                }
+            };
+            let input = format_embedding_input(source.source_kind, &source.text, ctx);
             chunk_text(
-                &source.text,
+                &input,
                 state.config.embedding_max_chars,
                 state.config.embedding_chunk_max,
             )
@@ -304,17 +350,21 @@ pub(super) async fn index_pending_embeddings(
         .flat_map(|chunks| chunks.iter().map(String::as_str))
         .collect();
 
-    // Embed the flattened chunks; `embed_batch` re-splits to the server's HTTP
-    // batch limit internally.
-    let mut vectors = Vec::with_capacity(texts.len());
-    for batch in texts.chunks(state.config.embedding_batch_size) {
+    // Yield briefly for live queries before each HTTP embedding batch.
+    let http_batch_size = state
+        .config
+        .embedding_batch_size
+        .clamp(1, EMBEDDING_HTTP_MAX_BATCH);
+    let mut vector_results = Vec::with_capacity(texts.len());
+    for batch in texts.chunks(http_batch_size) {
+        state.yield_for_live_queries().await;
         let owned: Vec<String> = batch.iter().map(|t| t.to_string()).collect();
-        vectors.extend(embedder.embed_batch(&owned).await?);
+        vector_results.extend(embedder.embed_batch_partial(&owned).await?);
     }
-    if vectors.len() != texts.len() {
+    if vector_results.len() != texts.len() {
         return Err(RetrievalError::internal(anyhow!(
             "embedding service returned {} vectors for {} chunks",
-            vectors.len(),
+            vector_results.len(),
             texts.len()
         )));
     }
@@ -326,8 +376,17 @@ pub(super) async fn index_pending_embeddings(
     let mut tx = state.pool.begin().await?;
     let mut vector_offset = 0;
     for (source, chunks) in sources.iter().zip(&chunked) {
-        let source_vectors = &vectors[vector_offset..vector_offset + chunks.len()];
+        let source_results = &vector_results[vector_offset..vector_offset + chunks.len()];
         vector_offset += chunks.len();
+        if let Some(Err(err)) = source_results.iter().find(|res| res.is_err()) {
+            mark_source_failed(&mut tx, &source.source_key, &err.message).await?;
+            stats.failed += 1;
+            continue;
+        }
+        let source_vectors: Vec<&[f32]> = source_results
+            .iter()
+            .filter_map(|res| res.as_ref().ok().map(Vec::as_slice))
+            .collect();
         if let Some(embedding) = source_vectors
             .iter()
             .find(|embedding| embedding.len() != state.config.embedding_dimensions as usize)
@@ -475,15 +534,16 @@ async fn load_current_source(
 ) -> Result<Option<EmbeddingSource>, RetrievalError> {
     match pending.source_family {
         SourceFamily::EventBlock => load_current_event_source(state, pending).await,
-        SourceFamily::OperationCall => load_current_operation_source(state, pending, false).await,
-        SourceFamily::OperationResult => load_current_operation_source(state, pending, true).await,
+        SourceFamily::RetiredOperationCall => Ok(None),
+        SourceFamily::OperationResult => load_current_operation_result_source(state, pending).await,
         SourceFamily::TurnDigest => load_current_digest_source(state, pending).await,
     }
 }
 
-/// The digest of one turn of a purged session. A session that was restored
-/// is no longer purged, so its digest sources resolve to nothing and are
-/// marked deleted; its block and operation sources take over again.
+/// Archived turn digest (`turn:<session>:<turn_id>`) or archived user prompt
+/// (`prompt:<session>:<turn_id>`) for a purged session. A session that was
+/// restored is no longer purged, so both resolve to nothing and are marked
+/// deleted; its live block and operation sources take over again.
 async fn load_current_digest_source(
     state: &RetrievalState,
     pending: &PendingSourceRow,
@@ -491,7 +551,22 @@ async fn load_current_digest_source(
     let Some(turn_id) = pending.turn_id else {
         return Ok(None);
     };
-    let row = sqlx::query(
+    let sql = if pending.source_key.starts_with("prompt:") {
+        "SELECT 'user_prompt' AS source_kind, \
+                ('prompt:' || tt.session_uuid::TEXT || ':' || tt.turn_id::TEXT) AS source_key, \
+                tt.session_uuid, NULL::BIGINT AS byte_offset, NULL::INT AS block_ord, tt.turn_id, NULL::INT AS operation_ord, \
+                COALESCE(ps.repo, CASE WHEN asm.cwd LIKE '/home/sulion/repos/%' THEN split_part(substr(asm.cwd, length('/home/sulion/repos/') + 1), '/', 1) WHEN asm.cwd LIKE '/home/sulion/workspaces/%' THEN split_part(substr(asm.cwd, length('/home/sulion/workspaces/') + 1), '/', 1) ELSE NULL END) AS repo_name, \
+                tt.user_prompt_text AS text \
+           FROM timeline_turns tt \
+           JOIN claude_sessions cs ON cs.session_uuid = tt.session_uuid \
+           LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
+           LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
+          WHERE tt.session_uuid = $1 \
+            AND tt.turn_id = $2 \
+            AND cs.purged_at IS NOT NULL \
+            AND tt.user_prompt_text IS NOT NULL \
+            AND length(trim(tt.user_prompt_text)) > 0"
+    } else {
         "SELECT 'turn_digest' AS source_kind, \
                 ('turn:' || tt.session_uuid::TEXT || ':' || tt.turn_id::TEXT) AS source_key, \
                 tt.session_uuid, NULL::BIGINT AS byte_offset, NULL::INT AS block_ord, tt.turn_id, NULL::INT AS operation_ord, \
@@ -504,12 +579,13 @@ async fn load_current_digest_source(
           WHERE tt.session_uuid = $1 \
             AND tt.turn_id = $2 \
             AND cs.purged_at IS NOT NULL \
-            AND length(trim(tt.markdown)) > 0",
-    )
-    .bind(pending.session_uuid)
-    .bind(turn_id)
-    .fetch_optional(&state.pool)
-    .await?;
+            AND length(trim(tt.markdown)) > 0"
+    };
+    let row = sqlx::query(sql)
+        .bind(pending.session_uuid)
+        .bind(turn_id)
+        .fetch_optional(&state.pool)
+        .await?;
     row.map(|row| source_from_row(row, SourceFamily::TurnDigest))
         .transpose()
         .map(Option::flatten)
@@ -572,10 +648,9 @@ async fn load_current_event_source(
         .map(Option::flatten)
 }
 
-async fn load_current_operation_source(
+async fn load_current_operation_result_source(
     state: &RetrievalState,
     pending: &PendingSourceRow,
-    result_source: bool,
 ) -> Result<Option<EmbeddingSource>, RetrievalError> {
     let Some(turn_id) = pending.turn_id else {
         return Ok(None);
@@ -583,7 +658,7 @@ async fn load_current_operation_source(
     let Some(operation_ord) = pending.operation_ord else {
         return Ok(None);
     };
-    let sql = if result_source {
+    let row = sqlx::query(
         "SELECT \
             CASE WHEN o.result_is_error OR o.is_error THEN 'tool_error' ELSE 'tool_result' END AS source_kind, \
             ('operation:' || o.session_uuid::TEXT || ':' || o.turn_id::TEXT || ':' || o.operation_ord::TEXT || ':result') AS source_key, \
@@ -601,36 +676,14 @@ async fn load_current_operation_source(
             AND o.operation_ord = $3 \
             AND (o.result_content IS NOT NULL OR o.result_payload IS NOT NULL OR o.result_is_error OR o.is_error) \
             AND length(trim(concat_ws(' ', o.name, o.result_content, o.result_payload::TEXT))) > 0 \
-            AND (o.result_is_error OR o.is_error OR o.name = 'agent')"
-    } else {
-        "SELECT \
-            'tool_call' AS source_kind, \
-            ('operation:' || o.session_uuid::TEXT || ':' || o.turn_id::TEXT || ':' || o.operation_ord::TEXT || ':call') AS source_key, \
-            o.session_uuid, NULL::BIGINT AS byte_offset, NULL::INT AS block_ord, o.turn_id, o.operation_ord, \
-            COALESCE(ps.repo, CASE WHEN asm.cwd LIKE '/home/sulion/repos/%' THEN split_part(substr(asm.cwd, length('/home/sulion/repos/') + 1), '/', 1) WHEN asm.cwd LIKE '/home/sulion/workspaces/%' THEN split_part(substr(asm.cwd, length('/home/sulion/workspaces/') + 1), '/', 1) ELSE NULL END) AS repo_name, \
-            concat_ws(' ', o.name, o.raw_name, o.operation_type, o.operation_category, left(o.input::TEXT, 300)) AS text \
-           FROM timeline_operations o \
-           JOIN claude_sessions cs ON cs.session_uuid = o.session_uuid \
-           LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
-           LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
-          WHERE o.session_uuid = $1 \
-            AND o.turn_id = $2 \
-            AND o.operation_ord = $3 \
-            AND o.input IS NOT NULL \
-            AND length(trim(concat_ws(' ', o.name, o.raw_name, o.operation_type, o.operation_category, o.input::TEXT))) > 0"
-    };
-    let row = sqlx::query(sql)
-        .bind(pending.session_uuid)
-        .bind(turn_id)
-        .bind(operation_ord)
-        .fetch_optional(&state.pool)
-        .await?;
-    let family = if result_source {
-        SourceFamily::OperationResult
-    } else {
-        SourceFamily::OperationCall
-    };
-    row.map(|row| source_from_row(row, family))
+            AND (o.result_is_error OR o.is_error OR o.name = 'agent')",
+    )
+    .bind(pending.session_uuid)
+    .bind(turn_id)
+    .bind(operation_ord)
+    .fetch_optional(&state.pool)
+    .await?;
+    row.map(|row| source_from_row(row, SourceFamily::OperationResult))
         .transpose()
         .map(Option::flatten)
 }
@@ -769,7 +822,7 @@ async fn mark_source_failed(
     Ok(())
 }
 
-fn hash_text(text: &str) -> String {
+pub(super) fn hash_text(text: &str) -> String {
     let hash = digest::digest(&digest::SHA256, text.as_bytes());
     hash.as_ref()
         .iter()

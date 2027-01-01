@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,7 @@ use crate::db::{self, Pool};
 mod brain_index;
 mod context;
 mod embeddings;
+mod plan_index;
 mod plan_records;
 mod routes_extra;
 mod search;
@@ -32,16 +34,18 @@ mod topic_index;
 use context::{
     clean_opt, context_route, infer_repo_from_cwd, resolve_context, ContextQuery, ResolvedContext,
 };
+pub(crate) use embeddings::is_low_value_shell_command;
 use embeddings::{
     bootstrap_index_if_empty, index_has_work, index_status_route, reindex_route, reset_route,
     run_retrieval_indexer_once, EmbeddingClient,
 };
 use routes_extra::{facets_route, file_history_route, sessions_route, turn_route};
+pub(crate) use search::detect_nonzero_exit_code;
 use search::{load_evidence, search_route, EvidencePacket};
 
 const DEFAULT_EMBEDDING_SERVICE_URL: &str = "http://192.168.66.3:5361";
-const DEFAULT_EMBEDDING_MODEL: &str = "nomic-ai/nomic-embed-text-v1.5";
-const DEFAULT_EMBEDDING_DIMENSIONS: i32 = 768;
+const DEFAULT_EMBEDDING_MODEL: &str = "amazon.titan-embed-text-v2:0";
+const DEFAULT_EMBEDDING_DIMENSIONS: i32 = 1024;
 const DEFAULT_BATCH_SIZE: usize = 64;
 const DEFAULT_EMBEDDING_MAX_CHARS: usize = 6000;
 /// Max chunks a single source can produce. Long prose (assistant/user/summary
@@ -50,9 +54,9 @@ const DEFAULT_EMBEDDING_MAX_CHARS: usize = 6000;
 /// flood the index.
 const DEFAULT_EMBEDDING_CHUNK_MAX: usize = 10;
 /// Minimum cosine similarity (0..1) a semantic hit must clear to be returned.
-/// Below this we'd be surfacing the nearest neighbor regardless of relevance, so
-/// semantic mode returns nothing rather than noise. Tune via env.
-const DEFAULT_SEMANTIC_MIN_SCORE: f32 = 0.5;
+/// Calibrated for Titan V2 cosine scores where true paraphrases land in
+/// ~0.25-0.55 while unrelated misses stay well below 0.20. Tune via env.
+const DEFAULT_SEMANTIC_MIN_SCORE: f32 = 0.25;
 const MAX_BATCH_SIZE: usize = 256;
 const MAX_EMBEDDING_MAX_CHARS: usize = 20000;
 const DEFAULT_REINDEX_LIMIT: i64 = 500;
@@ -164,6 +168,15 @@ pub struct RetrievalState {
     config: Arc<RetrievalConfig>,
     http: reqwest::Client,
     index_lock: Arc<Mutex<()>>,
+    in_flight_queries: Arc<AtomicUsize>,
+}
+
+struct LiveQueryGuard(Arc<AtomicUsize>);
+
+impl Drop for LiveQueryGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, AtomicOrdering::AcqRel);
+    }
 }
 
 impl RetrievalState {
@@ -174,6 +187,7 @@ impl RetrievalState {
             config: Arc::new(config),
             http: reqwest::Client::new(),
             index_lock: Arc::new(Mutex::new(())),
+            in_flight_queries: Arc::new(AtomicUsize::new(0)),
         });
         state.verify_vector_schema().await?;
         bootstrap_index_if_empty(&state)
@@ -210,37 +224,46 @@ impl RetrievalState {
             config: Arc::new(config),
             http: reqwest::Client::new(),
             index_lock: Arc::new(Mutex::new(())),
+            in_flight_queries: Arc::new(AtomicUsize::new(0)),
         })
     }
 
-    /// pgvector is required: migration 0090 owns the extension, the
-    /// `embedding_vector` column, and 0091 the HNSW index. This only confirms
-    /// the catalog matches the configured dimension and refuses to serve
-    /// otherwise; there is no fallback search path to fall back to.
+    /// pgvector is required: migrations own the extension, the vector columns
+    /// across retrieval/topics/brain, and the HNSW index. This confirms the
+    /// catalog matches the configured dimension and refuses to serve otherwise.
     async fn verify_vector_schema(&self) -> anyhow::Result<()> {
         let dimensions = self.config.embedding_dimensions;
         let expected_type = format!("vector({dimensions})");
-        let column_type: Option<String> = sqlx::query_scalar(
-            "SELECT format_type(a.atttypid, a.atttypmod) \
-               FROM pg_attribute a \
-               JOIN pg_class c ON c.oid = a.attrelid \
-               JOIN pg_namespace n ON n.oid = c.relnamespace \
-              WHERE n.nspname = 'public' \
-                AND c.relname = 'retrieval_embeddings' \
-                AND a.attname = 'embedding_vector' \
-                AND NOT a.attisdropped",
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .context("check embedding_vector column")?;
-        match column_type.as_deref() {
-            Some(actual) if actual == expected_type => {}
-            Some(actual) => anyhow::bail!(
-                "retrieval_embeddings.embedding_vector is {actual}; the configured model needs {expected_type}"
-            ),
-            None => anyhow::bail!(
-                "retrieval_embeddings.embedding_vector is missing; migration 0090 requires the pgvector extension"
-            ),
+        for (table, column) in [
+            ("retrieval_embeddings", "embedding_vector"),
+            ("session_topics", "embedding"),
+            ("brain_embeddings", "embedding"),
+            ("plan_embeddings", "embedding_vector"),
+        ] {
+            let column_type: Option<String> = sqlx::query_scalar(
+                "SELECT format_type(a.atttypid, a.atttypmod) \
+                   FROM pg_attribute a \
+                   JOIN pg_class c ON c.oid = a.attrelid \
+                   JOIN pg_namespace n ON n.oid = c.relnamespace \
+                  WHERE n.nspname = 'public' \
+                    AND c.relname = $1 \
+                    AND a.attname = $2 \
+                    AND NOT a.attisdropped",
+            )
+            .bind(table)
+            .bind(column)
+            .fetch_optional(&self.pool)
+            .await
+            .with_context(|| format!("check {table}.{column} column"))?;
+            match column_type.as_deref() {
+                Some(actual) if actual == expected_type => {}
+                Some(actual) => anyhow::bail!(
+                    "{table}.{column} is {actual}; the configured model needs {expected_type}"
+                ),
+                None => anyhow::bail!(
+                    "{table}.{column} is missing; pgvector migrations must be applied"
+                ),
+            }
         }
         let index_name = format!("retrieval_embeddings_embedding_hnsw_{dimensions}_idx");
         if !self.pgvector_index_ready(&index_name).await? {
@@ -276,6 +299,25 @@ impl RetrievalState {
             dimensions: self.config.embedding_dimensions,
         }
     }
+
+    async fn embed_live_query(&self, text: &str) -> Result<Vec<f32>, RetrievalError> {
+        self.in_flight_queries.fetch_add(1, AtomicOrdering::AcqRel);
+        let _guard = LiveQueryGuard(self.in_flight_queries.clone());
+        self.embedding_client().embed_one(text).await
+    }
+
+    async fn yield_for_live_queries(&self) {
+        const MAX_WAIT: Duration = Duration::from_secs(1);
+        const POLL_INTERVAL: Duration = Duration::from_millis(10);
+        if self.in_flight_queries.load(AtomicOrdering::Acquire) == 0 {
+            return;
+        }
+        let deadline = Instant::now() + MAX_WAIT;
+        while self.in_flight_queries.load(AtomicOrdering::Acquire) > 0 && Instant::now() < deadline
+        {
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    }
 }
 
 #[cfg(feature = "integration-tests")]
@@ -292,6 +334,13 @@ pub async fn run_indexer_once_for_tests(
 #[cfg(feature = "integration-tests")]
 pub async fn run_brain_index_once_for_tests(state: &RetrievalState) -> anyhow::Result<()> {
     brain_index::index_revisions(state)
+        .await
+        .map_err(|err| anyhow!(err.to_string()))
+}
+
+#[cfg(feature = "integration-tests")]
+pub async fn run_plan_index_once_for_tests(state: &RetrievalState) -> anyhow::Result<()> {
+    plan_index::index_plans_and_phases(state)
         .await
         .map_err(|err| anyhow!(err.to_string()))
 }
@@ -318,16 +367,16 @@ impl VectorCapabilities {
 
 async fn run_background_indexer(state: Arc<RetrievalState>, seconds: u64) {
     let idle_delay = Duration::from_secs(seconds.max(5));
-    let mut next_brain_index = Instant::now();
     loop {
-        if Instant::now() >= next_brain_index {
-            if let Err(err) = brain_index::index_revisions(&state).await {
+        let brain_ok = match brain_index::index_revisions(&state).await {
+            Ok(()) => true,
+            Err(err) => {
                 tracing::warn!(%err, "brain embedding update failed");
+                false
             }
-            next_brain_index = Instant::now() + idle_delay;
-        }
+        };
         let delay = match run_retrieval_indexer_once(&state, DEFAULT_REINDEX_LIMIT).await {
-            Ok(_) => match index_has_work(&state).await {
+            Ok(_) if brain_ok => match index_has_work(&state).await {
                 Ok(true) => BACKGROUND_BUSY_DELAY,
                 Ok(false) => idle_delay,
                 Err(err) => {
@@ -335,6 +384,7 @@ async fn run_background_indexer(state: Arc<RetrievalState>, seconds: u64) {
                     idle_delay
                 }
             },
+            Ok(_) => idle_delay,
             Err(err) => {
                 tracing::warn!(%err, "retrieval background indexer failed");
                 idle_delay

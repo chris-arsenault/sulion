@@ -87,6 +87,9 @@ pub(super) struct FileHistoryItem {
     preview: String,
     touch_kind: String,
     is_write: bool,
+    change_kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commit_sha: Option<String>,
 }
 
 pub(super) async fn file_history_route(
@@ -97,14 +100,19 @@ pub(super) async fn file_history_route(
     // Live sessions keep per-touch rows; purged sessions keep the same facts
     // folded into each turn's digest.
     let rows = sqlx::query(
-        "SELECT session_uuid, turn_id, end_timestamp, preview, touch_kind, is_write FROM ( \
-            SELECT ft.session_uuid, ft.turn_id, tt.end_timestamp, tt.preview, ft.touch_kind, ft.is_write \
+        "SELECT session_uuid, turn_id, end_timestamp, preview, touch_kind, is_write, \
+                change_kind, commit_sha FROM ( \
+            SELECT ft.session_uuid, ft.turn_id, tt.end_timestamp, tt.preview, \
+                   ft.touch_kind, ft.is_write, ft.change_kind, ft.commit_sha \
               FROM timeline_file_touches ft JOIN visible_sessions($4) vs ON vs.session_uuid=ft.session_uuid \
               JOIN timeline_turns tt ON tt.session_uuid = ft.session_uuid AND tt.turn_id = ft.turn_id \
              WHERE ft.repo_name = $1 AND ft.repo_rel_path = $2 \
             UNION ALL \
             SELECT tt.session_uuid, tt.turn_id, tt.end_timestamp, tt.preview, \
-                   f ->> 'kind' AS touch_kind, COALESCE((f ->> 'write')::BOOLEAN, FALSE) AS is_write \
+                   f ->> 'kind' AS touch_kind, COALESCE((f ->> 'write')::BOOLEAN, FALSE) AS is_write, \
+                   COALESCE(f ->> 'change_kind', CASE WHEN COALESCE((f ->> 'write')::BOOLEAN, FALSE) \
+                       THEN 'confirmed_edit' ELSE 'reference' END) AS change_kind, \
+                   f ->> 'commit_sha' AS commit_sha \
               FROM timeline_turns tt \
               JOIN visible_sessions($4) cs ON cs.session_uuid = tt.session_uuid \
               CROSS JOIN LATERAL jsonb_array_elements(tt.files_json) f \
@@ -129,6 +137,10 @@ pub(super) async fn file_history_route(
                 preview: row.try_get("preview").unwrap_or_default(),
                 touch_kind: row.try_get("touch_kind").unwrap_or_default(),
                 is_write: row.try_get("is_write").unwrap_or(false),
+                change_kind: row
+                    .try_get("change_kind")
+                    .unwrap_or_else(|_| "reference".to_string()),
+                commit_sha: row.try_get("commit_sha").ok().flatten(),
             })
             .collect(),
     ))
@@ -335,6 +347,8 @@ pub(super) async fn turn_route(
             query.agent_session_uuid,
             query.turn_id,
             true,
+            None,
+            None,
             None,
         )
         .await?,

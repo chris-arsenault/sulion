@@ -23,6 +23,8 @@ pub struct RepoFileTraceTouch {
     pub pair_id: Option<String>,
     pub touch_kind: String,
     pub is_write: bool,
+    pub change_kind: String,
+    pub commit_sha: Option<String>,
 }
 
 #[derive(FromRow)]
@@ -40,6 +42,8 @@ struct TraceRow {
     pair_id: Option<String>,
     touch_kind: String,
     is_write: bool,
+    change_kind: String,
+    commit_sha: Option<String>,
 }
 
 pub async fn load_repo_file_trace(
@@ -64,6 +68,8 @@ pub async fn load_repo_file_trace(
                    op.pair_id AS pair_id, \
                    tf.touch_kind, \
                    tf.is_write, \
+                   tf.change_kind, \
+                   tf.commit_sha, \
                    tf.touch_ord AS touch_ord \
               FROM timeline_file_touches tf \
               JOIN timeline_turns tt \
@@ -89,6 +95,9 @@ pub async fn load_repo_file_trace(
                    NULL::TEXT AS pair_id, \
                    f ->> 'kind' AS touch_kind, \
                    COALESCE((f ->> 'write')::BOOLEAN, FALSE) AS is_write, \
+                   COALESCE(f ->> 'change_kind', CASE WHEN COALESCE((f ->> 'write')::BOOLEAN, FALSE) \
+                       THEN 'confirmed_edit' ELSE 'reference' END) AS change_kind, \
+                   f ->> 'commit_sha' AS commit_sha, \
                    0 AS touch_ord \
               FROM timeline_turns tt \
               JOIN visible_sessions('personal') cs ON cs.session_uuid = tt.session_uuid \
@@ -125,6 +134,8 @@ impl From<TraceRow> for RepoFileTraceTouch {
             pair_id: row.pair_id,
             touch_kind: row.touch_kind,
             is_write: row.is_write,
+            change_kind: row.change_kind,
+            commit_sha: row.commit_sha,
         }
     }
 }

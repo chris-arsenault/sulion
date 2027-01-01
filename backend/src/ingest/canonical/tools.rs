@@ -7,7 +7,7 @@ pub fn canonicalize_tool_name(raw: &str) -> String {
         // Claude Code builtins
         "Read" | "read_file" | "view_file" => "read",
         "Write" | "write_file" | "write_to_file" => "write",
-        "Edit" | "apply_diff" | "replace_file_content" => "edit",
+        "Edit" | "edit_file" | "apply_diff" | "replace_file_content" => "edit",
         "MultiEdit" => "multi_edit",
         "Bash" | "shell" | "execute_shell" | "run_command" => "bash",
         "Grep" | "grep_search" => "grep",
@@ -112,6 +112,16 @@ pub(crate) fn canonicalize_tool_input(canonical_name: &str, input: Value) -> Val
                 .or_else(|| obj.get("file_path"))
                 .cloned()
                 .unwrap_or(Value::Null);
+            if let Some(Value::Array(edits)) = obj.get("edits") {
+                if !edits.is_empty() {
+                    let file_edits = edits
+                        .iter()
+                        .map(|edit| multi_edit_to_file_edit(&path, edit))
+                        .collect();
+                    out.insert("file_edits".to_string(), Value::Array(file_edits));
+                    return Value::Object(out);
+                }
+            }
             let old_text = obj
                 .get("old_text")
                 .or_else(|| obj.get("old_string"))

@@ -15,7 +15,7 @@ use super::Error;
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct CandidateQuery {
-    /// Minimum cosine similarity (default 0.72).
+    /// Minimum cosine similarity (default 0.55).
     pub min_similarity: Option<f32>,
     /// Optional repository filter (matches pairs where either side is global or in this repo).
     pub repository: Option<String>,
@@ -56,7 +56,7 @@ pub async fn list_candidates(
     pool: &Pool,
     query: &CandidateQuery,
 ) -> Result<Vec<ReconciliationCandidate>, Error> {
-    let min_sim = query.min_similarity.unwrap_or(0.72).clamp(0.3, 0.99);
+    let min_sim = query.min_similarity.unwrap_or(0.55).clamp(0.3, 0.99);
     let limit = query.limit.unwrap_or(20).clamp(1, 50);
 
     let rows: Vec<ReconciliationCandidate> = sqlx::query_as(

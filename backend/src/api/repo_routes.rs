@@ -150,6 +150,9 @@ pub(super) struct FileTraceTouchResponse {
     pub(super) pair_id: Option<String>,
     pub(super) touch_kind: String,
     pub(super) is_write: bool,
+    pub(super) change_kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) commit_sha: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -279,6 +282,8 @@ pub(super) fn file_trace_response(
                 pair_id: touch.pair_id,
                 touch_kind: touch.touch_kind,
                 is_write: touch.is_write,
+                change_kind: touch.change_kind,
+                commit_sha: touch.commit_sha,
             })
             .collect(),
     }

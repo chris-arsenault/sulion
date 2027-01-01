@@ -781,3 +781,106 @@ fn empty_thinking_still_a_thinking_block() {
     assert_eq!(ev.blocks[0].kind, BlockKind::Thinking);
     assert_eq!(ev.blocks[0].text.as_deref(), Some(""));
 }
+
+#[test]
+fn antigravity_file_and_command_tools_normalize_to_canonical_shapes() {
+    let ev = AntigravityParser.parse(&json!({
+        "source": "MODEL",
+        "type": "PLANNER_RESPONSE",
+        "step_index": 10,
+        "tool_calls": [
+            {
+                "name": "edit_file",
+                "args": {
+                    "Path": "/home/sulion/repos/sulion/backend/src/lib.rs",
+                    "Target": "fn old() {}",
+                    "Replacement": "fn new() {}"
+                }
+            },
+            {
+                "name": "edit_file",
+                "args": {
+                    "Path": "/home/sulion/repos/sulion/backend/src/main.rs",
+                    "Edits": [
+                        { "Target": "let a = 1;", "Replacement": "let a = 2;" },
+                        { "Target": "let b = 3;", "Replacement": "let b = 4;" }
+                    ]
+                }
+            },
+            {
+                "name": "write_file",
+                "args": {
+                    "Path": "/home/sulion/repos/sulion/backend/src/new.rs",
+                    "Content": "pub fn created() {}\n"
+                }
+            },
+            {
+                "name": "read_file",
+                "args": {
+                    "Path": "/home/sulion/repos/sulion/backend/src/lib.rs"
+                }
+            },
+            {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": "cargo test --lib",
+                    "toolSummary": "Run unit tests"
+                }
+            }
+        ]
+    }));
+
+    assert_eq!(ev.blocks.len(), 5);
+
+    assert_eq!(ev.blocks[0].tool_name_canonical.as_deref(), Some("edit"));
+    let single_edits = ev.blocks[0].tool_input.as_ref().unwrap()["file_edits"]
+        .as_array()
+        .unwrap();
+    assert_eq!(single_edits.len(), 1);
+    assert_eq!(
+        single_edits[0]["path"].as_str(),
+        Some("/home/sulion/repos/sulion/backend/src/lib.rs")
+    );
+    assert_eq!(single_edits[0]["in_out"]["old_text"], "fn old() {}");
+    assert_eq!(single_edits[0]["in_out"]["new_text"], "fn new() {}");
+
+    assert_eq!(ev.blocks[1].tool_name_canonical.as_deref(), Some("edit"));
+    let multi_edits = ev.blocks[1].tool_input.as_ref().unwrap()["file_edits"]
+        .as_array()
+        .unwrap();
+    assert_eq!(multi_edits.len(), 2);
+    assert_eq!(
+        multi_edits[0]["path"].as_str(),
+        Some("/home/sulion/repos/sulion/backend/src/main.rs")
+    );
+    assert_eq!(multi_edits[0]["in_out"]["old_text"], "let a = 1;");
+    assert_eq!(multi_edits[0]["in_out"]["new_text"], "let a = 2;");
+    assert_eq!(multi_edits[1]["in_out"]["old_text"], "let b = 3;");
+    assert_eq!(multi_edits[1]["in_out"]["new_text"], "let b = 4;");
+
+    assert_eq!(ev.blocks[2].tool_name_canonical.as_deref(), Some("write"));
+    assert_eq!(
+        ev.blocks[2].tool_input.as_ref().unwrap()["path"].as_str(),
+        Some("/home/sulion/repos/sulion/backend/src/new.rs")
+    );
+    assert_eq!(
+        ev.blocks[2].tool_input.as_ref().unwrap()["content"].as_str(),
+        Some("pub fn created() {}\n")
+    );
+
+    assert_eq!(ev.blocks[3].tool_name_canonical.as_deref(), Some("read"));
+    assert_eq!(
+        ev.blocks[3].tool_input.as_ref().unwrap()["path"].as_str(),
+        Some("/home/sulion/repos/sulion/backend/src/lib.rs")
+    );
+
+    assert_eq!(ev.blocks[4].tool_name_canonical.as_deref(), Some("bash"));
+    assert_eq!(
+        ev.blocks[4].tool_input.as_ref().unwrap()["command"].as_str(),
+        Some("cargo test --lib")
+    );
+    assert_eq!(
+        ev.blocks[4].tool_input.as_ref().unwrap()["description"].as_str(),
+        Some("Run unit tests")
+    );
+}

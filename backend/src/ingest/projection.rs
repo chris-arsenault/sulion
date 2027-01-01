@@ -106,6 +106,8 @@ struct ProjectedTouchRow {
     repo_rel_path: String,
     touch_kind: String,
     is_write: bool,
+    change_kind: String,
+    commit_sha: Option<String>,
 }
 
 async fn load_file_touch_context(
@@ -479,7 +481,8 @@ async fn load_projected_touch_rows(
         return Ok(Vec::new());
     }
     sqlx::query_as(
-        "SELECT turn_id, operation_ord, repo_name, repo_rel_path, touch_kind, is_write \
+        "SELECT turn_id, operation_ord, repo_name, repo_rel_path, touch_kind, is_write, \
+                change_kind, commit_sha \
            FROM timeline_file_touches \
           WHERE session_uuid = $1 AND turn_id = ANY($2) \
           ORDER BY turn_id ASC, touch_ord ASC",
@@ -508,6 +511,8 @@ fn build_operations_by_turn(
                 path: row.repo_rel_path,
                 touch_kind: row.touch_kind,
                 is_write: row.is_write,
+                change_kind: row.change_kind,
+                commit_sha: row.commit_sha,
             });
     }
 

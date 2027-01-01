@@ -18,11 +18,15 @@ pub(super) struct EmbeddingSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SourceFamily {
     EventBlock,
-    OperationCall,
+    /// Retired family kept only so rows inserted by an older `sulion-ingester`
+    /// binary during a rolling deploy are cleanly deleted without wedging the
+    /// indexer. Never scheduled by new backfills.
+    RetiredOperationCall,
     OperationResult,
-    /// One source per turn of a purged session, embedding the turn's
-    /// markdown. Enqueued by the archive purge; a backfill also enumerates
-    /// them so a reset rebuilds archived history along with live.
+    /// Sources for turns of a purged session: the turn's markdown digest
+    /// (`turn:<session>:<turn_id>`) and its prompt (`prompt:<session>:<turn_id>`).
+    /// Enqueued by archive purge; a backfill also enumerates them so a reset
+    /// rebuilds archived history along with live.
     TurnDigest,
 }
 
@@ -30,7 +34,7 @@ impl SourceFamily {
     pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::EventBlock => "event_block",
-            Self::OperationCall => "operation_call",
+            Self::RetiredOperationCall => "operation_call",
             Self::OperationResult => "operation_result",
             Self::TurnDigest => "turn_digest",
         }
@@ -39,7 +43,7 @@ impl SourceFamily {
     pub(super) fn from_db(raw: &str) -> Result<Self, RetrievalError> {
         match raw {
             "event_block" => Ok(Self::EventBlock),
-            "operation_call" => Ok(Self::OperationCall),
+            "operation_call" => Ok(Self::RetiredOperationCall),
             "operation_result" => Ok(Self::OperationResult),
             "turn_digest" => Ok(Self::TurnDigest),
             other => Err(RetrievalError::internal(anyhow!(
@@ -95,7 +99,6 @@ pub(super) async fn start_backfill_runs(
 ) -> Result<usize, RetrievalError> {
     let families = [
         SourceFamily::EventBlock,
-        SourceFamily::OperationCall,
         SourceFamily::OperationResult,
         SourceFamily::TurnDigest,
     ];
@@ -178,7 +181,7 @@ async fn advance_backfill_run(
     run: &BackfillRun,
     limit: i64,
 ) -> Result<(), RetrievalError> {
-    let sources = load_backfill_sources(state, run, limit).await?;
+    let (sources, page_rows) = load_backfill_sources(state, run, limit).await?;
     let mut marked_pending = 0_i64;
     for source in &sources {
         if upsert_source_seen(state, source, run.generation, run.force).await? {
@@ -211,7 +214,7 @@ async fn advance_backfill_run(
         .await?;
     }
 
-    if sources.len() < limit as usize {
+    if page_rows < limit as usize {
         delete_stale_sources_for_completed_run(state, run).await?;
         sqlx::query(
             "UPDATE retrieval_embedding_backfills \
@@ -246,38 +249,45 @@ async fn load_backfill_sources(
     state: &RetrievalState,
     run: &BackfillRun,
     limit: i64,
-) -> Result<Vec<EmbeddingSource>, RetrievalError> {
+) -> Result<(Vec<EmbeddingSource>, usize), RetrievalError> {
     match run.source_family {
-        SourceFamily::EventBlock => load_event_backfill_sources(state, run, limit).await,
-        SourceFamily::OperationCall => {
-            load_operation_backfill_sources(state, run, false, limit).await
+        SourceFamily::EventBlock => {
+            let sources = load_event_backfill_sources(state, run, limit).await?;
+            let page_rows = sources.len();
+            Ok((sources, page_rows))
         }
+        SourceFamily::RetiredOperationCall => Ok((Vec::new(), 0)),
         SourceFamily::OperationResult => {
-            load_operation_backfill_sources(state, run, true, limit).await
+            let sources = load_operation_result_backfill_sources(state, run, limit).await?;
+            let page_rows = sources.len();
+            Ok((sources, page_rows))
         }
         SourceFamily::TurnDigest => load_digest_backfill_sources(state, run, limit).await,
     }
 }
 
-/// Turn digests of purged sessions, keyed `turn:<session>:<turn_id>`. The
-/// cursor walks `(session_uuid, turn_id)`; `cursor_operation_ord` is unused.
+/// Turn digests (`turn:<session>:<turn_id>`) and archived user prompts
+/// (`prompt:<session>:<turn_id>`) of purged sessions. The cursor walks
+/// `(session_uuid, turn_id)` on `timeline_turns`, emitting up to two sources
+/// per turn row so a page boundary never splits a turn's digest and prompt.
 async fn load_digest_backfill_sources(
     state: &RetrievalState,
     run: &BackfillRun,
     limit: i64,
-) -> Result<Vec<EmbeddingSource>, RetrievalError> {
+) -> Result<(Vec<EmbeddingSource>, usize), RetrievalError> {
     let rows = sqlx::query(
-        "SELECT 'turn_digest' AS source_kind, \
-                ('turn:' || tt.session_uuid::TEXT || ':' || tt.turn_id::TEXT) AS source_key, \
-                tt.session_uuid, NULL::BIGINT AS byte_offset, NULL::INT AS block_ord, tt.turn_id, NULL::INT AS operation_ord, \
+        "SELECT tt.session_uuid, tt.turn_id, \
                 COALESCE(ps.repo, CASE WHEN asm.cwd LIKE '/home/sulion/repos/%' THEN split_part(substr(asm.cwd, length('/home/sulion/repos/') + 1), '/', 1) WHEN asm.cwd LIKE '/home/sulion/workspaces/%' THEN split_part(substr(asm.cwd, length('/home/sulion/workspaces/') + 1), '/', 1) ELSE NULL END) AS repo_name, \
-                tt.markdown AS text \
+                tt.markdown, tt.user_prompt_text \
            FROM timeline_turns tt \
            JOIN visible_sessions($6) cs ON cs.session_uuid = tt.session_uuid \
            LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
            LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
           WHERE cs.purged_at IS NOT NULL \
-            AND length(trim(tt.markdown)) > 0 \
+            AND ( \
+                length(trim(tt.markdown)) > 0 \
+                OR (tt.user_prompt_text IS NOT NULL AND length(trim(tt.user_prompt_text)) > 0) \
+            ) \
             AND ($1::UUID IS NULL OR tt.session_uuid = $1) \
             AND ($2::TEXT IS NULL OR COALESCE(ps.repo, CASE WHEN asm.cwd LIKE '/home/sulion/repos/%' THEN split_part(substr(asm.cwd, length('/home/sulion/repos/') + 1), '/', 1) WHEN asm.cwd LIKE '/home/sulion/workspaces/%' THEN split_part(substr(asm.cwd, length('/home/sulion/workspaces/') + 1), '/', 1) ELSE NULL END) = $2) \
             AND ( \
@@ -293,9 +303,51 @@ async fn load_digest_backfill_sources(
     .bind(run.cursor_session_uuid)
     .bind(run.cursor_turn_id)
     .bind(limit)
-    .bind(&run.tenant).fetch_all(&state.pool)
+    .bind(&run.tenant)
+    .fetch_all(&state.pool)
     .await?;
-    source_rows_from_db(rows, SourceFamily::TurnDigest)
+    let page_rows = rows.len();
+    let mut sources = Vec::with_capacity(page_rows * 2);
+    for row in rows {
+        let session_uuid: Uuid = row.try_get("session_uuid")?;
+        let turn_id: i64 = row.try_get("turn_id")?;
+        let repo_name: Option<String> = row.try_get("repo_name").ok().flatten();
+        let markdown: String = row.try_get("markdown").unwrap_or_default();
+        let user_prompt_text: Option<String> = row.try_get("user_prompt_text").ok().flatten();
+        if !markdown.trim().is_empty() {
+            sources.push(EmbeddingSource {
+                source_family: SourceFamily::TurnDigest,
+                source_kind: SourceKind::TurnDigest,
+                source_key: format!("turn:{session_uuid}:{turn_id}"),
+                session_uuid,
+                byte_offset: None,
+                block_ord: None,
+                turn_id: Some(turn_id),
+                operation_ord: None,
+                repo_name: repo_name.clone(),
+                content_hash: hash_text(&markdown),
+                text: markdown,
+            });
+        }
+        if let Some(prompt) = user_prompt_text {
+            if !prompt.trim().is_empty() {
+                sources.push(EmbeddingSource {
+                    source_family: SourceFamily::TurnDigest,
+                    source_kind: SourceKind::UserPrompt,
+                    source_key: format!("prompt:{session_uuid}:{turn_id}"),
+                    session_uuid,
+                    byte_offset: None,
+                    block_ord: None,
+                    turn_id: Some(turn_id),
+                    operation_ord: None,
+                    repo_name,
+                    content_hash: hash_text(&prompt),
+                    text: prompt,
+                });
+            }
+        }
+    }
+    Ok((sources, page_rows))
 }
 
 async fn load_event_backfill_sources(
@@ -359,13 +411,12 @@ async fn load_event_backfill_sources(
     source_rows_from_db(rows, SourceFamily::EventBlock)
 }
 
-async fn load_operation_backfill_sources(
+async fn load_operation_result_backfill_sources(
     state: &RetrievalState,
     run: &BackfillRun,
-    result_sources: bool,
     limit: i64,
 ) -> Result<Vec<EmbeddingSource>, RetrievalError> {
-    let sql = if result_sources {
+    let rows = sqlx::query(
         "SELECT \
             CASE WHEN o.result_is_error OR o.is_error THEN 'tool_error' ELSE 'tool_result' END AS source_kind, \
             ('operation:' || o.session_uuid::TEXT || ':' || o.turn_id::TEXT || ':' || o.operation_ord::TEXT || ':result') AS source_key, \
@@ -390,49 +441,18 @@ async fn load_operation_backfill_sources(
                 OR (o.session_uuid = $3 AND o.turn_id = $4 AND o.operation_ord > $5) \
             ) \
           ORDER BY o.session_uuid ASC, o.turn_id ASC, o.operation_ord ASC \
-          LIMIT $6"
-    } else {
-        "SELECT \
-            'tool_call' AS source_kind, \
-            ('operation:' || o.session_uuid::TEXT || ':' || o.turn_id::TEXT || ':' || o.operation_ord::TEXT || ':call') AS source_key, \
-            o.session_uuid, NULL::BIGINT AS byte_offset, NULL::INT AS block_ord, o.turn_id, o.operation_ord, \
-            COALESCE(ps.repo, CASE WHEN asm.cwd LIKE '/home/sulion/repos/%' THEN split_part(substr(asm.cwd, length('/home/sulion/repos/') + 1), '/', 1) WHEN asm.cwd LIKE '/home/sulion/workspaces/%' THEN split_part(substr(asm.cwd, length('/home/sulion/workspaces/') + 1), '/', 1) ELSE NULL END) AS repo_name, \
-            concat_ws(' ', o.name, o.raw_name, o.operation_type, o.operation_category, left(o.input::TEXT, 300)) AS text \
-           FROM timeline_operations o \
-           JOIN visible_sessions($7) cs ON cs.session_uuid = o.session_uuid \
-           LEFT JOIN pty_sessions ps ON ps.id = cs.pty_session_id \
-           LEFT JOIN agent_session_metadata asm ON asm.session_uuid = cs.session_uuid \
-          WHERE o.input IS NOT NULL \
-            AND length(trim(concat_ws(' ', o.name, o.raw_name, o.operation_type, o.operation_category, o.input::TEXT))) > 0 \
-            AND ($1::UUID IS NULL OR o.session_uuid = $1) \
-            AND ($2::TEXT IS NULL OR COALESCE(ps.repo, CASE WHEN asm.cwd LIKE '/home/sulion/repos/%' THEN split_part(substr(asm.cwd, length('/home/sulion/repos/') + 1), '/', 1) WHEN asm.cwd LIKE '/home/sulion/workspaces/%' THEN split_part(substr(asm.cwd, length('/home/sulion/workspaces/') + 1), '/', 1) ELSE NULL END) = $2) \
-            AND ( \
-                $3::UUID IS NULL \
-                OR o.session_uuid > $3 \
-                OR (o.session_uuid = $3 AND o.turn_id > $4) \
-                OR (o.session_uuid = $3 AND o.turn_id = $4 AND o.operation_ord > $5) \
-            ) \
-          ORDER BY o.session_uuid ASC, o.turn_id ASC, o.operation_ord ASC \
-          LIMIT $6"
-    };
-    let rows = sqlx::query(sql)
-        .bind(run.scope_session_uuid)
-        .bind(run.scope_repo.as_deref())
-        .bind(run.cursor_session_uuid)
-        .bind(run.cursor_turn_id)
-        .bind(run.cursor_operation_ord)
-        .bind(limit)
-        .bind(&run.tenant)
-        .fetch_all(&state.pool)
-        .await?;
-    source_rows_from_db(
-        rows,
-        if result_sources {
-            SourceFamily::OperationResult
-        } else {
-            SourceFamily::OperationCall
-        },
+          LIMIT $6",
     )
+    .bind(run.scope_session_uuid)
+    .bind(run.scope_repo.as_deref())
+    .bind(run.cursor_session_uuid)
+    .bind(run.cursor_turn_id)
+    .bind(run.cursor_operation_ord)
+    .bind(limit)
+    .bind(&run.tenant)
+    .fetch_all(&state.pool)
+    .await?;
+    source_rows_from_db(rows, SourceFamily::OperationResult)
 }
 
 fn source_rows_from_db(

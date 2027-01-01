@@ -41,6 +41,7 @@ pub(super) async fn index_revisions(state: &RetrievalState) -> Result<(), Retrie
                 .collect::<String>()
         })
         .collect::<Vec<_>>();
+    state.yield_for_live_queries().await;
     let embeddings = state.embedding_client().embed_batch(&inputs).await?;
     let mut tx = state.pool.begin().await?;
     for (row, embedding) in pending.iter().zip(embeddings) {
@@ -71,7 +72,7 @@ pub(super) async fn semantic_search(
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .ok_or_else(|| RetrievalError::bad_request("q is required"))?;
-    let embedding = state.embedding_client().embed_one(text).await?;
+    let embedding = state.embed_live_query(text).await?;
     let vector = checked_vector(&state, &embedding)?;
     let semantic = (
         vector.as_str(),
@@ -119,7 +120,7 @@ pub(super) async fn effective_recall(
         .map(str::trim)
         .filter(|text| !text.is_empty())
     {
-        match state.embedding_client().embed_one(text).await {
+        match state.embed_live_query(text).await {
             Ok(embedding) => Some(checked_vector(&state, &embedding)?),
             Err(err) => {
                 tracing::warn!(%err, "brain effective recall embedding failed; falling back to lexical");

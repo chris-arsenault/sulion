@@ -17,6 +17,7 @@ pub(super) async fn index_batch(state: &RetrievalState) -> Result<(), RetrievalE
         .iter()
         .map(|(_, _, subject)| subject.clone())
         .collect::<Vec<_>>();
+    state.yield_for_live_queries().await;
     let vectors = state.embedding_client().embed_batch(&inputs).await?;
     let mut tx = state.pool.begin().await?;
     for ((session, first_turn, subject), values) in pending.into_iter().zip(vectors) {

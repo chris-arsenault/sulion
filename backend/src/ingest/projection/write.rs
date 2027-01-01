@@ -704,7 +704,7 @@ async fn replace_file_touches(
         let mut query = QueryBuilder::new(
             "INSERT INTO timeline_file_touches
                  (session_uuid, turn_id, touch_ord, operation_ord, repo_name, repo_rel_path,
-                  touch_kind, is_write) ",
+                  touch_kind, is_write, change_kind, commit_sha) ",
         );
         query.push_values(chunk, |mut row, (turn, ord, index, touch)| {
             row.push_bind(session_uuid)
@@ -714,14 +714,17 @@ async fn replace_file_touches(
                 .push_bind(&touch.repo)
                 .push_bind(&touch.path)
                 .push_bind(&touch.touch_kind)
-                .push_bind(touch.is_write);
+                .push_bind(touch.is_write)
+                .push_bind(&touch.change_kind)
+                .push_bind(touch.commit_sha.as_deref());
         });
         query.build().persistent(false).execute(&mut **tx).await?;
     }
     Ok(())
 }
 
-/// Form and hash the same call/result text for every changed operation in one pass.
+/// Form and hash the operation result text for every changed error or subagent
+/// final operation in one pass. Standalone `tool_call` sources are not embedded.
 async fn refresh_operation_sources(
     tx: &mut Transaction<'_, Postgres>,
     session_uuid: Uuid,
@@ -730,11 +733,6 @@ async fn refresh_operation_sources(
     sqlx::query(
         "WITH texts AS (
          SELECT turn_id, operation_ord, result_is_error OR is_error AS failed,
-             CASE \
-               WHEN input IS NOT NULL \
-                AND length(trim(concat_ws(' ', name, raw_name, operation_type, operation_category, input::TEXT))) > 0 \
-               THEN concat_ws(' ', name, raw_name, operation_type, operation_category, left(input::TEXT, 300)) \
-             END AS call_text, \
              CASE \
                WHEN (result_content IS NOT NULL OR result_payload IS NOT NULL OR result_is_error OR is_error) \
                 AND length(trim(concat_ws(' ', name, result_content, result_payload::TEXT))) > 0 \
@@ -752,14 +750,12 @@ async fn refresh_operation_sources(
          INSERT INTO retrieval_embedding_sources
             (source_family, source_kind, source_key, session_uuid, turn_id, operation_ord,
              content_hash, index_status, index_error, last_seen_at, dirty_at, deleted_at, updated_at)
-         SELECT family, kind, concat_ws(':','operation',$1::uuid,turn_id,operation_ord,suffix),
-                $1,turn_id,operation_ord,encode(sha256(convert_to(body,'UTF8')),'hex'),
+         SELECT 'operation_result', CASE WHEN failed THEN 'tool_error' ELSE 'tool_result' END,
+                concat_ws(':','operation',$1::uuid,turn_id,operation_ord,'result'),
+                $1,turn_id,operation_ord,encode(sha256(convert_to(result_text,'UTF8')),'hex'),
                 'pending',NULL,NOW(),NOW(),NULL,NOW()
-         FROM texts CROSS JOIN LATERAL (VALUES
-           ('operation_call','tool_call','call',call_text),
-           ('operation_result',CASE WHEN failed THEN 'tool_error' ELSE 'tool_result' END,'result',result_text)
-         ) src(family,kind,suffix,body)
-         WHERE body IS NOT NULL
+         FROM texts
+         WHERE result_text IS NOT NULL
              ON CONFLICT (source_key) DO UPDATE SET \
                  source_family = EXCLUDED.source_family, \
                  source_kind = EXCLUDED.source_kind, \

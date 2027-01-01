@@ -150,6 +150,10 @@ pub async fn restore_session(
         purge_session(pool, session_uuid).await?;
         true
     } else {
+        // Ensure no archived `prompt:{session}:*` or `turn:{session}:*` rows
+        // survive alongside the restored live `event:*` sources (e.g. if an
+        // in-flight indexer pass flushed an archived vector during replay).
+        delete_archived_embedding_rows(pool, session_uuid).await?;
         false
     };
 
@@ -244,6 +248,41 @@ async fn withdraw_and_clear(pool: &Pool, session_uuid: Uuid) -> anyhow::Result<i
         .await?;
     tx.commit().await.context("commit restore tx")?;
     Ok(tokens_before)
+}
+
+async fn delete_archived_embedding_rows(pool: &Pool, session_uuid: Uuid) -> anyhow::Result<()> {
+    let turn_prefix = format!("turn:{session_uuid}:%");
+    let prompt_prefix = format!("prompt:{session_uuid}:%");
+    let mut tx = pool
+        .begin()
+        .await
+        .context("begin archived embedding cleanup tx")?;
+    sqlx::query(
+        "DELETE FROM retrieval_embeddings \
+          WHERE session_uuid = $1 \
+            AND (source_key LIKE $2 OR source_key LIKE $3)",
+    )
+    .bind(session_uuid)
+    .bind(&turn_prefix)
+    .bind(&prompt_prefix)
+    .execute(&mut *tx)
+    .await
+    .context("delete archived retrieval_embeddings after restore")?;
+    sqlx::query(
+        "DELETE FROM retrieval_embedding_sources \
+          WHERE session_uuid = $1 \
+            AND (source_key LIKE $2 OR source_key LIKE $3)",
+    )
+    .bind(session_uuid)
+    .bind(&turn_prefix)
+    .bind(&prompt_prefix)
+    .execute(&mut *tx)
+    .await
+    .context("delete archived retrieval_embedding_sources after restore")?;
+    tx.commit()
+        .await
+        .context("commit archived embedding cleanup tx")?;
+    Ok(())
 }
 
 /// When the session was last touched, for the job detail line.

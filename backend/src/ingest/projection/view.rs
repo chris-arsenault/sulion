@@ -97,7 +97,8 @@ pub async fn load_timeline_turn_view(
     .context("load turn operations")?;
     let operation_ords: Vec<i32> = op_rows.iter().map(|row| row.operation_ord).collect();
     let touch_rows: Vec<ProjectedTouchRow> = sqlx::query_as(
-        "SELECT turn_id, operation_ord, repo_name, repo_rel_path, touch_kind, is_write \
+        "SELECT turn_id, operation_ord, repo_name, repo_rel_path, touch_kind, is_write, \
+                change_kind, commit_sha \
            FROM timeline_file_touches \
           WHERE session_uuid = $1 AND turn_id = $2 AND operation_ord = ANY($3) \
           ORDER BY touch_ord",

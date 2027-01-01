@@ -850,7 +850,7 @@ async fn start_retrieval_admin_mock(seen: RetrievalAdminMockSeen) -> String {
                 "ann_index_exists": true
             },
             "embedding_model": "test-embed",
-            "embedding_dimensions": 768
+            "embedding_dimensions": 1024
         }))
     }
 

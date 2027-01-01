@@ -371,11 +371,11 @@ resource "kubernetes_deployment_v1" "retrieval" {
           }
           env {
             name  = "SULION_RETRIEVAL_EMBEDDING_MODEL"
-            value = "nomic-ai/nomic-embed-text-v1.5"
+            value = "amazon.titan-embed-text-v2:0"
           }
           env {
             name  = "SULION_RETRIEVAL_EMBEDDING_DIMENSIONS"
-            value = "768"
+            value = "1024"
           }
           env {
             name  = "SULION_RETRIEVAL_INDEX_SECONDS"

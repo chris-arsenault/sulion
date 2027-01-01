@@ -10,6 +10,9 @@ use crate::cli_http::{
     insert_header,
 };
 
+mod display;
+use display::{print_file_history, print_json, print_search};
+
 pub async fn run(args: &[OsString]) -> anyhow::Result<i32> {
     let mut args = args
         .iter()
@@ -196,10 +199,15 @@ async fn file_history(
         None,
     )
     .await?;
+    let repo = options
+        .query_pairs
+        .iter()
+        .find(|(key, _)| *key == "repo")
+        .map(|(_, value)| value.clone());
     if options.json {
         print_json(&body);
     } else {
-        print_file_history(&body);
+        print_file_history(&body, repo.as_deref());
     }
     Ok(0)
 }
@@ -226,6 +234,12 @@ async fn turn(
         print_json(&body);
     } else {
         println!("{}", body["markdown"].as_str().unwrap_or_default());
+        if body["archived"].as_bool().unwrap_or(false) {
+            println!(
+                "Archived turn: raw tool output purged. Restore with: sulion archive restore --session {}",
+                options.positionals[0]
+            );
+        }
         if let Some(operations) = body["evidence"]["operations"]
             .as_array()
             .filter(|ops| !ops.is_empty())
@@ -238,10 +252,12 @@ async fn turn(
                 if let (Some(number), Some(name)) =
                     (op["operation_ord"].as_i64(), op["name"].as_str())
                 {
-                    let err = if op["is_error"].as_bool().unwrap_or(false) {
-                        " [error]"
+                    let err = if let Some(code) = op["exit_code"].as_i64() {
+                        format!(" [exit {code}]")
+                    } else if op["is_error"].as_bool().unwrap_or(false) {
+                        " [error]".to_string()
                     } else {
-                        ""
+                        String::new()
                     };
                     if let Some(summary) = op["summary"].as_str().filter(|s| !s.is_empty()) {
                         println!("  {number} {name}{err} — {summary}");
@@ -585,128 +601,6 @@ fn push_value(
 
 fn wants_json(args: &[String]) -> bool {
     args.iter().any(|arg| arg == "--json")
-}
-
-fn print_search(body: &Value) {
-    if let Some(warnings) = body["warnings"].as_array() {
-        for warning in warnings.iter().filter_map(Value::as_str) {
-            eprintln!("warning: {warning}");
-        }
-    }
-    let Some(results) = body["results"].as_array() else {
-        print_json(body);
-        return;
-    };
-    if results.is_empty() {
-        println!("results: none");
-        return;
-    }
-    for (idx, result) in results.iter().enumerate() {
-        let source = result["source_kind"].as_str().unwrap_or("unknown");
-        let score = result["score"].as_f64().unwrap_or_default();
-        let repo = result["repo"].as_str().unwrap_or("-");
-        if source == "plan" {
-            let title = result["title"].as_str().unwrap_or_default();
-            let summary = result["summary"].as_str().unwrap_or_default();
-            let id = result["plan_id"].as_str().unwrap_or_default();
-            let status = result["status"].as_str().unwrap_or_default();
-            println!("{}. plan {id} [{status}] {title} (repo={repo})", idx + 1);
-            if !summary.is_empty() {
-                println!("   {summary}");
-            }
-            if let (Some(phase), Some(phase_title)) =
-                (result["phase_id"].as_str(), result["phase_title"].as_str())
-            {
-                println!("   Matching phase {phase} {phase_title}");
-                println!("   sulion-retrieve plan {id} --phase {phase} --history");
-            } else {
-                println!("   sulion-retrieve plan {id} --history");
-            }
-            if let (Some(session), Some(turn)) = (
-                result["agent_session_uuid"].as_str(),
-                result["turn_id"].as_i64(),
-            ) {
-                println!("   Matching discussion: sulion-retrieve turn {session} {turn}");
-            }
-            continue;
-        }
-        let session = result["agent_session_uuid"].as_str().unwrap_or("-");
-        if source == "session_topics" {
-            println!(
-                "{}. {repo}  {session}  {}",
-                idx + 1,
-                result["timestamp"].as_str().unwrap_or("-")
-            );
-            for topic in result["topics"].as_array().into_iter().flatten() {
-                let first = &topic["first_turn"];
-                let last = &topic["last_turn"];
-                let subject = topic["subject"].as_str().unwrap_or_default();
-                let ids = &topic["turn_ids"];
-                if first == last {
-                    println!("   Turn {first}  {subject}");
-                } else {
-                    println!("   Turns {first}–{last}  {subject}");
-                    println!("   Turn IDs in order {ids}");
-                }
-                println!("   sulion-retrieve turn {session} {}", ids[0]);
-            }
-            continue;
-        }
-        let turn = result["turn_id"]
-            .as_i64()
-            .map(|value| value.to_string())
-            .unwrap_or_else(|| "-".to_string());
-        println!(
-            "{}. {source} score={score:.3} repo={repo} session={session} turn={turn}",
-            idx + 1
-        );
-        if let Some(tool) = result["tool"].as_object() {
-            let name = tool.get("name").and_then(Value::as_str).unwrap_or("-");
-            let category = tool
-                .get("operation_category")
-                .and_then(Value::as_str)
-                .unwrap_or("-");
-            println!("   tool={name} category={category}");
-            if let Some(ord) = result["operation_ord"].as_i64() {
-                println!("   sulion-retrieve operation {session} {turn} {ord}");
-            }
-        }
-        if let Some(snippet) = result["snippet"].as_str() {
-            println!("   {}", snippet);
-        }
-        if let Some(files) = result["evidence"]["file_touches"].as_array() {
-            for file in files.iter().take(4) {
-                if let Some(path) = file["path"].as_str() {
-                    println!("   file: {path}");
-                }
-            }
-        }
-    }
-    if let Some(offset) = body["next_offset"].as_i64() {
-        println!("More matching sessions available with --offset {offset}");
-    }
-}
-
-fn print_file_history(body: &Value) {
-    let Some(items) = body.as_array() else {
-        print_json(body);
-        return;
-    };
-    for item in items {
-        let timestamp = item["timestamp"].as_str().unwrap_or("-");
-        let session = item["agent_session_uuid"].as_str().unwrap_or("-");
-        let turn = item["turn_id"].as_i64().unwrap_or_default();
-        let kind = item["touch_kind"].as_str().unwrap_or("-");
-        let preview = item["preview"].as_str().unwrap_or_default();
-        println!("{timestamp} session={session} turn={turn} {kind} {preview}");
-    }
-}
-
-fn print_json(value: &Value) {
-    println!(
-        "{}",
-        serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
-    );
 }
 
 fn print_usage() {

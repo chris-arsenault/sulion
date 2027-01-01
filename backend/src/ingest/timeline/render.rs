@@ -101,19 +101,35 @@ fn tool_one_line(pair: &TimelineToolPair) -> String {
         return String::new();
     };
     let pick = |key: &str| input.get(key).and_then(Value::as_str);
-    let summary = match pair_operation_type(pair) {
-        "edit" | "write" | "multi_edit" | "read" => pick("path").unwrap_or_default(),
-        "bash" | "exec" => pick("description")
-            .or_else(|| pick("command"))
-            .unwrap_or_default(),
-        "exec_command" => pick("cmd").or_else(|| pick("command")).unwrap_or_default(),
-        "grep" | "glob" => pick("pattern").unwrap_or_default(),
-        "task" => pick("description")
-            .or_else(|| pick("agent"))
-            .unwrap_or_default(),
-        "web_fetch" => pick("url").unwrap_or_default(),
-        "web_search" => pick("query").unwrap_or_default(),
-        _ => pick("command").or_else(|| pick("cmd")).unwrap_or_default(),
+    let (summary, max_len) = match pair_operation_type(pair) {
+        "edit" | "write" | "multi_edit" | "read" => (pick("path").unwrap_or_default(), 160),
+        "bash" | "exec" | "exec_command" | "run_command" => {
+            let cmd = pick("command").or_else(|| pick("cmd"));
+            let cap = if cmd.is_some_and(|c| !crate::retrieval::is_low_value_shell_command(c)) {
+                400
+            } else {
+                160
+            };
+            (cmd.or_else(|| pick("description")).unwrap_or_default(), cap)
+        }
+        "grep" | "glob" => (pick("pattern").unwrap_or_default(), 160),
+        "task" => (
+            pick("description")
+                .or_else(|| pick("agent"))
+                .unwrap_or_default(),
+            160,
+        ),
+        "web_fetch" => (pick("url").unwrap_or_default(), 160),
+        "web_search" => (pick("query").unwrap_or_default(), 160),
+        _ => {
+            let cmd = pick("command").or_else(|| pick("cmd"));
+            let cap = if cmd.is_some_and(|c| !crate::retrieval::is_low_value_shell_command(c)) {
+                400
+            } else {
+                160
+            };
+            (cmd.unwrap_or_default(), cap)
+        }
     };
     // Pairs that canonicalised into `file_edits` (and nothing above
     // matched — e.g. a code-mode exec that only applies a patch)
@@ -132,7 +148,7 @@ fn tool_one_line(pair: &TimelineToolPair) -> String {
     if summary.is_empty() {
         String::new()
     } else {
-        format!(" `{}`", truncate(summary, 160))
+        format!(" `{}`", truncate(summary, max_len))
     }
 }
 
@@ -209,5 +225,45 @@ mod tests {
         assert_eq!(digest, "**Tool:** `edit` `src/lib.rs` _(error)_");
         assert!(!digest.contains("fn main"));
         assert!(!digest.contains("long body"));
+    }
+
+    #[test]
+    fn nontrivial_shell_digest_prefers_command_and_keeps_up_to_400_chars() {
+        let long_cmd = format!(
+            "terraform state mv module.legacy_network.aws_route_table.private[0] \
+             module.core_network.aws_route_table.private[0] --lock-timeout=5m \
+             && npx vitest run packages/network/src/routing.test.ts --reporter=verbose {}",
+            "--test-flag=enabled ".repeat(6).trim()
+        );
+        assert!(long_cmd.chars().count() > 200);
+        assert!(long_cmd.chars().count() < 400);
+
+        let pair = TimelineToolPair {
+            id: "t2".to_string(),
+            name: "bash".to_string(),
+            raw_name: Some("Bash".to_string()),
+            operation_type: Some("bash".to_string()),
+            category: None,
+            input: Some(json!({
+                "description": "Move terraform state and run verification",
+                "command": long_cmd,
+            })),
+            result: None,
+            is_error: false,
+            is_pending: false,
+            file_touches: Vec::new(),
+            subagent: None,
+        };
+        let digest = format_tool_pair_markdown(&pair);
+        assert_eq!(digest, format!("**Tool:** `bash` `{long_cmd}`"));
+
+        let trivial_long = format!("ls -la {}", "subdir/".repeat(40));
+        let trivial_pair = TimelineToolPair {
+            input: Some(json!({ "command": trivial_long })),
+            ..pair
+        };
+        let trivial_digest = format_tool_pair_markdown(&trivial_pair);
+        assert!(trivial_digest.ends_with("…`"));
+        assert!(trivial_digest.chars().count() <= "**Tool:** `bash` ``".len() + 160);
     }
 }

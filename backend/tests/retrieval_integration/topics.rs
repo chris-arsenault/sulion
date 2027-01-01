@@ -112,11 +112,11 @@ async fn closed_conversations_are_discoverable_by_topic_and_resume_invalidates_t
             token: "test-token".into(),
             embedding_service_url: start_embedding_server().await,
             embedding_model: "test-embed".into(),
-            embedding_dimensions: 768,
+            embedding_dimensions: 1024,
             embedding_batch_size: 8,
             embedding_max_chars: 6000,
             embedding_chunk_max: 10,
-            semantic_min_score: 0.5,
+            semantic_min_score: 0.25,
             background_index_seconds: None,
         },
     )

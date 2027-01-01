@@ -229,8 +229,8 @@ services:
       AWS_RA_RETRIEVAL_SECRET_SULION_DB_URL: "/ahara/truenas-db/sulion/app/url"
       AWS_RA_RETRIEVAL_SECRET_SULION_RETRIEVAL_TOKEN: "/ahara/sulion/retrieval-token"
       SULION_RETRIEVAL_EMBEDDING_URL: "${SULION_RETRIEVAL_EMBEDDING_URL:-http://192.168.66.3:5361}"
-      SULION_RETRIEVAL_EMBEDDING_MODEL: "nomic-ai/nomic-embed-text-v1.5"
-      SULION_RETRIEVAL_EMBEDDING_DIMENSIONS: "768"
+      SULION_RETRIEVAL_EMBEDDING_MODEL: "amazon.titan-embed-text-v2:0"
+      SULION_RETRIEVAL_EMBEDDING_DIMENSIONS: "1024"
       # Idle cadence for the semantic indexing worker; backlog drains continuously.
       SULION_RETRIEVAL_INDEX_SECONDS: "300"
     networks:

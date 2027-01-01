@@ -190,7 +190,8 @@ async fn load_operations(
         .collect();
     let ords: Vec<_> = rows.iter().map(|r| r.row.operation_ord).collect();
     let touches: Vec<ProjectedTouchRow> = sqlx::query_as(
-        "SELECT turn_id, operation_ord, repo_name, repo_rel_path, touch_kind, is_write \
+        "SELECT turn_id, operation_ord, repo_name, repo_rel_path, touch_kind, is_write, \
+                change_kind, commit_sha \
          FROM timeline_file_touches WHERE session_uuid = $1 AND turn_id = $2 \
          AND operation_ord = ANY($3) ORDER BY touch_ord",
     )

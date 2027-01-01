@@ -359,7 +359,7 @@ impl<B: Backend> Reducer<B> {
         let touches = self
             .new_ops
             .iter()
-            .chain(&self.input_changed)
+            .chain(&self.updated_ops)
             .collect::<BTreeSet<_>>()
             .into_iter()
             .filter_map(|key| self.ops.get(key))

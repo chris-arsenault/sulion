@@ -516,19 +516,28 @@ async fn purge_keeps_the_digest_rollups_and_every_consumer_working() {
         "no operation to link on a digest"
     );
 
-    // Search: the digest is queued for embedding, block sources are gone.
-    let sources: Vec<(String, String)> = sqlx::query_as(
-        "SELECT source_family, index_status FROM retrieval_embedding_sources \
-          WHERE session_uuid = $1",
+    // Search: both turn_digest and archived user_prompt are queued for
+    // embedding, and live block sources are gone.
+    let sources: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT source_family, source_kind, source_key, index_status \
+           FROM retrieval_embedding_sources \
+          WHERE session_uuid = $1 \
+          ORDER BY source_key ASC",
     )
     .bind(fx.session_uuid)
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert!(!sources.is_empty());
+    assert_eq!(sources.len(), 2, "{sources:?}");
     assert!(sources
         .iter()
-        .all(|(family, status)| family == "turn_digest" && status == "pending"));
+        .all(|(family, _, _, status)| family == "turn_digest" && status == "pending"));
+    assert!(sources
+        .iter()
+        .any(|(_, kind, key, _)| kind == "turn_digest" && key.starts_with("turn:")));
+    assert!(sources
+        .iter()
+        .any(|(_, kind, key, _)| kind == "user_prompt" && key.starts_with("prompt:")));
 
     // The admin reindex rebuilds live sessions and leaves the digest alone.
     rebuild_ingest_derivatives(&pool).await.unwrap();
@@ -659,6 +668,19 @@ async fn restore_replays_the_archive_and_purge_after_returns_to_the_digest() {
         files_json,
         serde_json::json!([]),
         "live turns carry no digest file list"
+    );
+    let leftover_archived_sources: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM retrieval_embedding_sources \
+          WHERE session_uuid = $1 \
+            AND (source_key LIKE 'turn:%' OR source_key LIKE 'prompt:%')",
+    )
+    .bind(fx.session_uuid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        leftover_archived_sources, 0,
+        "restore must clear archived turn:* and prompt:* embedding sources"
     );
 
     // A whole-history replay: `--all` purges again after each session.
@@ -824,4 +846,102 @@ async fn durable_dump_uploads_when_a_matching_pg_dump_is_available() {
         .unwrap()
         .expect("dump object");
     assert_eq!(head.content_length, dump.bytes);
+}
+
+#[tokio::test]
+async fn purge_preserves_change_kind_in_files_json_and_long_nontrivial_command_in_digest() {
+    let pool = fresh_pool().await;
+    let fx = Fixture::new(&pool).await;
+    let long_cmd = "terraform state mv module.legacy_network.aws_route_table.private[0] \
+module.core_network.aws_route_table.private[0] --lock-timeout=5m \
+&& npx vitest run packages/network/src/routing.test.ts --reporter=verbose \
+--test-timeout=30000 --run-in-band";
+    assert!(long_cmd.chars().count() > 200);
+    assert!(long_cmd.chars().count() < 400);
+
+    fx.append(
+        r#"{"type":"user","uuid":"u1","timestamp":"2026-01-10T10:00:00Z","cwd":"/home/sulion/repos/demo","message":{"role":"user","content":"migrate network state and edit files"}}"#,
+    );
+    let assistant_line = serde_json::json!({
+        "type": "assistant",
+        "uuid": "a1",
+        "parentUuid": "u1",
+        "timestamp": "2026-01-10T10:00:05Z",
+        "cwd": "/home/sulion/repos/demo",
+        "message": {
+            "id": "msg_p4",
+            "model": "claude-opus-5",
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "Applying edits and running terraform state mv."},
+                {"type": "tool_use", "id": "tu_ok", "name": "Edit", "input": {
+                    "file_path": "/home/sulion/repos/demo/src/confirmed.rs",
+                    "old_string": "a", "new_string": "b"
+                }},
+                {"type": "tool_use", "id": "tu_fail", "name": "Edit", "input": {
+                    "file_path": "/home/sulion/repos/demo/src/attempted.rs",
+                    "old_string": "missing", "new_string": "never"
+                }},
+                {"type": "tool_use", "id": "tu_cmd", "name": "Bash", "input": {
+                    "description": "Move terraform state",
+                    "command": long_cmd
+                }}
+            ]
+        }
+    });
+    fx.append(&assistant_line.to_string());
+    fx.append(
+        r#"{"type":"user","uuid":"u2","parentUuid":"a1","timestamp":"2026-01-10T10:00:06Z","cwd":"/home/sulion/repos/demo","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_ok","content":"updated"},{"type":"tool_result","tool_use_id":"tu_fail","content":"old_string not found","is_error":true},{"type":"tool_result","tool_use_id":"tu_cmd","content":"Moved 1 resource"}]}}"#,
+    );
+    fx.append(
+        r#"{"type":"assistant","uuid":"a2","parentUuid":"u2","timestamp":"2026-01-10T10:00:08Z","cwd":"/home/sulion/repos/demo","message":{"id":"msg_p4_2","model":"claude-opus-5","role":"assistant","content":[{"type":"text","text":"Done."}]}}"#,
+    );
+
+    let ingester = Ingester::new();
+    ingester.tick(&pool, &fx.ingester_config()).await.unwrap();
+
+    let cycle = archive::run_cycle(&pool, &fx.purging_config(0), false)
+        .await
+        .unwrap();
+    assert_eq!((cycle.exported, cycle.purged), (1, 1));
+
+    let (markdown, files_json): (String, serde_json::Value) =
+        sqlx::query_as("SELECT markdown, files_json FROM timeline_turns WHERE session_uuid = $1")
+            .bind(fx.session_uuid)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    assert!(
+        markdown.contains(long_cmd),
+        "purged markdown should preserve long non-trivial command:\n{markdown}"
+    );
+    let files = files_json.as_array().unwrap();
+    let confirmed = files
+        .iter()
+        .find(|f| f["path"] == "src/confirmed.rs")
+        .expect("confirmed.rs in files_json");
+    assert_eq!(confirmed["change_kind"], "confirmed_edit");
+    assert_eq!(confirmed["write"], true);
+
+    let attempted = files
+        .iter()
+        .find(|f| f["path"] == "src/attempted.rs")
+        .expect("attempted.rs in files_json");
+    assert_eq!(attempted["change_kind"], "attempted_edit");
+    assert_eq!(attempted["write"], false);
+
+    let trace_confirmed = sulion::ingest::load_repo_file_trace(&pool, "demo", "src/confirmed.rs")
+        .await
+        .unwrap();
+    assert_eq!(trace_confirmed.len(), 1);
+    assert_eq!(trace_confirmed[0].change_kind, "confirmed_edit");
+    assert!(trace_confirmed[0].is_write);
+
+    let trace_attempted = sulion::ingest::load_repo_file_trace(&pool, "demo", "src/attempted.rs")
+        .await
+        .unwrap();
+    assert_eq!(trace_attempted.len(), 1);
+    assert_eq!(trace_attempted[0].change_kind, "attempted_edit");
+    assert!(!trace_attempted[0].is_write);
 }
