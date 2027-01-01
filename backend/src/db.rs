@@ -45,9 +45,37 @@ pub async fn connect_and_wait_for_migrations(
     }
 }
 
+const MIGRATION_DEADLOCK_MAX_ATTEMPTS: u32 = 6;
+
 pub async fn run_migrations(pool: &Pool) -> anyhow::Result<()> {
-    sqlx::migrate!("./migrations").run(pool).await?;
-    Ok(())
+    for attempt in 1..=MIGRATION_DEADLOCK_MAX_ATTEMPTS {
+        match sqlx::migrate!("./migrations").run(pool).await {
+            Ok(()) => return Ok(()),
+            Err(err) if is_deadlock(&err) && attempt < MIGRATION_DEADLOCK_MAX_ATTEMPTS => {
+                let delay = Duration::from_secs(u64::from(attempt));
+                tracing::warn!(
+                    attempt,
+                    max_attempts = MIGRATION_DEADLOCK_MAX_ATTEMPTS,
+                    delay_secs = delay.as_secs(),
+                    %err,
+                    "migration hit database deadlock; retrying"
+                );
+                sleep(delay).await;
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    unreachable!()
+}
+
+fn is_deadlock(err: &sqlx::migrate::MigrateError) -> bool {
+    match err {
+        sqlx::migrate::MigrateError::Execute(sqlx::Error::Database(db_err))
+        | sqlx::migrate::MigrateError::ExecuteMigration(sqlx::Error::Database(db_err), _) => {
+            db_err.code().as_deref() == Some("40P01")
+        }
+        _ => false,
+    }
 }
 
 pub async fn wait_for_migrations(pool: &Pool, service_name: &str) -> anyhow::Result<()> {

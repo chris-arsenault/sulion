@@ -2,6 +2,24 @@
 -- plan_branch_anchors, authoring JSONB, and project_vision_revisions.
 -- See ADR 0046.
 
+-- Acquire exclusive locks upfront on every table altered, updated, or dropped
+-- below so concurrent readers from an older rolling-update pod cannot trigger
+-- a mid-transaction lock-upgrade deadlock.
+LOCK TABLE
+    plans,
+    plan_phases,
+    plan_branch_anchors,
+    plan_attachments,
+    plan_events,
+    plan_embeddings,
+    project_vision_revisions,
+    brain_reviewed_plan_events,
+    brain_evidence,
+    brain_episode_evidence,
+    brain_inquiry_evidence,
+    workspaces
+IN ACCESS EXCLUSIVE MODE;
+
 -- ============================================================================
 -- 1. Core Plan Tree tables
 -- ============================================================================
