@@ -8,6 +8,7 @@
 
 https://dev.local.ahara.io, https://*.dev.local.ahara.io {
     tls /var/lib/sulion-dev-tls/fullchain.pem /var/lib/sulion-dev-tls/privkey.pem
+    header Strict-Transport-Security "max-age=31536000; includeSubDomains"
     @directory host dev.local.ahara.io
     handle @directory {
         root * /run/sulion-caddy/www
