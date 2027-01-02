@@ -142,6 +142,13 @@ export interface SessionView {
   pinned: boolean;
   /** Palette-constrained colour tag name. */
   color: SessionColor | null;
+  /** True for headless/non-interactive dispatched worker sessions that do
+   * not belong in the normal Session Overview or open terminal tabs. */
+  headless?: boolean;
+  /** PTY session that dispatched this headless worker, if any. */
+  spawned_by_pty_id?: string | null;
+  /** Exact prompt the headless worker was spawned with. */
+  dispatch_prompt?: string | null;
   /** PTY-scoped first-class agent process state. */
   agent_runtime?: AgentRuntimeMetadata;
   /** Transcript-derived agent metadata for the currently correlated session. */

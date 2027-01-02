@@ -86,6 +86,16 @@ pub struct PtyMetadata {
     pub pinned: bool,
     /// Palette-constrained colour tag. See PALETTE in api/routes.rs.
     pub color: Option<String>,
+    /// True for headless/non-interactive dispatched worker sessions that do
+    /// not belong in the normal Session Overview or open terminal tabs.
+    #[serde(default)]
+    pub headless: bool,
+    /// PTY session that dispatched this headless worker, if any.
+    #[serde(default)]
+    pub spawned_by_pty_id: Option<Uuid>,
+    /// Exact prompt the headless worker was spawned with.
+    #[serde(default)]
+    pub dispatch_prompt: Option<String>,
     /// Runtime state for a first-class agent process launched inside this PTY.
     /// Distinct from `current_session_*`, which describes the latest
     /// correlated transcript session.
@@ -194,6 +204,12 @@ pub struct SpawnParams {
     pub cols: u16,
     pub rows: u16,
     pub initial_agent_runtime_agent: Option<String>,
+    #[serde(default)]
+    pub headless: bool,
+    #[serde(default)]
+    pub spawned_by_pty_id: Option<Uuid>,
+    #[serde(default)]
+    pub dispatch_prompt: Option<String>,
 }
 
 /// What a toolset upgrade starts in place of the ended process.
@@ -231,6 +247,9 @@ impl Default for SpawnParams {
             cols: 120,
             rows: 30,
             initial_agent_runtime_agent: None,
+            headless: false,
+            spawned_by_pty_id: None,
+            dispatch_prompt: None,
         }
     }
 }
@@ -494,6 +513,9 @@ impl PtyManager {
             label: None,
             pinned: false,
             color: None,
+            headless: params.headless,
+            spawned_by_pty_id: params.spawned_by_pty_id,
+            dispatch_prompt: params.dispatch_prompt.clone(),
             agent_runtime: initial_agent_runtime,
         };
 
@@ -661,6 +683,7 @@ impl PtyManager {
             "SELECT ps.id, ps.repo, ps.working_dir, ps.state, ps.created_at, \
              ps.ended_at, ps.exit_code, ps.current_session_uuid, ps.current_session_agent, \
              ps.label, ps.pinned, ps.color, \
+             ps.headless, ps.spawned_by_pty_id, ps.dispatch_prompt, \
              ps.agent_runtime_agent, ps.agent_runtime_state, ps.agent_runtime_started_at, \
              ps.agent_runtime_ended_at, ps.agent_runtime_exit_code, \
              ws.id AS workspace_id, ws.repo_name AS workspace_repo_name, \

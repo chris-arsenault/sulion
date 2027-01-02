@@ -693,4 +693,39 @@ describe("MonitorPane", () => {
     );
     expect(timeline?.focusTurnId).toBe(7);
   });
+
+  it("excludes headless dispatched subagent sessions from the Session Overview", async () => {
+    const normal: SessionView = {
+      ...session("sess-parent", 1),
+      label: "Chief of Staff",
+    };
+    const liveWorker: SessionView = {
+      ...session("sess-worker-live", 2),
+      label: "Dispatched live worker",
+      current_session_agent: "antigravity",
+      headless: true,
+      spawned_by_pty_id: "sess-parent",
+      dispatch_prompt: "Implement occlusion pass",
+    };
+    const deadWorker: SessionView = {
+      ...session("sess-worker-dead", 3),
+      label: "Dispatched finished worker",
+      state: "dead",
+      current_session_uuid: "conv-worker-dead",
+      current_session_agent: "antigravity",
+      headless: true,
+      spawned_by_pty_id: "sess-parent",
+      dispatch_prompt: "Finished task prompt",
+    };
+    useSessionStore.setState({
+      sessions: [normal, liveWorker, deadWorker],
+      sessionsLoaded: true,
+    });
+
+    render(<MonitorPane />);
+
+    expect(await screen.findByText("Chief of Staff")).toBeDefined();
+    expect(screen.queryByText("Dispatched live worker")).toBeNull();
+    expect(screen.queryByText("Dispatched finished worker")).toBeNull();
+  });
 });

@@ -608,6 +608,7 @@ async fn extracted_runtime_preserves_a_pty_across_control_replacement() {
                 rows: 30,
                 launch: SessionLaunch::Shell,
                 plan_node_id: None,
+                spawned_by_pty_id: None,
                 meta_repo: None,
                 additional_repos: Vec::new(),
             })

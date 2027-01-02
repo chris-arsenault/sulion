@@ -44,6 +44,8 @@ pub struct SessionCreateRequest {
     #[serde(default)]
     pub plan_node_id: Option<Uuid>,
     #[serde(default)]
+    pub spawned_by_pty_id: Option<Uuid>,
+    #[serde(default)]
     pub meta_repo: Option<SessionMetaRepoRequest>,
     #[serde(default)]
     pub additional_repos: Vec<String>,

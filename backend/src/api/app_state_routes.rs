@@ -133,6 +133,9 @@ struct AppSessionView {
     agent_task: Option<String>,
     pinned: bool,
     color: Option<String>,
+    headless: bool,
+    spawned_by_pty_id: Option<Uuid>,
+    dispatch_prompt: Option<String>,
     agent_runtime: AppAgentRuntimeView,
     agent_metadata: Option<AppAgentSessionMetadataView>,
     agent_usage: Option<AppAgentUsageView>,
@@ -272,6 +275,9 @@ struct AppSessionRow {
     agent_task: Option<String>,
     pinned: bool,
     color: Option<String>,
+    headless: bool,
+    spawned_by_pty_id: Option<Uuid>,
+    dispatch_prompt: Option<String>,
     agent_runtime_agent: Option<String>,
     agent_runtime_state: String,
     agent_runtime_started_at: Option<DateTime<Utc>>,
@@ -359,6 +365,9 @@ impl From<AppSessionRow> for AppSessionView {
             agent_task: row.agent_task,
             pinned: row.pinned,
             color: row.color,
+            headless: row.headless,
+            spawned_by_pty_id: row.spawned_by_pty_id,
+            dispatch_prompt: row.dispatch_prompt,
             agent_runtime: AppAgentRuntimeView {
                 agent: row.agent_runtime_agent,
                 state: row.agent_runtime_state,
@@ -630,6 +639,7 @@ SELECT ps.id, ps.repo, ps.working_dir, ps.state, ps.created_at, ps.ended_at, ps.
        ps.meta_repo_id, mr.name AS meta_repo_name, tss.latest_event_at AS last_event_at, \
        (COALESCE(tss.revision, 0) + COALESCE(crev.revision, 0))::BIGINT AS timeline_revision, \
        ps.label, ps.agent_label, ps.agent_task, ps.pinned, ps.color, \
+       ps.headless, ps.spawned_by_pty_id, ps.dispatch_prompt, \
        ps.agent_runtime_agent, ps.agent_runtime_state, ps.agent_runtime_started_at, \
        ps.agent_runtime_ended_at, ps.agent_runtime_exit_code, \
        asm.agent AS metadata_agent, asm.model AS metadata_model, asm.model_provider AS metadata_model_provider, \

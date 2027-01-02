@@ -92,9 +92,15 @@ pub async fn execute_local(
         .scope(request.tenant.clone(), async move {
             match request.action {
                 DispatchAction::Dispatch(input) => {
-                    let result =
-                        dispatch_node_local(pool, control, &request.repo_name, input, &actor)
-                            .await?;
+                    let result = dispatch_node_local(
+                        pool,
+                        control,
+                        &request.repo_name,
+                        request.pty_id,
+                        input,
+                        &actor,
+                    )
+                    .await?;
                     Ok(serde_json::to_value(result)?)
                 }
                 DispatchAction::Workers { root_id } => {
@@ -129,7 +135,7 @@ pub async fn dispatch_node(
 ) -> anyhow::Result<DispatchResult> {
     match link {
         DispatchLink::Local(control) => {
-            dispatch_node_local(pool, control, repo_name, input, actor).await
+            dispatch_node_local(pool, control, repo_name, actor.pty_session_id, input, actor).await
         }
         DispatchLink::Remote(_) => {
             let response = link
@@ -390,6 +396,7 @@ async fn dispatch_node_local(
     pool: &Pool,
     control: &NodeControl,
     repo_name: &str,
+    spawned_by_pty_id: Option<Uuid>,
     input: DispatchNodeInput,
     _actor: &PlanActor,
 ) -> anyhow::Result<DispatchResult> {
@@ -444,6 +451,7 @@ async fn dispatch_node_local(
             assignment,
         },
         plan_node_id: Some(node.id),
+        spawned_by_pty_id,
         meta_repo: None,
         additional_repos: vec![],
     };

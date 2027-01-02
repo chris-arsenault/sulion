@@ -315,6 +315,49 @@ async fn plan_dispatch_workers_integrate_conflict_abort_and_worktree_reaping_ove
     .await
     .unwrap();
     let clean_pty = dispatched["pty_id"].as_str().unwrap();
+    let clean_pty_uuid: Uuid = clean_pty.parse().unwrap();
+    let (headless, spawned_by, dispatch_prompt): (bool, Option<Uuid>, Option<String>) =
+        sqlx::query_as(
+            "SELECT headless, spawned_by_pty_id, dispatch_prompt FROM pty_sessions WHERE id = $1",
+        )
+        .bind(clean_pty_uuid)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(headless, "dispatched plan worker must be marked headless");
+    assert_eq!(
+        spawned_by,
+        Some(coord_id),
+        "dispatched plan worker must record its spawning PTY"
+    );
+    let dispatch_prompt = dispatch_prompt.expect("dispatch_prompt must be persisted");
+    assert!(
+        dispatch_prompt.contains("MODE_COMMIT_CLEAN"),
+        "dispatch_prompt should include instructions: {dispatch_prompt}"
+    );
+    assert!(
+        dispatch_prompt.contains("## Capability Context"),
+        "dispatch_prompt should include assignment context: {dispatch_prompt}"
+    );
+
+    let app_state: Value = reqwest::Client::new()
+        .get(format!("{base}/api/app-state"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let app_worker = app_state["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == clean_pty)
+        .expect("dispatched worker should be present in /api/app-state");
+    assert_eq!(app_worker["headless"], true);
+    assert_eq!(app_worker["spawned_by_pty_id"], coord_str);
+    assert_eq!(app_worker["dispatch_prompt"], dispatch_prompt);
+
     let clean_ws_id: Uuid = dispatched["workspace_id"]
         .as_str()
         .unwrap()

@@ -11,9 +11,9 @@ pub(super) async fn persist_spawn(
         "INSERT INTO pty_sessions \
             (id, repo, working_dir, state, created_at, \
              agent_runtime_agent, agent_runtime_state, agent_runtime_started_at, workspace_id, \
-             node_id, node_boot_id, meta_repo_id, node_disconnected_at, \
-             runtime_end_reason, ended_at, exit_code) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NULL, NULL, NULL, NULL) \
+             node_id, node_boot_id, meta_repo_id, headless, spawned_by_pty_id, dispatch_prompt, \
+             node_disconnected_at, runtime_end_reason, ended_at, exit_code) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NULL, NULL, NULL, NULL) \
          ON CONFLICT (id) DO UPDATE SET \
              repo = EXCLUDED.repo, working_dir = EXCLUDED.working_dir, \
              state = EXCLUDED.state, created_at = EXCLUDED.created_at, \
@@ -23,6 +23,8 @@ pub(super) async fn persist_spawn(
              agent_runtime_ended_at = NULL, agent_runtime_exit_code = NULL, \
              workspace_id = EXCLUDED.workspace_id, node_id = EXCLUDED.node_id, \
              node_boot_id = EXCLUDED.node_boot_id, meta_repo_id = EXCLUDED.meta_repo_id, \
+             headless = EXCLUDED.headless, spawned_by_pty_id = EXCLUDED.spawned_by_pty_id, \
+             dispatch_prompt = EXCLUDED.dispatch_prompt, \
              node_disconnected_at = NULL, runtime_end_reason = NULL, ended_at = NULL, \
              exit_code = NULL \
          WHERE pty_sessions.state <> 'live'",
@@ -39,6 +41,9 @@ pub(super) async fn persist_spawn(
     .bind(params.node_id)
     .bind(params.node_boot_id)
     .bind(meta.meta_repo.as_ref().map(|group| group.id))
+    .bind(meta.headless)
+    .bind(meta.spawned_by_pty_id)
+    .bind(meta.dispatch_prompt.as_deref())
     .execute(pool)
     .await?;
     if persisted.rows_affected() == 0 {

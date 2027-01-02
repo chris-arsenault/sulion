@@ -169,13 +169,39 @@ export function Sidebar() {
   const openSessions = useMemo(
     () =>
       filteredSessions
-        .filter((session) => session.state === "live")
+        .filter((session) => session.state === "live" && !session.headless)
         .sort(sessionCompare),
     [filteredSessions],
   );
+  const openSubagents = useMemo(
+    () =>
+      filteredSessions
+        .filter((session) => session.state === "live" && Boolean(session.headless))
+        .sort(sessionCompare),
+    [filteredSessions],
+  );
+  const { openSubagentsByParent, unattachedOpenSubagents } = useMemo(() => {
+    const parentIds = new Set(openSessions.map((session) => session.id));
+    const byParent = new Map<string, SessionView[]>();
+    const unattached: SessionView[] = [];
+    for (const subagent of openSubagents) {
+      const parentId = subagent.spawned_by_pty_id;
+      if (parentId && parentIds.has(parentId)) {
+        const list = byParent.get(parentId) ?? [];
+        list.push(subagent);
+        byParent.set(parentId, list);
+      } else {
+        unattached.push(subagent);
+      }
+    }
+    return {
+      openSubagentsByParent: byParent,
+      unattachedOpenSubagents: unattached,
+    };
+  }, [openSessions, openSubagents]);
   const openGroups = useMemo(
-    () => groupOpenSessions(openSessions),
-    [openSessions],
+    () => groupOpenSessions(openSessions, unattachedOpenSubagents),
+    [openSessions, unattachedOpenSubagents],
   );
   const [collapsedOpenGroups, setCollapsedOpenGroups] = useState<
     ReadonlySet<string>
@@ -221,6 +247,7 @@ export function Sidebar() {
   const collectionSessionsByMetaRepo = useMemo(() => {
     const result = new Map<string, SessionView[]>();
     for (const session of filteredSessions) {
+      if (session.headless) continue;
       const id = session.meta_repo?.id;
       if (!id) continue;
       const group = result.get(id) ?? [];
@@ -803,6 +830,7 @@ export function Sidebar() {
               <OpenSessionGroup
                 key={group.key}
                 group={group}
+                subagentsByParent={openSubagentsByParent}
                 expanded={
                   query.trim() !== "" || !collapsedOpenGroups.has(group.key)
                 }
@@ -812,7 +840,7 @@ export function Sidebar() {
                 isUnread={isUnread}
               />
             ))}
-            {openSessions.length === 0 && (
+            {openSessions.length === 0 && openSubagents.length === 0 && (
               <div className="sidebar__muted">
                 {query.trim()
                   ? "No matching open sessions."
@@ -1030,6 +1058,7 @@ interface RepoGroupData {
   git: RepoGitSummary | null;
   timelineRevision: number;
   sessions: SessionView[];
+  subagents: SessionView[];
   workspaces: WorkspaceView[];
   plans: PlanNodeSummary[];
 }
@@ -1049,6 +1078,7 @@ function groupByRepo(
       git: r.git ?? null,
       timelineRevision: r.timeline_revision ?? 0,
       sessions: [],
+      subagents: [],
       workspaces: [],
       plans: [],
     });
@@ -1063,11 +1093,17 @@ function groupByRepo(
         git: null,
         timelineRevision: 0,
         sessions: [],
+        subagents: [],
         workspaces: [],
         plans: [],
       });
     }
-    byName.get(s.repo)!.sessions.push(s);
+    const target = byName.get(s.repo)!;
+    if (s.headless) {
+      target.subagents.push(s);
+    } else {
+      target.sessions.push(s);
+    }
   }
   for (const workspace of workspaces) {
     if (workspace.kind === "main" || workspace.state === "deleted") continue;
@@ -1079,6 +1115,7 @@ function groupByRepo(
         git: null,
         timelineRevision: 0,
         sessions: [],
+        subagents: [],
         workspaces: [],
         plans: [],
       });
@@ -1094,6 +1131,7 @@ function groupByRepo(
         git: null,
         timelineRevision: 0,
         sessions: [],
+        subagents: [],
         workspaces: [],
         plans: [],
       });
@@ -1102,6 +1140,11 @@ function groupByRepo(
   }
   for (const g of byName.values()) {
     g.sessions.sort(sessionCompare);
+    g.subagents.sort(
+      (a, b) =>
+        Number(b.state === "live") - Number(a.state === "live") ||
+        sessionCompare(a, b),
+    );
     g.workspaces.sort(workspaceCompare);
     g.plans.sort(
       (a, b) =>
@@ -1118,13 +1161,17 @@ interface OpenSessionGroupData {
   name: string;
   collection: boolean;
   sessions: SessionView[];
+  orphanSubagents: SessionView[];
 }
 
 /** Groups running sessions by meta-repo or repo, collections first, in name
  * order so activity never moves a group. Session order is preserved. */
-function groupOpenSessions(sessions: SessionView[]): OpenSessionGroupData[] {
+function groupOpenSessions(
+  sessions: SessionView[],
+  orphanSubagents: SessionView[] = [],
+): OpenSessionGroupData[] {
   const groups = new Map<string, OpenSessionGroupData>();
-  for (const session of sessions) {
+  const ensureGroup = (session: SessionView): OpenSessionGroupData => {
     const meta = session.meta_repo;
     const key = meta ? `meta:${meta.id}` : `repo:${session.repo}`;
     let group = groups.get(key);
@@ -1134,10 +1181,17 @@ function groupOpenSessions(sessions: SessionView[]): OpenSessionGroupData[] {
         name: meta?.name ?? session.repo,
         collection: Boolean(meta),
         sessions: [],
+        orphanSubagents: [],
       };
       groups.set(key, group);
     }
-    group.sessions.push(session);
+    return group;
+  };
+  for (const session of sessions) {
+    ensureGroup(session).sessions.push(session);
+  }
+  for (const subagent of orphanSubagents) {
+    ensureGroup(subagent).orphanSubagents.push(subagent);
   }
   return Array.from(groups.values()).sort(
     (a, b) =>
@@ -1149,6 +1203,7 @@ function groupOpenSessions(sessions: SessionView[]): OpenSessionGroupData[] {
 function defaultRepoExpanded(group: RepoGroupData): boolean {
   return (
     group.sessions.length > 0 ||
+    group.subagents.length > 0 ||
     group.workspaces.length > 0 ||
     group.plans.length > 0
   );
@@ -1180,6 +1235,8 @@ function matchesSession(
     session.workspace?.branch_name,
     session.current_session_agent,
     session.agent_runtime?.agent,
+    session.current_plan?.title,
+    session.dispatch_prompt,
     session.id,
   ]
     .filter(Boolean)
@@ -1360,8 +1417,65 @@ function MetaRepoGroup({
   );
 }
 
+const MAX_SUBAGENT_TOOLTIP_CHARS = 1_600;
+
+function subagentPromptTooltip(session: SessionView): string {
+  const raw = session.dispatch_prompt?.trim();
+  if (raw) {
+    if (raw.length <= MAX_SUBAGENT_TOOLTIP_CHARS) return raw;
+    return `${raw.slice(0, MAX_SUBAGENT_TOOLTIP_CHARS - 1).trimEnd()}…`;
+  }
+  if (session.current_plan?.title) {
+    return session.current_plan.title;
+  }
+  return "Dispatched headless subagent";
+}
+
+function subagentLineTitle(session: SessionView): string {
+  return (
+    session.current_plan?.title?.trim() ||
+    session.label?.trim() ||
+    session.agent_label?.trim() ||
+    session.workspace?.branch_name?.trim() ||
+    `${session.agent_runtime?.agent ?? session.current_session_agent ?? "subagent"} worker`
+  );
+}
+
+function HeadlessSubagentLine({
+  session,
+  nested = false,
+}: {
+  session: SessionView;
+  nested?: boolean;
+}) {
+  const agent =
+    session.agent_runtime?.agent ?? session.current_session_agent ?? null;
+  const live = session.state === "live";
+  const title = subagentLineTitle(session);
+  const prompt = subagentPromptTooltip(session);
+  return (
+    <Tooltip label={prompt} placement="right">
+      <div
+        className={`sidebar__subagent${nested ? " sidebar__subagent--nested" : ""}${live ? " sidebar__subagent--live" : ""}`}
+        data-headless-subagent={session.id}
+        data-spawned-by={session.spawned_by_pty_id ?? undefined}
+      >
+        <span
+          className={`sidebar__subagent-dot${live ? " sidebar__subagent-dot--live" : ""}`}
+          aria-hidden="true"
+        />
+        <span className="sidebar__subagent-title">{title}</span>
+        {agent ? (
+          <span className="sidebar__subagent-agent">{agent}</span>
+        ) : null}
+      </div>
+    </Tooltip>
+  );
+}
+
 function OpenSessionGroup({
   group,
+  subagentsByParent,
   expanded,
   onToggle,
   selection,
@@ -1369,6 +1483,7 @@ function OpenSessionGroup({
   isUnread,
 }: {
   group: OpenSessionGroupData;
+  subagentsByParent: ReadonlyMap<string, SessionView[]>;
   expanded: boolean;
   onToggle: (key: string) => void;
   selection: RepoGroupSelection;
@@ -1395,21 +1510,47 @@ function OpenSessionGroup({
         </span>
         {group.collection && <Icon name="layers" size={12} />}
         <span className="sidebar__open-name">{group.name}</span>
-        <span className="sidebar__group-count">{group.sessions.length}</span>
+        <span className="sidebar__group-count">
+          {group.sessions.length || group.orphanSubagents.length}
+        </span>
       </button>
-      {expanded &&
-        group.sessions.map((session) => (
-          <SessionRow
-            key={session.id}
-            session={session}
-            compact
-            selected={session.id === selection.selectedSessionId}
-            unread={isUnread(session.id, session.last_event_at)}
-            onSelect={selection.onSelectSession}
-            onDelete={sessionOps.onRequestDelete}
-            onUpdate={sessionOps.onUpdateSession}
-          />
-        ))}
+      {expanded && (
+        <>
+          {group.sessions.map((session) => {
+            const spawned = subagentsByParent.get(session.id);
+            return (
+              <div key={session.id} className="sidebar__open-entry">
+                <SessionRow
+                  session={session}
+                  compact
+                  selected={session.id === selection.selectedSessionId}
+                  unread={isUnread(session.id, session.last_event_at)}
+                  onSelect={selection.onSelectSession}
+                  onDelete={sessionOps.onRequestDelete}
+                  onUpdate={sessionOps.onUpdateSession}
+                />
+                {spawned && spawned.length > 0 && (
+                  <div
+                    className="sidebar__subagent-list"
+                    aria-label="Spawned subagents"
+                  >
+                    {spawned.map((subagent) => (
+                      <HeadlessSubagentLine
+                        key={subagent.id}
+                        session={subagent}
+                        nested
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {group.orphanSubagents.map((subagent) => (
+            <HeadlessSubagentLine key={subagent.id} session={subagent} />
+          ))}
+        </>
+      )}
     </section>
   );
 }
@@ -1564,6 +1705,10 @@ function RepoGroup({
     () => setSubOpen((p) => ({ ...p, sessions: !p.sessions })),
     [],
   );
+  const toggleSubagentsSub = useCallback(
+    () => setSubOpen((p) => ({ ...p, subagents: !p.subagents })),
+    [],
+  );
   const togglePlansSub = useCallback(
     () => setSubOpen((p) => ({ ...p, plans: !p.plans })),
     [],
@@ -1580,6 +1725,7 @@ function RepoGroup({
   const [subOpen, setSubOpen] = useState({
     plans: true,
     sessions: true,
+    subagents: true,
     workspaces: true,
     files: false,
     gitSection: true,
@@ -1821,6 +1967,20 @@ function RepoGroup({
 
           {!compact && (
             <>
+              <Subsection
+                label="Subagents"
+                open={subOpen.subagents}
+                onToggle={toggleSubagentsSub}
+                count={group.subagents.length}
+              >
+                {group.subagents.length === 0 && (
+                  <div className="sidebar__muted">— no subagents —</div>
+                )}
+                {group.subagents.map((subagent) => (
+                  <HeadlessSubagentLine key={subagent.id} session={subagent} />
+                ))}
+              </Subsection>
+
               <Subsection
                 label="Workspaces"
                 open={subOpen.workspaces}

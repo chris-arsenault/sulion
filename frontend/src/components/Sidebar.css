@@ -1342,3 +1342,70 @@
   padding: 4px 8px 8px;
   border-top: 1px solid var(--hairline);
 }
+
+/* ─── Headless dispatched subagents ─────────────────────────────── */
+
+.sidebar__open-entry {
+  display: flex;
+  flex-direction: column;
+}
+
+.sidebar__subagent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0 0 3px 14px;
+  padding-left: 8px;
+  border-left: 1px solid var(--hairline);
+}
+
+.sidebar__subagent {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  padding: 1px 6px;
+  color: var(--text-lo);
+  font-size: var(--t-meta);
+  line-height: var(--lh-dense);
+  cursor: default;
+  user-select: none;
+  border-radius: var(--r-1);
+}
+
+.sidebar__subagent:hover {
+  color: var(--text-mid);
+  background: color-mix(in oklab, var(--canvas-3) 55%, transparent);
+}
+
+.sidebar__subagent--live {
+  color: var(--text-mid);
+}
+
+.sidebar__subagent-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-dis);
+}
+
+.sidebar__subagent-dot--live {
+  background: var(--accent);
+}
+
+.sidebar__subagent-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar__subagent-agent {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-lo);
+  opacity: 0.8;
+}

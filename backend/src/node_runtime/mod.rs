@@ -383,6 +383,8 @@ impl NodeRuntime {
                 name: group.name,
             });
             let worker_claim = plan_worker::worker_claim(&request.launch, workspace.id);
+            let headless = plan_worker::is_headless(&request.launch);
+            let dispatch_prompt = plan_worker::dispatch_prompt(&request.launch);
             let metadata = self
                 .pty
                 .spawn_with_options(
@@ -400,6 +402,9 @@ impl NodeRuntime {
                         cols: request.cols,
                         rows: request.rows,
                         initial_agent_runtime_agent: initial_agent,
+                        headless,
+                        spawned_by_pty_id: request.spawned_by_pty_id,
+                        dispatch_prompt,
                     },
                     true,
                     worker_claim,
@@ -747,6 +752,9 @@ mod tests {
             label: None,
             pinned: false,
             color: None,
+            headless: false,
+            spawned_by_pty_id: None,
+            dispatch_prompt: None,
             agent_runtime: crate::pty::AgentRuntimeMetadata {
                 agent: runtime_agent.map(Into::into),
                 state: runtime_state.into(),

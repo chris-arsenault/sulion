@@ -1,3 +1,4 @@
+import { cloneElement, isValidElement, type ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -14,7 +15,10 @@ vi.mock("./ui", async () => {
   const actual = await vi.importActual<typeof import("./ui")>("./ui");
   return {
     ...actual,
-    Tooltip: ({ children }: { children: unknown }) => children,
+    Tooltip: ({ label, children }: { label?: unknown; children: ReactElement }) =>
+      typeof label === "string" && isValidElement(children)
+        ? cloneElement(children, { "data-tooltip": label } as Record<string, unknown>)
+        : children,
   };
 });
 
@@ -1787,5 +1791,122 @@ describe("Sidebar", () => {
     await waitFor(() => {
       expect(screen.getByText("second.txt")).toBeDefined();
     });
+  });
+
+  it("renders headless subagents as non-clickable thin lines under their spawner in Open view and in a separate Subagents section in Full view", async () => {
+    const state = installFetchMock();
+    state.repos.push({ name: REPO_ALPHA, path: REPO_ALPHA_PATH });
+    state.sessions.push(
+      {
+        id: "parent-pty",
+        repo: REPO_ALPHA,
+        working_dir: REPO_ALPHA_PATH,
+        state: "live",
+        created_at: "2026-04-17T10:00:00Z",
+        ended_at: null,
+        exit_code: null,
+        current_session_uuid: "conv-parent",
+        current_session_agent: "antigravity",
+        last_event_at: null,
+        label: "Chief of Staff",
+        pinned: false,
+        color: null,
+        future_prompts_pending_count: 0,
+      },
+      {
+        id: "worker-live",
+        repo: REPO_ALPHA,
+        working_dir: `${REPO_ALPHA_PATH}-wt`,
+        state: "live",
+        created_at: "2026-04-17T10:05:00Z",
+        ended_at: null,
+        exit_code: null,
+        current_session_uuid: null,
+        current_session_agent: null,
+        last_event_at: null,
+        label: null,
+        pinned: false,
+        color: null,
+        headless: true,
+        spawned_by_pty_id: "parent-pty",
+        dispatch_prompt: "Role: implementer\nBuild occlusion handling cleanly.",
+        agent_runtime: {
+          agent: "antigravity",
+          state: "running",
+          started_at: "2026-04-17T10:05:00Z",
+          ended_at: null,
+          exit_code: null,
+        },
+        current_plan: {
+          node_id: "node-1",
+          root_id: "root-1",
+          root_title: "Product",
+          title: "Occlusion pass",
+          kind: "task",
+          state: "in_progress",
+          revision: 1,
+          claimed: true,
+          total_leaves: 1,
+          done_leaves: 0,
+          blocked_leaves: 0,
+          open_questions: 0,
+        },
+        future_prompts_pending_count: 0,
+      },
+      {
+        id: "worker-done",
+        repo: REPO_ALPHA,
+        working_dir: `${REPO_ALPHA_PATH}-wt2`,
+        state: "dead",
+        created_at: "2026-04-17T09:00:00Z",
+        ended_at: "2026-04-17T09:10:00Z",
+        exit_code: 0,
+        current_session_uuid: null,
+        current_session_agent: null,
+        last_event_at: null,
+        label: "Earlier worker",
+        pinned: false,
+        color: null,
+        headless: true,
+        spawned_by_pty_id: "parent-pty",
+        dispatch_prompt: "Finished earlier task prompt",
+        future_prompts_pending_count: 0,
+      },
+    );
+
+    setup();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Open" }));
+
+    // Open view: live subagent renders nested beneath its spawning session; dead subagent is omitted.
+    const subagentLine = await screen.findByText("Occlusion pass");
+    const subagentEl = subagentLine.closest("[data-headless-subagent='worker-live']");
+    expect(subagentEl).not.toBeNull();
+    expect(subagentEl?.getAttribute("data-spawned-by")).toBe("parent-pty");
+    expect(subagentEl?.closest("button")).toBeNull();
+    expect(screen.queryByText("Earlier worker")).toBeNull();
+
+    // Hover tooltip carries the exact prompt the subagent was spawned with.
+    const tooltipLabel = subagentEl?.getAttribute("data-tooltip") ?? "";
+    expect(tooltipLabel).toContain("Role: implementer");
+    expect(tooltipLabel).toContain("Build occlusion handling cleanly.");
+
+    // Clicking the thin line must not select it or open any tabs.
+    await user.click(subagentLine);
+    expect(useSessionStore.getState().selectedSessionId).toBeNull();
+    expect(Object.keys(useTabStore.getState().tabs)).toHaveLength(0);
+
+    // Switch to Full view: dedicated Subagents section lists both live and finished headless workers,
+    // separate from normal Sessions, and remains non-clickable.
+    await user.click(screen.getByRole("button", { name: "Full" }));
+    expect(await screen.findByText("Subagents")).toBeDefined();
+    const doneEl = screen
+      .getByText("Earlier worker")
+      .closest("[data-headless-subagent='worker-done']");
+    expect(doneEl?.getAttribute("data-tooltip")).toBe(
+      "Finished earlier task prompt",
+    );
+    await user.click(screen.getByText("Earlier worker"));
+    expect(Object.keys(useTabStore.getState().tabs)).toHaveLength(0);
   });
 });

@@ -68,7 +68,7 @@ export function MonitorPane({
   const liveSessions = useMemo(
     () =>
       sessions
-        .filter((session) => session.state === "live")
+        .filter((session) => session.state === "live" && !session.headless)
         .sort(sessionActivityCompare),
     [sessions],
   );
@@ -77,7 +77,7 @@ export function MonitorPane({
   const abandonedSessions = useMemo(
     () =>
       sessions
-        .filter(isResumableSession)
+        .filter((session) => !session.headless && isResumableSession(session))
         .sort((a, b) =>
           (b.last_event_at ?? b.created_at).localeCompare(
             a.last_event_at ?? a.created_at,

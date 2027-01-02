@@ -91,6 +91,9 @@ impl NodeRuntime {
                 cols: req.cols,
                 rows: req.rows,
                 initial_agent_runtime_agent: Some("claude".into()),
+                headless: true,
+                spawned_by_pty_id: req.spawned_by_pty_id,
+                dispatch_prompt: None,
             };
             {
                 let _guard = self.repo_lifecycle_gate.read().await;

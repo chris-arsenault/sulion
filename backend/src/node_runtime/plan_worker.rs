@@ -76,6 +76,37 @@ pub(super) fn resolve_plan_worker_launch(
     )
 }
 
+pub(super) fn is_headless(launch: &SessionLaunch) -> bool {
+    matches!(launch, SessionLaunch::PlanWorker { .. })
+}
+
+pub(super) fn dispatch_prompt(launch: &SessionLaunch) -> Option<String> {
+    match launch {
+        SessionLaunch::PlanWorker {
+            role,
+            instructions,
+            assignment,
+            ..
+        } => Some(build_worker_prompt(role, instructions, assignment).1),
+        _ => None,
+    }
+}
+
+fn build_worker_prompt(role: &str, instructions: &str, assignment: &str) -> (String, String) {
+    let role_prefix = if role.trim().is_empty() {
+        String::new()
+    } else {
+        format!("Role: {}\n", role.trim())
+    };
+    let full_instructions = format!("{role_prefix}{instructions}").trim().to_string();
+    let prompt = if full_instructions.is_empty() {
+        assignment.to_string()
+    } else {
+        format!("{full_instructions}\n\nAssignment:\n{assignment}")
+    };
+    (full_instructions, prompt)
+}
+
 pub(super) fn plan_worker_command(
     id: Uuid,
     agent: crate::plans::DispatchAgent,
@@ -84,18 +115,8 @@ pub(super) fn plan_worker_command(
     assignment: &str,
 ) -> (AgentType, String) {
     use crate::plans::DispatchAgent;
-    let role_prefix = if role.trim().is_empty() {
-        String::new()
-    } else {
-        format!("Role: {}\n", role.trim())
-    };
-    let full_instructions = format!("{role_prefix}{instructions}").trim().to_string();
+    let (full_instructions, prompt) = build_worker_prompt(role, instructions, assignment);
     let session = id.to_string();
-    let prompt = if full_instructions.is_empty() {
-        assignment.to_string()
-    } else {
-        format!("{full_instructions}\n\nAssignment:\n{assignment}")
-    };
     let print_prompt = format!("--print={prompt}");
     let (agent_type, args): (AgentType, Vec<&str>) = match agent {
         DispatchAgent::Claude => (

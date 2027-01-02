@@ -50,6 +50,9 @@ pub(super) struct SessionView {
     pinned: bool,
     /// Palette-constrained colour tag name.
     color: Option<String>,
+    headless: bool,
+    spawned_by_pty_id: Option<Uuid>,
+    dispatch_prompt: Option<String>,
     agent_runtime: AgentRuntimeView,
     agent_metadata: Option<AgentSessionMetadataView>,
     /// Number of `pending` entries in the session's future-prompts
@@ -152,6 +155,9 @@ impl From<PtyMetadata> for SessionView {
             label: m.label,
             pinned: m.pinned,
             color: m.color,
+            headless: m.headless,
+            spawned_by_pty_id: m.spawned_by_pty_id,
+            dispatch_prompt: m.dispatch_prompt,
             agent_runtime: AgentRuntimeView::from(m.agent_runtime),
             agent_metadata: None,
             future_prompts_pending_count: 0,
@@ -251,6 +257,7 @@ async fn create_session_on_node(
         meta_repo: scope.meta_repo,
         additional_repos: scope.additional_repos,
         plan_node_id: None,
+        spawned_by_pty_id: None,
     };
     let result = node_proxy::request(
         state,

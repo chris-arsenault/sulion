@@ -73,6 +73,7 @@ pub(crate) async fn launch(
         meta_repo: None,
         additional_repos: vec![],
         plan_node_id: None,
+        spawned_by_pty_id: None,
     };
     let output = state
         .node_control

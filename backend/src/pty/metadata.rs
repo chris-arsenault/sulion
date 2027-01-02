@@ -29,6 +29,9 @@ struct PtyRow {
     exit_code: Option<i32>,
     current_session_uuid: Option<Uuid>,
     current_session_agent: Option<String>,
+    headless: bool,
+    spawned_by_pty_id: Option<Uuid>,
+    dispatch_prompt: Option<String>,
     agent_runtime_agent: Option<String>,
     agent_runtime_state: String,
     agent_runtime_started_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -56,6 +59,9 @@ impl PtyRow {
             label: None,
             pinned: false,
             color: None,
+            headless: self.headless,
+            spawned_by_pty_id: self.spawned_by_pty_id,
+            dispatch_prompt: self.dispatch_prompt,
             agent_runtime: AgentRuntimeMetadata {
                 agent: self.agent_runtime_agent,
                 state: self.agent_runtime_state,
@@ -112,6 +118,9 @@ pub(super) struct PtyRowWithActivity {
     label: Option<String>,
     pinned: bool,
     color: Option<String>,
+    headless: bool,
+    spawned_by_pty_id: Option<Uuid>,
+    dispatch_prompt: Option<String>,
     agent_runtime_agent: Option<String>,
     agent_runtime_state: String,
     agent_runtime_started_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -159,6 +168,9 @@ impl PtyRowWithActivity {
             label: self.label,
             pinned: self.pinned,
             color: self.color,
+            headless: self.headless,
+            spawned_by_pty_id: self.spawned_by_pty_id,
+            dispatch_prompt: self.dispatch_prompt,
             agent_runtime: AgentRuntimeMetadata {
                 agent: self.agent_runtime_agent,
                 state: self.agent_runtime_state,
@@ -175,6 +187,7 @@ pub async fn read_meta(pool: &Pool, id: Uuid) -> anyhow::Result<Option<PtyMetada
     let row = sqlx::query_as::<_, PtyRow>(
         "SELECT ps.id, ps.repo, ps.working_dir, ps.state, ps.created_at, ps.ended_at, ps.exit_code, \
          ps.current_session_uuid, ps.current_session_agent, \
+         ps.headless, ps.spawned_by_pty_id, ps.dispatch_prompt, \
          ps.agent_runtime_agent, ps.agent_runtime_state, ps.agent_runtime_started_at, \
          ps.agent_runtime_ended_at, ps.agent_runtime_exit_code, \
          ws.id AS workspace_id, ws.repo_name AS workspace_repo_name, \
