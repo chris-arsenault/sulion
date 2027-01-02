@@ -9,9 +9,8 @@
 //
 // Display math becomes a `$$` block on its own lines (remark-math parses
 // double dollars on one line as text math, not flow math). Inline math
-// becomes `$$ … $$` on one line because the Markdown component disables
-// single-dollar math: agent transcripts are full of `$HOME`-style prose
-// that would otherwise pair up into bogus formulas.
+// becomes `$$ … $$` so explicit LaTeX avoids the stricter rules used to
+// distinguish single-dollar math from shell variables and prices.
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 

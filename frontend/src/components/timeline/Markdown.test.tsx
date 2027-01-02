@@ -96,12 +96,58 @@ describe("Markdown math", () => {
     expect(container.querySelector(".katex-display")).not.toBeNull();
   });
 
-  it("does not pair single dollars in prose into math", () => {
+  it("renders Gemini's single-dollar formulas inside formatted text", () => {
+    const field = "\\mathbf{E}(\\mathbf{x}, t) \\in \\mathbb{C}^4";
+    const source = `**Proposal: 4-Band Complex Phasor Field ($${field}$)**, $x$ and $|E|$.`;
+    const { container } = render(<Markdown source={source} fileTarget={FILE_TARGET} />);
+    expect(container.querySelector("strong .katex annotation")?.textContent).toBe(field);
+    expect(container.querySelectorAll(".katex")).toHaveLength(3);
+    expect(container.querySelector(".katex-display")).toBeNull();
+  });
+
+  it.each([
+    "set $HOME and $PATH before running",
+    "$HOME/bin:$PATH and $1/$2",
+    "pay $5 or $10, between $2-$3",
+    "$ x$",
+    "$x $",
+    "$x$unit",
+    "$x$2",
+    "$x$π",
+    "$first\nsecond$",
+  ])("keeps ambiguous dollars literal in %s", (source) => {
+    const { container } = render(<Markdown source={source} />);
+    expect(container.querySelector(".katex, .katex-error")).toBeNull();
+    expect(container.textContent).toBe(source);
+  });
+
+  it("recovers after unmatched dollars and preserves explicit math", () => {
+    const source = "cost $5 for $x_1$, $$y$$ and \\(z\\).";
+    const { container } = render(<Markdown source={source} />);
+    expect(container.textContent).toMatch(/^cost \$5 for /);
+    expect(Array.from(container.querySelectorAll("annotation"), n => n.textContent))
+      .toEqual(["x_1", "y", "z"]);
+  });
+
+  it.each(["$\\frac{a_1 * b*<c$", "$\\unknown{a}$"])(
+    "restores %s verbatim and renders its neighbors", (raw) => {
+      const { container } = render(
+        <Markdown source={`$x$ **${raw}** $y$`} fileTarget={FILE_TARGET} />,
+      );
+      expect(container.querySelector("strong")?.textContent).toBe(raw);
+      expect(container.querySelector(".katex-error")).toBeNull();
+      expect(container.querySelectorAll(".katex")).toHaveLength(2);
+    },
+  );
+
+  it("does not pair escaped dollars, code, or link destinations", () => {
     const { container } = render(
-      <Markdown source={"set $HOME and $PATH before running"} />,
+      <Markdown source={"\\$x$ and `$y$` [link](https://example.com/$z$)\n\n~~~\n$a$\n~~~"} />,
     );
     expect(container.querySelector(".katex")).toBeNull();
-    expect(container.textContent).toBe("set $HOME and $PATH before running");
+    expect(container.textContent).toContain("$x$ and $y$");
+    expect(container.querySelector("a")?.getAttribute("href")).toBe("https://example.com/$z$");
+    expect(container.querySelector("pre code")?.textContent).toBe("$a$\n");
   });
 
   it("keeps delimiters inside code literal", () => {

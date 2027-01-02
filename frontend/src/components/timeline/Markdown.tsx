@@ -5,7 +5,6 @@
 
 import { memo, useCallback, useMemo, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown, { type Options } from "react-markdown";
-import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 
@@ -14,27 +13,20 @@ import "./Markdown.css";
 import { appCommands } from "../../state/AppCommands";
 import { classifyMarkdownLink, type FileLinkTarget } from "./markdownLinks";
 import { normalizeMathDelimiters } from "./mathDelimiters";
+import { rehypeTimelineMath, remarkSingleDollarMath } from "./singleDollarMath";
 import { remarkFileReferences } from "./remarkFileReferences";
 import { AuthenticatedImage } from "../common/AuthenticatedImage";
 import { Tooltip } from "../ui";
 
-// Single-dollar math is off: agent transcripts mention `$HOME`, `$1`, and
-// prices far more often than they carry `$x$` formulas, and a stray pair
-// would swallow the prose between them. Display math is `$$` on its own
-// lines, inline math is `$$ … $$` within a line, and the LaTeX
-// `\[ … \]` / `\( … \)` forms are rewritten to those first.
+// Leave multi-dollar and normalized LaTeX delimiters to remark-math.
+// Only the narrower single-dollar syntax is safe around shell variables.
 const REMARK_PLUGINS: NonNullable<Options["remarkPlugins"]> = [
   remarkGfm,
   [remarkMath, { singleDollarTextMath: false }],
+  remarkSingleDollarMath,
 ];
 
-// KaTeX's default `strict: "warn"` logs to the console for every
-// non-strict construct; malformed math is still rendered as red source
-// text (throwOnError is off inside rehype-katex), which is the right
-// failure mode for content we do not author.
-const REHYPE_PLUGINS: NonNullable<Options["rehypePlugins"]> = [
-  [rehypeKatex, { strict: "ignore", errorColor: "var(--warn-fg)" }],
-];
+const REHYPE_PLUGINS: NonNullable<Options["rehypePlugins"]> = [rehypeTimelineMath];
 
 interface Props {
   source: string;
