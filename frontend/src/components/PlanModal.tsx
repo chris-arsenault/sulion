@@ -20,17 +20,20 @@ import {
   removePlanDependency,
   setPlanBasis,
 } from "../api/client";
-import type {
-  ActiveWorkerSummary,
-  EditPlanNodeInput,
-  NodeState,
-  PlanAncestor,
-  PlanDependencyView,
-  PlanEventView,
-  PlanNodeSummary,
-  PlanNodeView,
-  PlanTreeNode,
-  SessionView,
+import {
+  CAPABILITY_STATES,
+  TASK_STATES,
+  type ActiveWorkerSummary,
+  type EditPlanNodeInput,
+  type NodeKind,
+  type NodeState,
+  type PlanAncestor,
+  type PlanDependencyView,
+  type PlanEventView,
+  type PlanNodeSummary,
+  type PlanNodeView,
+  type PlanTreeNode,
+  type SessionView,
 } from "../api/types";
 import { useIsMobileLayout } from "../hooks/useSessionNavigation";
 import { Icon } from "../icons";
@@ -53,16 +56,75 @@ interface PlanModalProps {
 
 type NodeHeading = Pick<PlanNodeView, "title" | "repo_name">;
 
-const NODE_STATES: readonly NodeState[] = [
-  "draft",
-  "ready",
-  "in_progress",
-  "blocked",
-  "done",
-  "canceled",
-];
-
 const NODE_SIZES = ["", "s", "m", "l"] as const;
+
+function statesForKind(kind: NodeKind): readonly NodeState[] {
+  return kind === "capability" ? CAPABILITY_STATES : TASK_STATES;
+}
+
+function coerceStateForKind(state: NodeState, nextKind: NodeKind): NodeState {
+  const valid = statesForKind(nextKind);
+  if (valid.includes(state)) return state;
+  if (nextKind === "capability") {
+    return state === "ready" ||
+      state === "in_progress" ||
+      state === "blocked" ||
+      state === "done"
+      ? "active"
+      : "draft";
+  }
+  return state === "active" ? "ready" : "draft";
+}
+
+function NodeKindToggle({
+  value,
+  onChange,
+  disabled = false,
+  capabilityDisabled = false,
+  label = "Node kind",
+}: {
+  value: NodeKind;
+  onChange: (kind: NodeKind) => void;
+  disabled?: boolean;
+  capabilityDisabled?: boolean;
+  label?: string;
+}) {
+  const selectCapability = useCallback(() => onChange("capability"), [onChange]);
+  const selectTask = useCallback(() => onChange("task"), [onChange]);
+  return (
+    <div className="plan-kind-field">
+      <div className="plan-kind-toggle" role="radiogroup" aria-label={label}>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={value === "capability"}
+          className={value === "capability" ? "is-selected" : undefined}
+          disabled={disabled || capabilityDisabled}
+          onClick={selectCapability}
+        >
+          <Icon name="layers" size={12} />
+          Capability
+        </button>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={value === "task"}
+          className={value === "task" ? "is-selected" : undefined}
+          disabled={disabled}
+          onClick={selectTask}
+        >
+          <Icon name="list-checks" size={12} />
+          Task
+        </button>
+      </div>
+      {capabilityDisabled ? (
+        <span className="plan-kind-field__hint">
+          Capabilities cannot nest under tasks.
+        </span>
+      ) : null}
+    </div>
+  );
+}
 
 /** Tree navigation and fetched node detail stay local to the plan modal. */
 export function PlanModal({ open, repo, nodeId, onClose }: PlanModalProps) {
@@ -216,6 +278,7 @@ function PlanIndex({
   const [error, setError] = useState<string | null>(null);
   const [showClosed, setShowClosed] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
+  const [kind, setKind] = useState<NodeKind>("capability");
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [acceptance, setAcceptance] = useState("");
@@ -307,12 +370,18 @@ function PlanIndex({
       setCreating(true);
       try {
         const created = await createPlanNode(repo, {
+          kind,
           title: title.trim(),
           body: body.trim(),
-          acceptance: acceptance.trim(),
-          size: size || undefined,
+          ...(kind === "task"
+            ? {
+                acceptance: acceptance.trim(),
+                size: size || undefined,
+              }
+            : {}),
           attach_pty_id: attachPty || undefined,
         });
+        setKind("capability");
         setTitle("");
         setBody("");
         setAcceptance("");
@@ -328,7 +397,18 @@ function PlanIndex({
         setCreating(false);
       }
     },
-    [acceptance, attachPty, body, load, onOpenNode, refresh, repo, size, title],
+    [
+      acceptance,
+      attachPty,
+      body,
+      kind,
+      load,
+      onOpenNode,
+      refresh,
+      repo,
+      size,
+      title,
+    ],
   );
 
   const formOpen = showCreate || (!loading && nodes.length === 0);
@@ -358,43 +438,63 @@ function PlanIndex({
 
       {formOpen ? (
         <form className="plan-modal__create" onSubmit={onCreate}>
+          <NodeKindToggle
+            value={kind}
+            onChange={setKind}
+            disabled={creating}
+            label="Plan kind"
+          />
           <label>
             Title
             <input
               value={title}
               onChange={onTitleChange}
-              placeholder="Unified plan hierarchy"
+              placeholder={
+                kind === "capability"
+                  ? "Living capability name"
+                  : "Task title"
+              }
               maxLength={160}
             />
           </label>
           <label>
-            Body (Markdown)
+            {kind === "capability"
+              ? "Living spec (Markdown)"
+              : "Body (Markdown)"}
             <textarea
               value={body}
               onChange={onBodyChange}
-              placeholder="Outcome, scope, and implementation details"
+              placeholder={
+                kind === "capability"
+                  ? "Living specification, boundaries, and architecture"
+                  : "Outcome, scope, and implementation details"
+              }
               rows={3}
             />
           </label>
-          <label>
-            Acceptance criteria
-            <textarea
-              value={acceptance}
-              onChange={onAcceptanceChange}
-              placeholder="How completion is verified"
-              rows={2}
-            />
-          </label>
-          <div className="plan-entry-form__row">
+          {kind === "task" ? (
             <label>
-              Size
-              <select value={size} onChange={onSizeChange}>
-                <option value="">Unspecified</option>
-                <option value="s">s</option>
-                <option value="m">m</option>
-                <option value="l">l</option>
-              </select>
+              Acceptance criteria
+              <textarea
+                value={acceptance}
+                onChange={onAcceptanceChange}
+                placeholder="How completion is verified"
+                rows={2}
+              />
             </label>
+          ) : null}
+          <div className="plan-entry-form__row">
+            {kind === "task" ? (
+              <label>
+                Size
+                <select value={size} onChange={onSizeChange}>
+                  <option value="">Unspecified</option>
+                  <option value="s">s</option>
+                  <option value="m">m</option>
+                  <option value="l">l</option>
+                </select>
+              </label>
+            ) : null}
             <label>
               Attach to terminal
               <select value={attachPty} onChange={onAttachPtyChange}>
@@ -413,7 +513,11 @@ function PlanIndex({
               className="plan-modal__primary"
               disabled={creating}
             >
-              {creating ? "Creating…" : "Create plan"}
+              {creating
+                ? "Creating…"
+                : kind === "capability"
+                  ? "Create capability"
+                  : "Create task"}
             </button>
           </div>
         </form>
@@ -460,6 +564,7 @@ function PlanNodeDetail({
   // Edit metadata form state
   const [editing, setEditing] = useState(false);
   const [editRevision, setEditRevision] = useState<number | null>(null);
+  const [kind, setKind] = useState<NodeKind>("task");
   const [title, setTitle] = useState("");
   const [state, setState] = useState<NodeState>("draft");
   const [size, setSize] = useState("");
@@ -521,6 +626,7 @@ function PlanNodeDetail({
 
   const beginEdit = useCallback(() => {
     if (!node) return;
+    setKind(node.kind);
     setTitle(node.title);
     setState(node.state);
     setSize(node.size ?? "");
@@ -535,6 +641,11 @@ function PlanNodeDetail({
 
   const cancelEdit = useCallback(() => setEditing(false), []);
 
+  const onEditKindChange = useCallback((nextKind: NodeKind) => {
+    setKind(nextKind);
+    setState((previous) => coerceStateForKind(previous, nextKind));
+  }, []);
+
   const saveEdit = useCallback(
     async (event: FormEvent) => {
       event.preventDefault();
@@ -543,14 +654,19 @@ function PlanNodeDetail({
       try {
         const patch: EditPlanNodeInput = {
           title: title.trim(),
+          kind,
           state,
-          size: size.trim(),
-          assigned_role: assignedRole.trim(),
-          blocked_reason: state === "blocked" ? blockedReason.trim() : "",
           body: body.trim(),
-          acceptance: acceptance.trim(),
           revision: editRevision ?? undefined,
           note: editNote.trim() || undefined,
+          ...(kind === "task"
+            ? {
+                size: size.trim(),
+                assigned_role: assignedRole.trim(),
+                blocked_reason: state === "blocked" ? blockedReason.trim() : "",
+                acceptance: acceptance.trim(),
+              }
+            : {}),
         };
         const updated = await editPlanNode(node.id, patch);
         setNode(updated);
@@ -596,6 +712,7 @@ function PlanNodeDetail({
       body,
       editNote,
       editRevision,
+      kind,
       node,
       onHeading,
       onTreeChanged,
@@ -643,6 +760,59 @@ function PlanNodeDetail({
     [],
   );
 
+  const editDraft = useMemo<NodeEditDraft>(
+    () => ({
+      kind,
+      title,
+      state,
+      size,
+      assignedRole,
+      blockedReason,
+      body,
+      acceptance,
+      editNote,
+    }),
+    [
+      acceptance,
+      assignedRole,
+      blockedReason,
+      body,
+      editNote,
+      kind,
+      size,
+      state,
+      title,
+    ],
+  );
+  const editHandlers = useMemo<NodeEditHandlers>(
+    () => ({
+      onKindChange: onEditKindChange,
+      onTitleChange,
+      onStateChange,
+      onSizeChange,
+      onAssignedRoleChange,
+      onBlockedReasonChange,
+      onBodyChange,
+      onAcceptanceChange,
+      onEditNoteChange,
+      onSubmit: saveEdit,
+      onCancel: cancelEdit,
+    }),
+    [
+      cancelEdit,
+      onAcceptanceChange,
+      onAssignedRoleChange,
+      onBlockedReasonChange,
+      onBodyChange,
+      onEditKindChange,
+      onEditNoteChange,
+      onSizeChange,
+      onStateChange,
+      onTitleChange,
+      saveEdit,
+    ],
+  );
+
   const fileTarget = useMemo(
     () => (node ? { repo: node.repo_name } : null),
     [node],
@@ -655,6 +825,14 @@ function PlanNodeDetail({
       </div>
     );
   }
+
+  const isCapability = node.kind === "capability";
+  const parentIsTask = node.ancestors.at(-1)?.kind === "task";
+  const showDepsAndBasis =
+    !isCapability ||
+    node.dependencies.length > 0 ||
+    node.dependents.length > 0 ||
+    node.basis.length > 0;
 
   return (
     <div className="plan-modal__detail">
@@ -682,186 +860,26 @@ function PlanNodeDetail({
       />
 
       <div className="plan-modal__meta">
-        <div className="plan-modal__status-row">
-          <span className={`plan-status plan-status--${node.state}`}>
-            {node.state.replace("_", " ")}
-          </span>
-          <span className="plan-modal__revision">revision {node.revision}</span>
-          {node.size ? (
-            <span className="plan-entry__tag">size {node.size}</span>
-          ) : null}
-          {node.assigned_role ? (
-            <span className="plan-entry__tag">role: {node.assigned_role}</span>
-          ) : null}
-          {node.needs_review ? (
-            <span className="plan-entry__tag plan-entry__tag--warn">
-              needs review
-            </span>
-          ) : null}
-          <span className="plan-modal__status-actions">
-            {!editing ? (
-              <button type="button" onClick={beginEdit} disabled={busy}>
-                Edit
-              </button>
-            ) : null}
-          </span>
-        </div>
-
-        {node.state === "blocked" && node.blocked_reason && !editing ? (
-          <div className="plan-modal__blocked-banner" role="status">
-            <strong>Blocked:</strong> {node.blocked_reason}
-          </div>
-        ) : null}
+        <NodeStatusBar
+          node={node}
+          editing={editing}
+          busy={busy}
+          onBeginEdit={beginEdit}
+        />
 
         {editing ? (
-          <form className="plan-modal__meta-form" onSubmit={saveEdit}>
-            <label>
-              Title
-              <input
-                aria-label="Node title"
-                value={title}
-                onChange={onTitleChange}
-                maxLength={160}
-                disabled={busy}
-              />
-            </label>
-            <div className="plan-entry-form__row">
-              <label>
-                State
-                <select
-                  aria-label="Node state"
-                  value={state}
-                  onChange={onStateChange}
-                  disabled={busy}
-                >
-                  {NODE_STATES.map((item) => (
-                    <option key={item} value={item}>
-                      {item.replace("_", " ")}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Size
-                <select
-                  aria-label="Node size"
-                  value={size}
-                  onChange={onSizeChange}
-                  disabled={busy}
-                >
-                  {NODE_SIZES.map((item) => (
-                    <option key={item || "none"} value={item}>
-                      {item || "Unspecified"}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Assigned role
-                <input
-                  aria-label="Assigned role"
-                  value={assignedRole}
-                  onChange={onAssignedRoleChange}
-                  placeholder="Optional role"
-                  disabled={busy}
-                />
-              </label>
-            </div>
-            {state === "blocked" ? (
-              <label>
-                Blocked reason
-                <input
-                  aria-label="Blocked reason"
-                  value={blockedReason}
-                  onChange={onBlockedReasonChange}
-                  placeholder="Why this node is blocked"
-                  disabled={busy}
-                />
-              </label>
-            ) : null}
-            <label>
-              Body (Markdown)
-              <textarea
-                aria-label="Node body"
-                value={body}
-                onChange={onBodyChange}
-                rows={4}
-                disabled={busy}
-              />
-            </label>
-            <label>
-              Acceptance criteria
-              <textarea
-                aria-label="Acceptance criteria"
-                value={acceptance}
-                onChange={onAcceptanceChange}
-                rows={2}
-                disabled={busy}
-              />
-            </label>
-            <label>
-              Change note
-              <input
-                aria-label="Change note"
-                value={editNote}
-                onChange={onEditNoteChange}
-                placeholder="Optional note for history"
-                disabled={busy}
-              />
-            </label>
-            <div className="plan-modal__actions">
-              <button
-                type="submit"
-                className="plan-modal__primary"
-                disabled={busy || !title.trim()}
-              >
-                Save
-              </button>
-              <button type="button" onClick={cancelEdit} disabled={busy}>
-                Cancel
-              </button>
-            </div>
-          </form>
+          <NodeEditForm
+            draft={editDraft}
+            handlers={editHandlers}
+            parentIsTask={parentIsTask}
+            busy={busy}
+          />
         ) : (
-          <div className="plan-modal__prose">
-            {node.body ? (
-              <Markdown source={node.body} compact fileTarget={fileTarget} />
-            ) : (
-              <p className="plan-modal__muted">No body details yet.</p>
-            )}
-            {node.acceptance ? (
-              <div className="plan-modal__acceptance">
-                <h4>Acceptance</h4>
-                <Markdown
-                  source={node.acceptance}
-                  compact
-                  fileTarget={fileTarget}
-                />
-              </div>
-            ) : null}
-          </div>
+          <NodeProse node={node} fileTarget={fileTarget} />
         )}
       </div>
 
-      {node.diagrams && node.diagrams.length > 0 ? (
-        <section className="plan-modal__diagram-links" aria-label="Arconis diagrams">
-          <div className="plan-modal__section-heading">
-            <Icon name="layers" size={12} />
-            <span>Arconis diagrams</span>
-          </div>
-          <ul>
-            {node.diagrams.map((diagram) => (
-              <li key={`${diagram.workspace_id}:${diagram.object_id}`}>
-                <a href={diagram.url} target="_blank" rel="noreferrer">
-                  {diagram.object_id
-                    ? `${diagram.title} · ${diagram.object_id}`
-                    : diagram.title}
-                </a>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
+      <NodeDiagramsSection diagrams={node.diagrams} />
 
       <PlanNodeEntries
         nodeId={node.id}
@@ -872,23 +890,37 @@ function PlanNodeDetail({
         onError={setError}
       />
 
-      <NodeDependenciesAndBasis
-        node={node}
-        treeNodes={treeNodes}
-        disabled={busy}
-        onOpenNode={onOpenNode}
-        onNodeUpdated={setNode}
-        onChanged={reloadAll}
-        onError={setError}
-      />
+      {isCapability ? (
+        <NodeChildrenSection
+          node={node}
+          disabled={busy}
+          onOpenNode={onOpenNode}
+          onChanged={reloadAll}
+          onError={setError}
+        />
+      ) : null}
 
-      <NodeChildrenSection
-        node={node}
-        disabled={busy}
-        onOpenNode={onOpenNode}
-        onChanged={reloadAll}
-        onError={setError}
-      />
+      {showDepsAndBasis ? (
+        <NodeDependenciesAndBasis
+          node={node}
+          treeNodes={treeNodes}
+          disabled={busy}
+          onOpenNode={onOpenNode}
+          onNodeUpdated={setNode}
+          onChanged={reloadAll}
+          onError={setError}
+        />
+      ) : null}
+
+      {!isCapability ? (
+        <NodeChildrenSection
+          node={node}
+          disabled={busy}
+          onOpenNode={onOpenNode}
+          onChanged={reloadAll}
+          onError={setError}
+        />
+      ) : null}
 
       <PlanNodeExecution
         node={node}
@@ -900,6 +932,315 @@ function PlanNodeDetail({
         onError={setError}
       />
     </div>
+  );
+}
+
+function NodeStatusBar({
+  node,
+  editing,
+  busy,
+  onBeginEdit,
+}: {
+  node: PlanNodeView;
+  editing: boolean;
+  busy: boolean;
+  onBeginEdit: () => void;
+}) {
+  const isCapability = node.kind === "capability";
+  return (
+    <>
+      <div className="plan-modal__status-row">
+        <span className={`plan-kind plan-kind--${node.kind}`}>
+          <Icon name={isCapability ? "layers" : "list-checks"} size={12} />
+          {node.kind}
+        </span>
+        <span className={`plan-status plan-status--${node.state}`}>
+          {node.state.replace("_", " ")}
+        </span>
+        <span className="plan-modal__revision">revision {node.revision}</span>
+        {!isCapability && node.size ? (
+          <span className="plan-entry__tag">size {node.size}</span>
+        ) : null}
+        {!isCapability && node.assigned_role ? (
+          <span className="plan-entry__tag">role: {node.assigned_role}</span>
+        ) : null}
+        {!isCapability && node.needs_review ? (
+          <span className="plan-entry__tag plan-entry__tag--warn">
+            needs review
+          </span>
+        ) : null}
+        <span className="plan-modal__status-actions">
+          {!editing ? (
+            <button type="button" onClick={onBeginEdit} disabled={busy}>
+              Edit
+            </button>
+          ) : null}
+        </span>
+      </div>
+      {!isCapability &&
+      node.state === "blocked" &&
+      node.blocked_reason &&
+      !editing ? (
+        <div className="plan-modal__blocked-banner" role="status">
+          <strong>Blocked:</strong> {node.blocked_reason}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+interface NodeEditDraft {
+  kind: NodeKind;
+  title: string;
+  state: NodeState;
+  size: string;
+  assignedRole: string;
+  blockedReason: string;
+  body: string;
+  acceptance: string;
+  editNote: string;
+}
+
+interface NodeEditHandlers {
+  onKindChange: (kind: NodeKind) => void;
+  onTitleChange: (event: ChangeEvent<HTMLInputElement>) => void;
+  onStateChange: (event: ChangeEvent<HTMLSelectElement>) => void;
+  onSizeChange: (event: ChangeEvent<HTMLSelectElement>) => void;
+  onAssignedRoleChange: (event: ChangeEvent<HTMLInputElement>) => void;
+  onBlockedReasonChange: (event: ChangeEvent<HTMLInputElement>) => void;
+  onBodyChange: (event: ChangeEvent<HTMLTextAreaElement>) => void;
+  onAcceptanceChange: (event: ChangeEvent<HTMLTextAreaElement>) => void;
+  onEditNoteChange: (event: ChangeEvent<HTMLInputElement>) => void;
+  onSubmit: (event: FormEvent) => void;
+  onCancel: () => void;
+}
+
+function NodeEditForm({
+  draft,
+  handlers,
+  parentIsTask,
+  busy,
+}: {
+  draft: NodeEditDraft;
+  handlers: NodeEditHandlers;
+  parentIsTask: boolean;
+  busy: boolean;
+}) {
+  const {
+    kind,
+    title,
+    state,
+    size,
+    assignedRole,
+    blockedReason,
+    body,
+    acceptance,
+    editNote,
+  } = draft;
+  const {
+    onKindChange,
+    onTitleChange,
+    onStateChange,
+    onSizeChange,
+    onAssignedRoleChange,
+    onBlockedReasonChange,
+    onBodyChange,
+    onAcceptanceChange,
+    onEditNoteChange,
+    onSubmit,
+    onCancel,
+  } = handlers;
+  const editStates = statesForKind(kind);
+  return (
+    <form className="plan-modal__meta-form" onSubmit={onSubmit}>
+      <NodeKindToggle
+        value={kind}
+        onChange={onKindChange}
+        disabled={busy}
+        capabilityDisabled={parentIsTask}
+        label="Node kind"
+      />
+      <label>
+        Title
+        <input
+          aria-label="Node title"
+          value={title}
+          onChange={onTitleChange}
+          maxLength={160}
+          disabled={busy}
+        />
+      </label>
+      <div className="plan-entry-form__row">
+        <label>
+          State
+          <select
+            aria-label="Node state"
+            value={state}
+            onChange={onStateChange}
+            disabled={busy}
+          >
+            {editStates.map((item) => (
+              <option key={item} value={item}>
+                {item.replace("_", " ")}
+              </option>
+            ))}
+          </select>
+        </label>
+        {kind === "task" ? (
+          <>
+            <label>
+              Size
+              <select
+                aria-label="Node size"
+                value={size}
+                onChange={onSizeChange}
+                disabled={busy}
+              >
+                {NODE_SIZES.map((item) => (
+                  <option key={item || "none"} value={item}>
+                    {item || "Unspecified"}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Assigned role
+              <input
+                aria-label="Assigned role"
+                value={assignedRole}
+                onChange={onAssignedRoleChange}
+                placeholder="Optional role"
+                disabled={busy}
+              />
+            </label>
+          </>
+        ) : null}
+      </div>
+      {kind === "task" && state === "blocked" ? (
+        <label>
+          Blocked reason
+          <input
+            aria-label="Blocked reason"
+            value={blockedReason}
+            onChange={onBlockedReasonChange}
+            placeholder="Why this node is blocked"
+            disabled={busy}
+          />
+        </label>
+      ) : null}
+      <label>
+        {kind === "capability" ? "Living spec (Markdown)" : "Body (Markdown)"}
+        <textarea
+          aria-label="Node body"
+          value={body}
+          onChange={onBodyChange}
+          rows={kind === "capability" ? 6 : 4}
+          disabled={busy}
+        />
+      </label>
+      {kind === "task" ? (
+        <label>
+          Acceptance criteria
+          <textarea
+            aria-label="Acceptance criteria"
+            value={acceptance}
+            onChange={onAcceptanceChange}
+            rows={2}
+            disabled={busy}
+          />
+        </label>
+      ) : null}
+      <label>
+        Change note
+        <input
+          aria-label="Change note"
+          value={editNote}
+          onChange={onEditNoteChange}
+          placeholder="Optional note for history"
+          disabled={busy}
+        />
+      </label>
+      <div className="plan-modal__actions">
+        <button
+          type="submit"
+          className="plan-modal__primary"
+          disabled={busy || !title.trim()}
+        >
+          Save
+        </button>
+        <button type="button" onClick={onCancel} disabled={busy}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function NodeProse({
+  node,
+  fileTarget,
+}: {
+  node: PlanNodeView;
+  fileTarget: { repo: string } | null;
+}) {
+  if (node.kind === "capability") {
+    return (
+      <div className="plan-modal__prose">
+        <div className="plan-modal__spec">
+          <h4>Living spec</h4>
+          {node.body ? (
+            <Markdown source={node.body} compact fileTarget={fileTarget} />
+          ) : (
+            <p className="plan-modal__muted">No specification written yet.</p>
+          )}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="plan-modal__prose">
+      {node.body ? (
+        <Markdown source={node.body} compact fileTarget={fileTarget} />
+      ) : (
+        <p className="plan-modal__muted">No body details yet.</p>
+      )}
+      {node.acceptance ? (
+        <div className="plan-modal__acceptance">
+          <h4>Acceptance</h4>
+          <Markdown source={node.acceptance} compact fileTarget={fileTarget} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function NodeDiagramsSection({
+  diagrams,
+}: {
+  diagrams: PlanNodeView["diagrams"];
+}) {
+  if (!diagrams || diagrams.length === 0) return null;
+  return (
+    <section
+      className="plan-modal__diagram-links"
+      aria-label="Arconis diagrams"
+    >
+      <div className="plan-modal__section-heading">
+        <Icon name="layers" size={12} />
+        <span>Arconis diagrams</span>
+      </div>
+      <ul>
+        {diagrams.map((diagram) => (
+          <li key={`${diagram.workspace_id}:${diagram.object_id}`}>
+            <a href={diagram.url} target="_blank" rel="noreferrer">
+              {diagram.object_id
+                ? `${diagram.title} · ${diagram.object_id}`
+                : diagram.title}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -1112,11 +1453,15 @@ function NodeChildrenSection({
 }) {
   const [busy, setBusy] = useState(false);
   const [showAddChild, setShowAddChild] = useState(false);
+  const [childKind, setChildKind] = useState<NodeKind>("task");
   const [childTitle, setChildTitle] = useState("");
   const [childBody, setChildBody] = useState("");
   const [childAcceptance, setChildAcceptance] = useState("");
   const [childSize, setChildSize] = useState("");
   const [childRole, setChildRole] = useState("");
+
+  const isCapability = node.kind === "capability";
+  const effectiveChildKind: NodeKind = isCapability ? childKind : "task";
 
   const toggleAddChild = useCallback(() => setShowAddChild((v) => !v), []);
   const onChildTitleChange = useCallback(
@@ -1150,12 +1495,18 @@ function NodeChildrenSection({
       try {
         await createPlanNode(node.repo_name, {
           parent_id: node.id,
+          kind: effectiveChildKind,
           title: childTitle.trim(),
           body: childBody.trim(),
-          acceptance: childAcceptance.trim(),
-          size: childSize || undefined,
-          assigned_role: childRole.trim() || undefined,
+          ...(effectiveChildKind === "task"
+            ? {
+                acceptance: childAcceptance.trim(),
+                size: childSize || undefined,
+                assigned_role: childRole.trim() || undefined,
+              }
+            : {}),
         });
+        setChildKind("task");
         setChildTitle("");
         setChildBody("");
         setChildAcceptance("");
@@ -1175,6 +1526,7 @@ function NodeChildrenSection({
       childRole,
       childSize,
       childTitle,
+      effectiveChildKind,
       node.id,
       node.repo_name,
       onChanged,
@@ -1188,7 +1540,8 @@ function NodeChildrenSection({
         <div className="plan-modal__section-heading">
           <Icon name="git-branch" size={12} />
           <span>
-            Children · <span className="tabular">{node.children.length}</span>
+            {isCapability ? "Sub-capabilities & tasks" : "Children"} ·{" "}
+            <span className="tabular">{node.children.length}</span>
           </span>
         </div>
         <button
@@ -1203,66 +1556,87 @@ function NodeChildrenSection({
 
       {showAddChild ? (
         <form className="plan-entry-form" onSubmit={createChild}>
+          <NodeKindToggle
+            value={effectiveChildKind}
+            onChange={setChildKind}
+            disabled={disabled || busy}
+            capabilityDisabled={!isCapability}
+            label="Child kind"
+          />
           <label>
             Child title
             <input
               aria-label="Child title"
               value={childTitle}
               onChange={onChildTitleChange}
-              placeholder="Sub-node title"
+              placeholder={
+                effectiveChildKind === "capability"
+                  ? "Sub-capability name"
+                  : "Task title"
+              }
               maxLength={160}
               disabled={disabled || busy}
             />
           </label>
           <label>
-            Body (Markdown)
+            {effectiveChildKind === "capability"
+              ? "Living spec (Markdown)"
+              : "Body (Markdown)"}
             <textarea
               aria-label="Child body"
               value={childBody}
               onChange={onChildBodyChange}
               rows={2}
-              placeholder="Optional implementation notes"
+              placeholder={
+                effectiveChildKind === "capability"
+                  ? "Optional specification notes"
+                  : "Optional implementation notes"
+              }
               disabled={disabled || busy}
             />
           </label>
-          <label>
-            Acceptance criteria
-            <textarea
-              aria-label="Child acceptance"
-              value={childAcceptance}
-              onChange={onChildAcceptanceChange}
-              rows={2}
-              placeholder="Optional acceptance criteria"
-              disabled={disabled || busy}
-            />
-          </label>
-          <div className="plan-entry-form__row">
-            <label>
-              Size
-              <select
-                aria-label="Child size"
-                value={childSize}
-                onChange={onChildSizeChange}
-                disabled={disabled || busy}
-              >
-                {NODE_SIZES.map((item) => (
-                  <option key={item || "none"} value={item}>
-                    {item || "Unspecified"}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Assigned role
-              <input
-                aria-label="Child assigned role"
-                value={childRole}
-                onChange={onChildRoleChange}
-                placeholder="Optional role"
-                disabled={disabled || busy}
-              />
-            </label>
-          </div>
+          {effectiveChildKind === "task" ? (
+            <>
+              <label>
+                Acceptance criteria
+                <textarea
+                  aria-label="Child acceptance"
+                  value={childAcceptance}
+                  onChange={onChildAcceptanceChange}
+                  rows={2}
+                  placeholder="Optional acceptance criteria"
+                  disabled={disabled || busy}
+                />
+              </label>
+              <div className="plan-entry-form__row">
+                <label>
+                  Size
+                  <select
+                    aria-label="Child size"
+                    value={childSize}
+                    onChange={onChildSizeChange}
+                    disabled={disabled || busy}
+                  >
+                    {NODE_SIZES.map((item) => (
+                      <option key={item || "none"} value={item}>
+                        {item || "Unspecified"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Assigned role
+                  <input
+                    aria-label="Child assigned role"
+                    value={childRole}
+                    onChange={onChildRoleChange}
+                    placeholder="Optional role"
+                    disabled={disabled || busy}
+                  />
+                </label>
+              </div>
+            </>
+          ) : null}
           <div className="plan-modal__actions">
             <button
               type="submit"
@@ -1278,7 +1652,12 @@ function NodeChildrenSection({
         </form>
       ) : null}
 
-      {node.children.length === 0 ? (
+      {isCapability ? (
+        <CapabilityChildrenLists
+          childrenNodes={node.children}
+          onOpenNode={onOpenNode}
+        />
+      ) : node.children.length === 0 ? (
         <div className="plan-modal__muted">Leaf node (no child nodes yet).</div>
       ) : (
         <ul className="plan-child-list">
@@ -1288,6 +1667,102 @@ function NodeChildrenSection({
         </ul>
       )}
     </section>
+  );
+}
+
+function CapabilityChildrenLists({
+  childrenNodes,
+  onOpenNode,
+}: {
+  childrenNodes: PlanNodeSummary[];
+  onOpenNode: (id: string) => void;
+}) {
+  const subCapabilities = useMemo(
+    () => childrenNodes.filter((child) => child.kind === "capability"),
+    [childrenNodes],
+  );
+  const openTasks = useMemo(
+    () =>
+      childrenNodes.filter(
+        (child) =>
+          child.kind === "task" &&
+          child.state !== "done" &&
+          child.state !== "canceled",
+      ),
+    [childrenNodes],
+  );
+  const deliveredTasks = useMemo(
+    () =>
+      childrenNodes.filter(
+        (child) => child.kind === "task" && child.state === "done",
+      ),
+    [childrenNodes],
+  );
+  const canceledTasks = useMemo(
+    () =>
+      childrenNodes.filter(
+        (child) => child.kind === "task" && child.state === "canceled",
+      ),
+    [childrenNodes],
+  );
+
+  if (childrenNodes.length === 0) {
+    return (
+      <div className="plan-modal__muted">No sub-capabilities or tasks yet.</div>
+    );
+  }
+
+  return (
+    <>
+      {subCapabilities.length > 0 ? (
+        <>
+          <div className="plan-modal__subsection-label">
+            Sub-capabilities ·{" "}
+            <span className="tabular">{subCapabilities.length}</span>
+          </div>
+          <ul className="plan-child-list">
+            {subCapabilities.map((child) => (
+              <ChildRow key={child.id} child={child} onOpen={onOpenNode} />
+            ))}
+          </ul>
+        </>
+      ) : null}
+
+      <div className="plan-modal__subsection-label">
+        Open tasks · <span className="tabular">{openTasks.length}</span>
+      </div>
+      {openTasks.length === 0 ? (
+        <div className="plan-modal__muted">No open tasks.</div>
+      ) : (
+        <ul className="plan-child-list">
+          {openTasks.map((child) => (
+            <ChildRow key={child.id} child={child} onOpen={onOpenNode} />
+          ))}
+        </ul>
+      )}
+
+      {deliveredTasks.length > 0 ? (
+        <details className="plan-modal__delivered">
+          <summary>Delivered tasks ({deliveredTasks.length})</summary>
+          <ul className="plan-child-list">
+            {deliveredTasks.map((child) => (
+              <ChildRow key={child.id} child={child} onOpen={onOpenNode} />
+            ))}
+          </ul>
+        </details>
+      ) : null}
+
+      {canceledTasks.length > 0 ? (
+        <details className="plan-modal__delivered">
+          <summary>Canceled tasks ({canceledTasks.length})</summary>
+          <ul className="plan-child-list">
+            {canceledTasks.map((child) => (
+              <ChildRow key={child.id} child={child} onOpen={onOpenNode} />
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </>
   );
 }
 
@@ -1301,6 +1776,9 @@ function NodeCrumb({
   const open = useCallback(() => onOpen(ancestor.id), [ancestor.id, onOpen]);
   return (
     <button type="button" className="plan-modal__crumb" onClick={open}>
+      {ancestor.kind === "capability" ? (
+        <Icon name="layers" size={12} />
+      ) : null}
       {ancestor.title}
     </button>
   );
@@ -1325,6 +1803,11 @@ function DependencyRow({
   return (
     <li className="plan-dep-row">
       <button type="button" className="plan-dep-row__link" onClick={open}>
+        {dep.kind === "capability" ? (
+          <span className="plan-kind plan-kind--capability plan-kind--compact">
+            cap
+          </span>
+        ) : null}
         <span className={`plan-status plan-status--${dep.state}`}>
           {dep.state.replace("_", " ")}
         </span>
@@ -1353,6 +1836,11 @@ function DependentRow({
   return (
     <li className="plan-dep-row">
       <button type="button" className="plan-dep-row__link" onClick={open}>
+        {dep.kind === "capability" ? (
+          <span className="plan-kind plan-kind--capability plan-kind--compact">
+            cap
+          </span>
+        ) : null}
         <span className={`plan-status plan-status--${dep.state}`}>
           {dep.state.replace("_", " ")}
         </span>
@@ -1373,6 +1861,11 @@ function ChildRow({
   return (
     <li>
       <button type="button" className="plan-child-chip" onClick={open}>
+        {child.kind === "capability" ? (
+          <span className="plan-kind plan-kind--capability plan-kind--compact">
+            cap
+          </span>
+        ) : null}
         <span className={`plan-status plan-status--${child.state}`}>
           {child.state.replace("_", " ")}
         </span>
@@ -1400,6 +1893,7 @@ function ChildRow({
 function planRollupSignature(plan: PlanNodeSummary): string {
   return [
     plan.id,
+    plan.kind,
     plan.revision,
     plan.state,
     plan.done_leaves,

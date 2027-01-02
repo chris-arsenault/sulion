@@ -698,7 +698,12 @@ function planChip(plan: AppCurrentPlanView): { label: string; icon: IconName } {
     .join(" · ");
   return {
     label: `${trail}\n${details}`,
-    icon: isChild ? "git-branch" : "list-checks",
+    icon:
+      plan.kind === "capability"
+        ? "layers"
+        : isChild
+          ? "git-branch"
+          : "list-checks",
   };
 }
 
@@ -1100,7 +1105,10 @@ function PlanChip({
         onClick={open}
         aria-label={`Open plan ${plan.title}`}
       >
-        <Sigil icon="list-checks" size={12} />
+        <Sigil
+          icon={plan.kind === "capability" ? "layers" : "list-checks"}
+          size={12}
+        />
         <span className="tabular">
           {plan.done_leaves}/{plan.total_leaves}
         </span>

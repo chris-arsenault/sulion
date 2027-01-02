@@ -92,6 +92,11 @@ function InheritedAncestorGroup({
       aria-label={`Inherited from ${ancestor.title}`}
     >
       <div className="plan-node__inherited-head">
+        {ancestor.kind === "capability" ? (
+          <span className="plan-kind plan-kind--capability plan-kind--compact">
+            cap
+          </span>
+        ) : null}
         <button type="button" className="plan-modal__crumb" onClick={open}>
           {ancestor.title}
         </button>

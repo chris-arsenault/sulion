@@ -1,14 +1,27 @@
 use serde_json::Value;
 
 use crate::correlate::ControlRequest;
+use crate::plans::NodeKind;
 
 fn short_id(raw: &str) -> &str {
     raw.get(..8).unwrap_or(raw)
 }
 
+fn state_badge(node: &Value) -> String {
+    let state = node["state"].as_str().unwrap_or("?");
+    if node["kind"].as_str() == Some("capability") {
+        format!("cap:{state}")
+    } else {
+        state.to_string()
+    }
+}
+
 pub(super) fn plan_confirmation(request: &ControlRequest) -> Option<String> {
     let message = match request {
-        ControlRequest::PlanCreateNode { input } => format!("Created node '{}'", input.title),
+        ControlRequest::PlanCreateNode { input } => match input.kind {
+            NodeKind::Capability => format!("Created capability '{}'", input.title),
+            NodeKind::Task => format!("Created node '{}'", input.title),
+        },
         ControlRequest::PlanEditNode { input, .. } => match input.state {
             Some(state) => format!("Updated node (state={state})"),
             None => "Updated node".into(),
@@ -186,7 +199,7 @@ fn print_patch_result(data: &Value) {
             println!(
                 "  {} [{}] {} (rev {})",
                 short_id(node["id"].as_str().unwrap_or("")),
-                node["state"].as_str().unwrap_or("?"),
+                state_badge(node),
                 node["title"].as_str().unwrap_or(""),
                 node["revision"].as_i64().unwrap_or(1),
             );
@@ -276,7 +289,8 @@ fn print_tree_nodes(items: &[Value]) {
     for node in items {
         let depth = node["depth"].as_i64().unwrap_or_default().max(0) as usize;
         let is_leaf = node["is_leaf"].as_bool().unwrap_or(true);
-        let progress = if !is_leaf {
+        let is_cap = node["kind"].as_str() == Some("capability");
+        let progress = if !is_leaf || is_cap {
             let done = node["done_leaves"].as_i64().unwrap_or_default();
             let total = node["total_leaves"].as_i64().unwrap_or_default();
             let blocked = node["blocked_leaves"].as_i64().unwrap_or_default();
@@ -318,7 +332,7 @@ fn print_tree_nodes(items: &[Value]) {
             "{}{} [{}] {}{}{}{}{}{}",
             "  ".repeat(depth),
             short_id(node["id"].as_str().unwrap_or("")),
-            node["state"].as_str().unwrap_or("?"),
+            state_badge(node),
             node["title"].as_str().unwrap_or(""),
             size,
             role,
@@ -347,7 +361,7 @@ fn print_node_summaries(items: &[Value]) {
             "#{} {} [{}] {}{}{}",
             idx + 1,
             short_id(node["id"].as_str().unwrap_or("")),
-            node["state"].as_str().unwrap_or("?"),
+            state_badge(node),
             node["title"].as_str().unwrap_or(""),
             size,
             role,
@@ -450,7 +464,7 @@ fn print_node_header(node: &Value) {
     println!(
         "{} [{}] {} (rev {}{}{}{})",
         node["id"].as_str().unwrap_or(""),
-        node["state"].as_str().unwrap_or("?"),
+        state_badge(node),
         node["title"].as_str().unwrap_or(""),
         node["revision"].as_i64().unwrap_or(1),
         size,
@@ -542,7 +556,7 @@ fn print_node_relations(node: &Value) {
             println!(
                 "  {} [{}] {}",
                 short_id(dep["node_id"].as_str().unwrap_or("")),
-                dep["state"].as_str().unwrap_or("?"),
+                state_badge(dep),
                 dep["title"].as_str().unwrap_or("")
             );
         }
@@ -553,7 +567,7 @@ fn print_node_relations(node: &Value) {
             println!(
                 "  {} [{}] {}",
                 short_id(dep["node_id"].as_str().unwrap_or("")),
-                dep["state"].as_str().unwrap_or("?"),
+                state_badge(dep),
                 dep["title"].as_str().unwrap_or("")
             );
         }
@@ -577,7 +591,8 @@ fn print_node_children(node: &Value) {
     println!("\nChildren:");
     for child in children {
         let is_leaf = child["is_leaf"].as_bool().unwrap_or(true);
-        let progress = if !is_leaf {
+        let is_cap = child["kind"].as_str() == Some("capability");
+        let progress = if !is_leaf || is_cap {
             format!(
                 " ({}/{} done)",
                 child["done_leaves"].as_i64().unwrap_or_default(),
@@ -594,7 +609,7 @@ fn print_node_children(node: &Value) {
             "  {}. {} [{}] {}{}{}",
             child["position"].as_i64().unwrap_or_default(),
             short_id(child["id"].as_str().unwrap_or("")),
-            child["state"].as_str().unwrap_or("?"),
+            state_badge(child),
             child["title"].as_str().unwrap_or(""),
             role,
             progress,

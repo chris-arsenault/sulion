@@ -11,10 +11,52 @@ use crate::db::Pool;
 
 use super::diagrams::NodeDiagramView;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeKind {
+    Capability,
+    #[default]
+    Task,
+}
+
+impl NodeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Capability => "capability",
+            Self::Task => "task",
+        }
+    }
+
+    pub fn parse(raw: &str) -> anyhow::Result<Self> {
+        match raw.trim() {
+            "capability" => Ok(Self::Capability),
+            "task" => Ok(Self::Task),
+            other => {
+                anyhow::bail!("invalid node kind '{other}'; expected one of: capability, task")
+            }
+        }
+    }
+}
+
+impl fmt::Display for NodeKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for NodeKind {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeState {
     Draft,
+    Active,
     Ready,
     InProgress,
     Blocked,
@@ -26,6 +68,7 @@ impl NodeState {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Draft => "draft",
+            Self::Active => "active",
             Self::Ready => "ready",
             Self::InProgress => "in_progress",
             Self::Blocked => "blocked",
@@ -37,19 +80,42 @@ impl NodeState {
     pub fn parse(raw: &str) -> anyhow::Result<Self> {
         match raw.trim() {
             "draft" => Ok(Self::Draft),
+            "active" => Ok(Self::Active),
             "ready" => Ok(Self::Ready),
             "in_progress" => Ok(Self::InProgress),
             "blocked" => Ok(Self::Blocked),
             "done" => Ok(Self::Done),
             "canceled" => Ok(Self::Canceled),
             other => anyhow::bail!(
-                "invalid node state '{other}'; expected one of: draft, ready, in_progress, blocked, done, canceled"
+                "invalid node state '{other}'; expected one of: draft, active, ready, in_progress, blocked, done, canceled"
             ),
         }
     }
 
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Done | Self::Canceled)
+    }
+
+    pub fn valid_for(self, kind: NodeKind) -> bool {
+        match kind {
+            NodeKind::Capability => matches!(self, Self::Draft | Self::Active | Self::Canceled),
+            NodeKind::Task => matches!(
+                self,
+                Self::Draft
+                    | Self::Ready
+                    | Self::InProgress
+                    | Self::Blocked
+                    | Self::Done
+                    | Self::Canceled
+            ),
+        }
+    }
+
+    pub fn allowed_for(kind: NodeKind) -> &'static str {
+        match kind {
+            NodeKind::Capability => "draft, active, canceled",
+            NodeKind::Task => "draft, ready, in_progress, blocked, done, canceled",
+        }
     }
 }
 
@@ -268,6 +334,8 @@ pub struct CreateNodeInput {
     pub repo_name: String,
     #[serde(default)]
     pub parent_id: Option<Uuid>,
+    #[serde(default)]
+    pub kind: NodeKind,
     pub title: String,
     #[serde(default)]
     pub body: String,
@@ -287,6 +355,8 @@ pub struct CreateNodeInput {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EditNodeInput {
+    #[serde(default)]
+    pub kind: Option<NodeKind>,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -388,6 +458,8 @@ pub enum PatchOperation {
         /// Reference a `temp_id` created earlier in this patch as parent.
         #[serde(default)]
         parent_ref: Option<String>,
+        #[serde(default)]
+        kind: NodeKind,
         title: String,
         #[serde(default)]
         body: String,
@@ -492,6 +564,7 @@ pub struct PlanNodeSummary {
     pub repo_name: String,
     pub parent_id: Option<Uuid>,
     pub position: i32,
+    pub kind: NodeKind,
     pub title: String,
     pub state: NodeState,
     pub size: Option<String>,
@@ -516,6 +589,7 @@ pub struct PlanTreeNode {
     pub position: i32,
     pub id: Uuid,
     pub repo_name: String,
+    pub kind: NodeKind,
     pub title: String,
     pub state: NodeState,
     pub size: Option<String>,
@@ -534,7 +608,10 @@ pub struct PlanTreeNode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanAncestor {
     pub id: Uuid,
+    pub kind: NodeKind,
     pub title: String,
+    #[serde(default)]
+    pub body: String,
     pub state: NodeState,
     pub depth: i32,
     pub revision: i64,
@@ -564,6 +641,7 @@ pub struct PlanEntryView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlanDependencyView {
     pub node_id: Uuid,
+    pub kind: NodeKind,
     pub title: String,
     pub state: NodeState,
 }
@@ -623,6 +701,7 @@ pub struct PlanNodeView {
     pub root_id: Uuid,
     pub depth: i32,
     pub position: i32,
+    pub kind: NodeKind,
     pub title: String,
     pub body: String,
     pub acceptance: String,

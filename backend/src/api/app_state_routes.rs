@@ -232,6 +232,7 @@ struct AppCurrentPlanView {
     node_id: Uuid,
     root_id: Uuid,
     root_title: String,
+    kind: crate::plans::NodeKind,
     title: String,
     state: String,
     revision: i64,
@@ -305,6 +306,7 @@ struct AppSessionRow {
     plan_node_id: Option<Uuid>,
     plan_root_id: Option<Uuid>,
     plan_root_title: Option<String>,
+    plan_kind: Option<String>,
     plan_title: Option<String>,
     plan_state: Option<String>,
     plan_revision: Option<i64>,
@@ -506,6 +508,11 @@ impl AppSessionRow {
     fn current_plan_view(&self) -> Option<AppCurrentPlanView> {
         let node_id = self.plan_node_id?;
         let title = self.plan_title.clone()?;
+        let kind = self
+            .plan_kind
+            .as_deref()
+            .and_then(|raw| crate::plans::NodeKind::parse(raw).ok())
+            .unwrap_or_default();
         Some(AppCurrentPlanView {
             node_id,
             root_id: self.plan_root_id.unwrap_or(node_id),
@@ -513,6 +520,7 @@ impl AppSessionRow {
                 .plan_root_title
                 .clone()
                 .unwrap_or_else(|| title.clone()),
+            kind,
             title,
             state: self.plan_state.clone()?,
             revision: self.plan_revision?,
@@ -637,7 +645,8 @@ SELECT ps.id, ps.repo, ps.working_dir, ps.state, ps.created_at, ps.ended_at, ps.
        sas.state AS activity_state, sas.summary AS activity_summary, sas.reason AS activity_reason, \
        sas.source AS activity_source, sas.confidence AS activity_confidence, sas.updated_at AS activity_updated_at, \
        plan_node.id AS plan_node_id, COALESCE(plan_root.root_id, plan_node.id) AS plan_root_id, \
-       COALESCE(plan_root.root_title, plan_node.title) AS plan_root_title, plan_node.title AS plan_title, \
+       COALESCE(plan_root.root_title, plan_node.title) AS plan_root_title, plan_node.kind AS plan_kind, \
+       plan_node.title AS plan_title, \
        plan_node.state AS plan_state, plan_node.revision AS plan_revision, pa.claimed AS plan_claimed, \
        COALESCE(plan_stats.total_leaves, 0)::INT AS plan_total_leaves, \
        COALESCE(plan_stats.done_leaves, 0)::INT AS plan_done_leaves, \
@@ -681,14 +690,15 @@ SELECT ps.id, ps.repo, ps.working_dir, ps.state, ps.created_at, ps.ended_at, ps.
   ) plan_root ON plan_node.id IS NOT NULL \
   LEFT JOIN LATERAL ( \
       WITH RECURSIVE sub AS ( \
-          SELECT id, state, ARRAY[id] AS path FROM visible_plan_nodes('personal') WHERE id = plan_node.id \
+          SELECT id, kind, state, ARRAY[id] AS path FROM visible_plan_nodes('personal') WHERE id = plan_node.id \
           UNION ALL \
-          SELECT c.id, c.state, s.path || c.id \
+          SELECT c.id, c.kind, c.state, s.path || c.id \
             FROM sub s JOIN visible_plan_nodes('personal') c ON c.parent_id = s.id \
            WHERE c.state <> 'canceled' AND NOT (c.id = ANY(s.path)) \
       ), leaves AS ( \
           SELECT s.id, s.state FROM sub s \
-           WHERE s.state <> 'canceled' \
+           WHERE s.kind = 'task' \
+             AND s.state <> 'canceled' \
              AND NOT EXISTS (SELECT 1 FROM visible_plan_nodes('personal') ch WHERE ch.parent_id = s.id AND ch.state <> 'canceled') \
       ) \
       SELECT (SELECT COUNT(*)::INT FROM leaves) AS total_leaves, \
@@ -817,83 +827,4 @@ fn repo_git_summary(row: &RepoStateRow) -> ApiResult<RepoGitSummary> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use tokio::sync::Notify;
-
-    use super::*;
-
-    #[tokio::test]
-    async fn coalesced_snapshot_runs_one_build_for_concurrent_callers() {
-        let cache = Arc::new(CoalescedSnapshot::new());
-        let builds = Arc::new(AtomicUsize::new(0));
-        let started = Arc::new(Notify::new());
-        let release = Arc::new(Notify::new());
-
-        let first = {
-            let cache = cache.clone();
-            let builds = builds.clone();
-            let started = started.clone();
-            let release = release.clone();
-            tokio::spawn(async move {
-                cache
-                    .get_or_try_init(|| async move {
-                        builds.fetch_add(1, Ordering::SeqCst);
-                        started.notify_one();
-                        release.notified().await;
-                        Ok::<_, ()>(42)
-                    })
-                    .await
-            })
-        };
-
-        started.notified().await;
-
-        let second = {
-            let cache = cache.clone();
-            let builds = builds.clone();
-            tokio::spawn(async move {
-                cache
-                    .get_or_try_init(|| async move {
-                        builds.fetch_add(1, Ordering::SeqCst);
-                        Ok::<_, ()>(99)
-                    })
-                    .await
-            })
-        };
-
-        tokio::task::yield_now().await;
-        assert_eq!(builds.load(Ordering::SeqCst), 1);
-
-        release.notify_one();
-        assert_eq!(
-            first
-                .await
-                .expect("first caller task")
-                .expect("first value"),
-            42
-        );
-        assert_eq!(
-            second
-                .await
-                .expect("second caller task")
-                .expect("second value"),
-            42
-        );
-        assert_eq!(builds.load(Ordering::SeqCst), 1);
-    }
-
-    /// The reason this is not a time-based cache: a caller that arrives after a
-    /// build finished may have changed something in between, so it rebuilds.
-    #[tokio::test]
-    async fn a_caller_arriving_after_a_build_never_gets_that_build() {
-        let cache = CoalescedSnapshot::new();
-        let builds = AtomicUsize::new(0);
-        let mut build = || async { Ok::<_, ()>(builds.fetch_add(1, Ordering::SeqCst) + 1) };
-
-        assert_eq!(cache.get_or_try_init(&mut build).await, Ok(1));
-        assert_eq!(cache.get_or_try_init(&mut build).await, Ok(2));
-        assert_eq!(builds.load(Ordering::SeqCst), 2);
-    }
-}
+mod tests;

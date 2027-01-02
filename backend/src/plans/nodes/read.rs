@@ -6,8 +6,8 @@ use uuid::Uuid;
 use super::queries::{compute_rollups, load_active_workers, load_ready_leaf_ids, load_tree_raw};
 use crate::db::Pool;
 use crate::plans::model::{
-    EntryKind, NodeState, PlanAncestor, PlanAttachmentView, PlanNodeSummary, PlanNodeView,
-    PlanWorktreeView,
+    EntryKind, NodeKind, NodeState, PlanAncestor, PlanAttachmentView, PlanNodeSummary,
+    PlanNodeView, PlanWorktreeView,
 };
 use crate::plans::{
     dependencies, diagrams, entries, evidence, read_snapshot, NodeRow, NODE_COLUMNS,
@@ -16,7 +16,9 @@ use crate::plans::{
 #[derive(sqlx::FromRow)]
 struct AncestorRow {
     id: Uuid,
+    kind: String,
     title: String,
+    body: String,
     state: String,
     depth: i32,
     revision: i64,
@@ -70,6 +72,7 @@ pub(crate) async fn read_node_in_tx(
     let children = load_direct_child_summaries(&mut *tx, &row.repo_name, node_id).await?;
     let is_leaf = !children.iter().any(|c| c.state != NodeState::Canceled);
 
+    let kind = NodeKind::parse(&row.kind)?;
     let state = NodeState::parse(&row.state)?;
     let has_active_claim = active_attachments.iter().any(|a| a.claimed);
     let all_deps_done = deps.iter().all(|d| d.state == NodeState::Done);
@@ -89,7 +92,8 @@ pub(crate) async fn read_node_in_tx(
     });
     let has_canceled_ancestor = ancestors.iter().any(|a| a.state == NodeState::Canceled);
 
-    let dispatchable = is_leaf
+    let dispatchable = kind == NodeKind::Task
+        && is_leaf
         && state == NodeState::Ready
         && !has_active_claim
         && all_deps_done
@@ -104,6 +108,7 @@ pub(crate) async fn read_node_in_tx(
         root_id,
         depth,
         position: row.position,
+        kind,
         title: row.title,
         body: row.body,
         acceptance: row.acceptance,
@@ -139,15 +144,15 @@ pub(super) async fn load_ancestors(
 ) -> anyhow::Result<Vec<PlanAncestor>> {
     let rows: Vec<AncestorRow> = sqlx::query_as(
         "WITH RECURSIVE chain AS ( \
-             SELECT id, parent_id, title, state, revision, 0 AS steps_up, ARRAY[id] AS path \
+             SELECT id, parent_id, kind, title, body, state, revision, 0 AS steps_up, ARRAY[id] AS path \
                FROM visible_plan_nodes($2) WHERE id = $1 \
              UNION ALL \
-             SELECT p.id, p.parent_id, p.title, p.state, p.revision, c.steps_up + 1, c.path || p.id \
+             SELECT p.id, p.parent_id, p.kind, p.title, p.body, p.state, p.revision, c.steps_up + 1, c.path || p.id \
                FROM visible_plan_nodes($2) p \
                JOIN chain c ON p.id = c.parent_id \
               WHERE NOT (p.id = ANY(c.path)) \
          ) \
-         SELECT id, title, state, \
+         SELECT id, kind, title, body, state, \
                 (MAX(steps_up) OVER () - steps_up)::INT AS depth, \
                 revision \
            FROM chain \
@@ -174,7 +179,9 @@ pub(super) async fn load_ancestors(
         .map(|row| {
             Ok(PlanAncestor {
                 id: row.id,
+                kind: NodeKind::parse(&row.kind)?,
                 title: row.title,
+                body: row.body,
                 state: NodeState::parse(&row.state)?,
                 depth: row.depth,
                 revision: row.revision,
@@ -249,6 +256,7 @@ async fn load_direct_child_summaries(
             repo_name: row.repo_name.clone(),
             parent_id: row.parent_id,
             position: row.position,
+            kind: NodeKind::parse(&row.kind)?,
             title: row.title.clone(),
             state: NodeState::parse(&row.state)?,
             size: row.size.clone(),

@@ -483,6 +483,7 @@ fn is_value_option(arg: &str) -> bool {
             | "--superseded-by"
             | "--answer"
             | "--title"
+            | "--kind"
             | "--body"
             | "--acceptance"
             | "--state"

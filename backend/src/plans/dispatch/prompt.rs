@@ -1,8 +1,16 @@
-use crate::plans::model::{EntryKind, NodeState, PlanEntryView, PlanNodeView};
+use crate::plans::model::{EntryKind, NodeKind, NodeState, PlanEntryView, PlanNodeView};
+
+const MAX_CAPABILITY_BODY_CHARS: usize = 1_200;
 
 pub(super) fn ensure_dispatchable(node: &PlanNodeView) -> anyhow::Result<()> {
     if node.dispatchable {
         return Ok(());
+    }
+    if node.kind == NodeKind::Capability {
+        anyhow::bail!(
+            "cannot dispatch node {}: capability nodes cannot be dispatched; create a task slice under it",
+            node.id
+        );
     }
     if !node.is_leaf {
         anyhow::bail!(
@@ -96,7 +104,10 @@ pub(super) fn build_worker_instructions(node: &PlanNodeView, extra: Option<&str>
     parts.join("\n\n")
 }
 
-pub(super) fn build_worker_assignment(node: &PlanNodeView) -> String {
+pub(super) fn build_worker_assignment(
+    node: &PlanNodeView,
+    delivered_siblings: &[String],
+) -> String {
     let mut out = String::new();
     out.push_str(&format!("# Plan Task: {}\n\n", node.title));
     out.push_str(&format!("- **Node ID:** `{}`\n", node.id));
@@ -109,6 +120,7 @@ pub(super) fn build_worker_assignment(node: &PlanNodeView) -> String {
     }
 
     append_ancestors_and_inherited(&mut out, node);
+    append_delivered_siblings(&mut out, delivered_siblings);
 
     if !node.body.trim().is_empty() {
         out.push_str("\n## Description\n");
@@ -125,12 +137,23 @@ pub(super) fn build_worker_assignment(node: &PlanNodeView) -> String {
     append_own_entries(&mut out, node);
     append_basis_deps_evidence(&mut out, node);
 
+    let under_capability = node
+        .ancestors
+        .iter()
+        .any(|anc| anc.kind == NodeKind::Capability);
     out.push_str("\n## Reporting & Completion Protocol\n");
     out.push_str(&format!(
         "1. Record verification results and key findings with:\n   \
          `sulion plan evidence {} \"<observation>\" --ref \"<test/commit/file>\"`\n",
         node.id
     ));
+    if under_capability {
+        out.push_str(
+            "   Include any changes to this capability's behavior, APIs, or contracts in your \
+             evidence / final summary so the Chief of Staff can keep the parent capability's body \
+             up to date.\n",
+        );
+    }
     out.push_str(&format!(
         "2. Commit all your changes cleanly on your isolated git worktree branch. \
          Do **NOT** merge into `main` or switch branches yourself; leave a clean `git status` for integration.\n\
@@ -140,6 +163,17 @@ pub(super) fn build_worker_assignment(node: &PlanNodeView) -> String {
         node.id, node.id
     ));
     out
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    let mut chars = trimmed.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
 }
 
 fn entry_meta(entry: &PlanEntryView) -> String {
@@ -159,7 +193,31 @@ fn append_ancestors_and_inherited(out: &mut String, node: &PlanNodeView) {
     }
     out.push_str("\n## Plan Hierarchy (Root → Parent)\n");
     for anc in &node.ancestors {
-        out.push_str(&format!("- {} (`{}` — {})\n", anc.title, anc.id, anc.state));
+        let prefix = if anc.kind == NodeKind::Capability {
+            "[capability] "
+        } else {
+            ""
+        };
+        out.push_str(&format!(
+            "- {prefix}{} (`{}` — {})\n",
+            anc.title, anc.id, anc.state
+        ));
+    }
+
+    let cap_contexts: Vec<_> = node
+        .ancestors
+        .iter()
+        .filter(|anc| anc.kind == NodeKind::Capability && !anc.body.trim().is_empty())
+        .collect();
+    if !cap_contexts.is_empty() {
+        out.push_str("\n## Capability Context\n");
+        for anc in cap_contexts {
+            out.push_str(&format!(
+                "\n### {}\n{}\n",
+                anc.title,
+                truncate_chars(&anc.body, MAX_CAPABILITY_BODY_CHARS)
+            ));
+        }
     }
 
     let mut inherited_lines = Vec::new();
@@ -183,6 +241,16 @@ fn append_ancestors_and_inherited(out: &mut String, node: &PlanNodeView) {
             out.push_str(&line);
             out.push('\n');
         }
+    }
+}
+
+fn append_delivered_siblings(out: &mut String, delivered_siblings: &[String]) {
+    if delivered_siblings.is_empty() {
+        return;
+    }
+    out.push_str("\n## Existing delivered work in this capability\n");
+    for title in delivered_siblings {
+        out.push_str(&format!("- {title}\n"));
     }
 }
 
@@ -266,6 +334,7 @@ mod tests {
             root_id,
             depth: 1,
             position: 1,
+            kind: NodeKind::Task,
             title: "Implement worker dispatch".to_string(),
             body: "Wire up isolated worktree launches.".to_string(),
             acceptance: "All tests pass cleanly.".to_string(),
@@ -284,7 +353,9 @@ mod tests {
             updated_at: now,
             ancestors: vec![PlanAncestor {
                 id: root_id,
+                kind: NodeKind::Task,
                 title: "Unified Plan Tree".to_string(),
+                body: String::new(),
                 state: NodeState::InProgress,
                 depth: 0,
                 revision: 2,
@@ -331,7 +402,7 @@ mod tests {
     #[test]
     fn assignment_prompt_includes_hierarchy_boundaries_acceptance_and_git_protocol() {
         let node = sample_node(true);
-        let prompt = build_worker_assignment(&node);
+        let prompt = build_worker_assignment(&node, &[]);
         assert!(prompt.contains("Implement worker dispatch"));
         assert!(prompt.contains("Unified Plan Tree"));
         assert!(prompt.contains("Never mutate main checkout directly"));
@@ -342,7 +413,35 @@ mod tests {
     }
 
     #[test]
+    fn assignment_prompt_includes_capability_context_delivered_siblings_and_contract_reminder() {
+        let mut node = sample_node(true);
+        node.ancestors[0].kind = NodeKind::Capability;
+        node.ancestors[0].state = NodeState::Active;
+        node.ancestors[0].title = "Distance Drawing".to_string();
+        node.ancestors[0].body = "Renders range rings and unit-aware distance labels.".to_string();
+        let delivered = vec![
+            "Add ruler overlay primitive".to_string(),
+            "Support imperial/metric units".to_string(),
+        ];
+        let prompt = build_worker_assignment(&node, &delivered);
+        assert!(prompt.contains("[capability] Distance Drawing"));
+        assert!(prompt.contains("## Capability Context"));
+        assert!(prompt.contains("Renders range rings and unit-aware distance labels."));
+        assert!(prompt.contains("## Existing delivered work in this capability"));
+        assert!(prompt.contains("- Add ruler overlay primitive"));
+        assert!(prompt.contains("- Support imperial/metric units"));
+        assert!(prompt.contains("keep the parent capability's body up to date"));
+    }
+
+    #[test]
     fn ensure_dispatchable_explains_exact_reason() {
+        let mut node = sample_node(false);
+        node.kind = NodeKind::Capability;
+        assert!(ensure_dispatchable(&node)
+            .unwrap_err()
+            .to_string()
+            .contains("capability nodes cannot be dispatched"));
+
         let mut node = sample_node(false);
         node.is_leaf = false;
         assert!(ensure_dispatchable(&node)
@@ -360,6 +459,7 @@ mod tests {
         let mut node = sample_node(false);
         node.dependencies.push(PlanDependencyView {
             node_id: Uuid::new_v4(),
+            kind: NodeKind::Task,
             title: "Schema migration".to_string(),
             state: NodeState::InProgress,
         });

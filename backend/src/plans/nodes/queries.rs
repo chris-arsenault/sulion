@@ -8,7 +8,8 @@ use super::read::load_ancestors;
 use crate::db::Pool;
 use crate::plans::entries;
 use crate::plans::model::{
-    ActiveWorkerSummary, NodeState, OpenQuestionView, PlanEventView, PlanNodeSummary, PlanTreeNode,
+    ActiveWorkerSummary, NodeKind, NodeState, OpenQuestionView, PlanEventView, PlanNodeSummary,
+    PlanTreeNode,
 };
 use crate::plans::read_snapshot;
 
@@ -20,6 +21,7 @@ pub(super) struct TreeRawRow {
     pub root_id: Uuid,
     pub depth: i32,
     pub position: i32,
+    pub kind: String,
     pub title: String,
     pub state: String,
     pub size: Option<String>,
@@ -94,6 +96,7 @@ pub async fn list_roots(
             repo_name: row.repo_name.clone(),
             parent_id: row.parent_id,
             position: row.position,
+            kind: NodeKind::parse(&row.kind)?,
             title: row.title.clone(),
             state,
             size: row.size.clone(),
@@ -137,15 +140,32 @@ pub async fn tree(
     let computed = compute_rollups(&rows, &ready_set)?;
 
     // Determine which nodes to hide when !include_closed:
+    // - always show non-canceled capability nodes (even when done_leaves == total_leaves)
     // - always hide canceled nodes (and their descendants)
     // - when listing whole repo (root_id.is_none()), hide terminal roots (and their subtrees)
+    // - hide done task nodes whose direct parent is a capability
     let mut hidden_ids: HashSet<Uuid> = HashSet::new();
     if !include_closed {
+        let kind_by_id: HashMap<Uuid, NodeKind> = rows
+            .iter()
+            .map(|r| Ok((r.id, NodeKind::parse(&r.kind)?)))
+            .collect::<anyhow::Result<_>>()?;
         for row in &rows {
             let state = NodeState::parse(&row.state)?;
+            let kind = kind_by_id[&row.id];
             let parent_hidden = row.parent_id.is_some_and(|pid| hidden_ids.contains(&pid));
             let hide_root = root_id.is_none() && row.parent_id.is_none() && state.is_terminal();
-            if parent_hidden || state == NodeState::Canceled || hide_root {
+            let hide_done_task_under_cap = kind == NodeKind::Task
+                && state == NodeState::Done
+                && row
+                    .parent_id
+                    .and_then(|pid| kind_by_id.get(&pid))
+                    .is_some_and(|&parent_kind| parent_kind == NodeKind::Capability);
+            if parent_hidden
+                || state == NodeState::Canceled
+                || hide_root
+                || hide_done_task_under_cap
+            {
                 hidden_ids.insert(row.id);
             }
         }
@@ -164,6 +184,7 @@ pub async fn tree(
             position: row.position,
             id: row.id,
             repo_name: row.repo_name.clone(),
+            kind: NodeKind::parse(&row.kind)?,
             title: row.title.clone(),
             state: NodeState::parse(&row.state)?,
             size: row.size.clone(),
@@ -212,6 +233,7 @@ pub async fn ready_nodes(
             repo_name: row.repo_name,
             parent_id: row.parent_id,
             position: row.position,
+            kind: NodeKind::parse(&row.kind)?,
             title: row.title,
             state: NodeState::parse(&row.state)?,
             size: row.size,
@@ -541,10 +563,11 @@ pub(super) fn compute_rollups(
     // computes every child before its parent.
     for idx in (0..rows.len()).rev() {
         let state = NodeState::parse(&rows[idx].state)?;
+        let kind = NodeKind::parse(&rows[idx].kind)?;
         let is_leaf = !has_active_child[idx];
         rollups[idx].is_leaf = is_leaf;
         if is_leaf {
-            if state != NodeState::Canceled {
+            if kind == NodeKind::Task && state != NodeState::Canceled {
                 rollups[idx].total_leaves = 1;
                 rollups[idx].done_leaves = i32::from(state == NodeState::Done);
                 rollups[idx].blocked_leaves = i32::from(state == NodeState::Blocked);
@@ -583,7 +606,7 @@ pub(super) async fn load_tree_raw(
     Ok(sqlx::query_as(
         "WITH RECURSIVE tree AS ( \
              SELECT n.id, n.repo_name, n.parent_id, n.id AS root_id, \
-                    0::INT AS depth, n.position, n.title, n.state, n.size, \
+                    0::INT AS depth, n.position, n.kind, n.title, n.state, n.size, \
                     n.assigned_role, n.revision, n.updated_at, \
                     ARRAY[n.position] AS sort_path, \
                     ARRAY[n.id] AS id_path \
@@ -596,7 +619,7 @@ pub(super) async fn load_tree_raw(
                 ) \
              UNION ALL \
              SELECT c.id, c.repo_name, c.parent_id, t.root_id, \
-                    t.depth + 1, c.position, c.title, c.state, c.size, \
+                    t.depth + 1, c.position, c.kind, c.title, c.state, c.size, \
                     c.assigned_role, c.revision, c.updated_at, \
                     t.sort_path || c.position, \
                     t.id_path || c.id \
@@ -605,7 +628,7 @@ pub(super) async fn load_tree_raw(
               WHERE NOT (c.id = ANY(t.id_path)) \
          ) \
          SELECT t.id, t.repo_name, t.parent_id, t.root_id, t.depth, t.position, \
-                t.title, t.state, t.size, t.assigned_role, t.revision, t.updated_at, \
+                t.kind, t.title, t.state, t.size, t.assigned_role, t.revision, t.updated_at, \
                 COALESCE(q.cnt, 0)::INT AS open_questions, \
                 COALESCE(d.cnt, 0)::INT AS dependency_count, \
                 COALESCE(a.pty_ids, ARRAY[]::UUID[]) AS attached_pty_ids \
@@ -653,7 +676,7 @@ pub(super) async fn load_ready_leaf_ids(
 ) -> anyhow::Result<HashSet<Uuid>> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "WITH RECURSIVE scope_nodes AS ( \
-             SELECT n.id, n.parent_id, n.state, ARRAY[n.id] AS id_path \
+             SELECT n.id, n.parent_id, n.kind, n.state, ARRAY[n.id] AS id_path \
                FROM visible_plan_nodes($3) n \
               WHERE ($1::text IS NULL OR n.repo_name = $1) \
                 AND ( \
@@ -662,7 +685,7 @@ pub(super) async fn load_ready_leaf_ids(
                     OR ($2::uuid IS NOT NULL AND n.id = $2) \
                 ) \
              UNION ALL \
-             SELECT c.id, c.parent_id, c.state, s.id_path || c.id \
+             SELECT c.id, c.parent_id, c.kind, c.state, s.id_path || c.id \
                FROM visible_plan_nodes($3) c \
                JOIN scope_nodes s ON c.parent_id = s.id \
               WHERE NOT (c.id = ANY(s.id_path)) \
@@ -670,7 +693,7 @@ pub(super) async fn load_ready_leaf_ids(
          ancestors AS ( \
              SELECT n.id AS node_id, n.id AS anc_id, n.parent_id, ARRAY[n.id] AS path \
                FROM scope_nodes n \
-              WHERE n.state = 'ready' \
+              WHERE n.kind = 'task' AND n.state = 'ready' \
              UNION ALL \
              SELECT a.node_id, p.id AS anc_id, p.parent_id, a.path || p.id \
                FROM ancestors a \
@@ -679,7 +702,8 @@ pub(super) async fn load_ready_leaf_ids(
          ) \
          SELECT n.id \
            FROM scope_nodes n \
-          WHERE n.state = 'ready' \
+          WHERE n.kind = 'task' \
+            AND n.state = 'ready' \
             AND NOT EXISTS ( \
                 SELECT 1 FROM plan_nodes c \
                  WHERE c.parent_id = n.id AND c.state <> 'canceled' \

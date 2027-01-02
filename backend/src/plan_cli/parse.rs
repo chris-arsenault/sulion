@@ -7,8 +7,8 @@ use crate::activity::ActivityState;
 use crate::correlate::ControlRequest;
 use crate::plans::{
     BoundaryAttribution, CreateEntryInput, CreateNodeInput, DispatchAgent, DispatchNodeInput,
-    EditEntryInput, EditNodeInput, EntryKind, IntegrateNodeInput, MoveNodeInput, NodeState,
-    PlanPatchInput, RecordEvidenceInput,
+    EditEntryInput, EditNodeInput, EntryKind, IntegrateNodeInput, MoveNodeInput, NodeKind,
+    NodeState, PlanPatchInput, RecordEvidenceInput,
 };
 
 pub(super) fn parse_activity_request(
@@ -130,6 +130,10 @@ pub(crate) fn parse_plan_request(
 
 fn parse_add_request(args: &mut Vec<String>) -> anyhow::Result<ControlRequest> {
     let parent_id = take_uuid_option(args, "--under")?;
+    let kind = take_option(args, "--kind")?
+        .map(|raw| NodeKind::parse(&raw))
+        .transpose()?
+        .unwrap_or_default();
     let state = take_option(args, "--state")?
         .map(|raw| NodeState::parse(&raw))
         .transpose()?;
@@ -147,6 +151,7 @@ fn parse_add_request(args: &mut Vec<String>) -> anyhow::Result<ControlRequest> {
         input: CreateNodeInput {
             repo_name: String::new(),
             parent_id,
+            kind,
             title,
             body,
             acceptance,
@@ -161,6 +166,9 @@ fn parse_add_request(args: &mut Vec<String>) -> anyhow::Result<ControlRequest> {
 
 fn parse_edit_request(args: &mut Vec<String>) -> anyhow::Result<ControlRequest> {
     let node_id = take_uuid_option(args, "--node")?;
+    let kind = take_option(args, "--kind")?
+        .map(|raw| NodeKind::parse(&raw))
+        .transpose()?;
     let title = take_option(args, "--title")?;
     let body = take_option(args, "--body")?;
     let acceptance = take_option(args, "--acceptance")?;
@@ -188,6 +196,7 @@ fn parse_edit_request(args: &mut Vec<String>) -> anyhow::Result<ControlRequest> 
     Ok(ControlRequest::PlanEditNode {
         node_id,
         input: EditNodeInput {
+            kind,
             title,
             body,
             acceptance,

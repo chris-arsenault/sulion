@@ -2,13 +2,14 @@ use serde_json::json;
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::model::{NodeState, PlanActor, PlanDependencyView, PlanNodeView};
+use super::model::{NodeKind, NodeState, PlanActor, PlanDependencyView, PlanNodeView};
 use super::{bump_node_revision, insert_event, lock_visible_node, nodes, validate_actor};
 use crate::db::Pool;
 
 #[derive(sqlx::FromRow)]
 struct DependencyRow {
     node_id: Uuid,
+    kind: String,
     title: String,
     state: String,
 }
@@ -153,7 +154,7 @@ pub(crate) async fn load_dependencies(
     node_id: Uuid,
 ) -> anyhow::Result<Vec<PlanDependencyView>> {
     let rows: Vec<DependencyRow> = sqlx::query_as(
-        "SELECT dep.id AS node_id, dep.title, dep.state \
+        "SELECT dep.id AS node_id, dep.kind, dep.title, dep.state \
            FROM plan_dependencies d \
            JOIN visible_plan_nodes($2) dep ON dep.id = d.depends_on_id \
           WHERE d.node_id = $1 \
@@ -167,6 +168,7 @@ pub(crate) async fn load_dependencies(
         .map(|r| {
             Ok(PlanDependencyView {
                 node_id: r.node_id,
+                kind: NodeKind::parse(&r.kind)?,
                 title: r.title,
                 state: NodeState::parse(&r.state)?,
             })
@@ -179,7 +181,7 @@ pub(crate) async fn load_dependents(
     node_id: Uuid,
 ) -> anyhow::Result<Vec<PlanDependencyView>> {
     let rows: Vec<DependencyRow> = sqlx::query_as(
-        "SELECT src.id AS node_id, src.title, src.state \
+        "SELECT src.id AS node_id, src.kind, src.title, src.state \
            FROM plan_dependencies d \
            JOIN visible_plan_nodes($2) src ON src.id = d.node_id \
           WHERE d.depends_on_id = $1 \
@@ -193,6 +195,7 @@ pub(crate) async fn load_dependents(
         .map(|r| {
             Ok(PlanDependencyView {
                 node_id: r.node_id,
+                kind: NodeKind::parse(&r.kind)?,
                 title: r.title,
                 state: NodeState::parse(&r.state)?,
             })

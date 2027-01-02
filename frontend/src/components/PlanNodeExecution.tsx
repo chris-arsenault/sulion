@@ -83,10 +83,12 @@ export function PlanNodeExecution({
       }) ?? null,
     [activeAttachments, sessions],
   );
-  const workerPtyId =
-    liveActiveWorker?.pty_id ?? liveClaimedAttachment?.pty_session_id ?? null;
+  const isCapability = node.kind === "capability";
+  const workerPtyId = isCapability
+    ? null
+    : (liveActiveWorker?.pty_id ?? liveClaimedAttachment?.pty_session_id ?? null);
   const hasLiveWorker = Boolean(workerPtyId);
-  const canIntegrate = Boolean(node.worktree) && !hasLiveWorker;
+  const canIntegrate = !isCapability && Boolean(node.worktree) && !hasLiveWorker;
 
   const onAttachPtyChange = useCallback(
     (event: ChangeEvent<HTMLSelectElement>) => setAttachPty(event.target.value),
@@ -224,79 +226,63 @@ export function PlanNodeExecution({
 
   return (
     <>
-      <section className="plan-modal__section" aria-label="Execution and workers">
+      <section
+        className="plan-modal__section"
+        aria-label={isCapability ? "Attached terminals" : "Execution and workers"}
+      >
         <div className="plan-modal__section-head-row">
           <div className="plan-modal__section-heading">
             <Icon name="terminal" size={12} />
-            <span>Execution & workers</span>
+            <span>
+              {isCapability ? "Attached terminals" : "Execution & workers"}
+            </span>
           </div>
-          <div className="plan-modal__actions">
-            {node.dispatchable ? (
-              <button
-                type="button"
-                className="plan-modal__primary"
-                onClick={toggleDispatch}
-                disabled={disabled || busy}
-                aria-expanded={showDispatch}
-              >
-                Dispatch
-              </button>
-            ) : null}
-            {canIntegrate ? (
-              <button
-                type="button"
-                className="plan-modal__primary"
-                onClick={toggleIntegrate}
-                disabled={disabled || busy}
-                aria-expanded={showIntegrate}
-              >
-                Integrate
-              </button>
-            ) : null}
-            {workerPtyId ? (
-              <button
-                type="button"
-                className="plan-modal__danger"
-                onClick={interrupt}
-                disabled={disabled || busy}
-              >
-                Interrupt worker
-              </button>
-            ) : null}
-          </div>
+          {!isCapability ? (
+            <div className="plan-modal__actions">
+              {node.dispatchable ? (
+                <button
+                  type="button"
+                  className="plan-modal__primary"
+                  onClick={toggleDispatch}
+                  disabled={disabled || busy}
+                  aria-expanded={showDispatch}
+                >
+                  Dispatch
+                </button>
+              ) : null}
+              {canIntegrate ? (
+                <button
+                  type="button"
+                  className="plan-modal__primary"
+                  onClick={toggleIntegrate}
+                  disabled={disabled || busy}
+                  aria-expanded={showIntegrate}
+                >
+                  Integrate
+                </button>
+              ) : null}
+              {workerPtyId ? (
+                <button
+                  type="button"
+                  className="plan-modal__danger"
+                  onClick={interrupt}
+                  disabled={disabled || busy}
+                >
+                  Interrupt worker
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
-        {liveActiveWorker ? (
-          <div className="plan-modal__worktree">
-            <Icon name="activity" size={12} />
-            <span>
-              Worker{" "}
-              <strong>
-                {liveActiveWorker.role ?? liveActiveWorker.agent ?? "active"}
-              </strong>{" "}
-              ({liveActiveWorker.state})
-              {liveActiveWorker.branch_name
-                ? ` · ${liveActiveWorker.branch_name}`
-                : ""}
-            </span>
-          </div>
+        {!isCapability ? (
+          <WorkerStatusBanners
+            liveActiveWorker={liveActiveWorker}
+            worktree={node.worktree}
+          />
         ) : null}
 
-        {node.worktree ? (
-          <div className="plan-modal__worktree">
-            <Icon name="git-branch" size={12} />
-            <span>
-              Worktree{" "}
-              <code>{node.worktree.branch_name ?? node.worktree.path}</code> ·{" "}
-              {node.worktree.state}
-              {node.worktree.merge_target
-                ? ` → ${node.worktree.merge_target}`
-                : ""}
-            </span>
-          </div>
-        ) : null}
-
-        {showDispatch ? (
+        {!isCapability && showDispatch ? (
           <form className="plan-entry-form" onSubmit={dispatch}>
             <div className="plan-entry-form__row">
               <label>
@@ -351,7 +337,7 @@ export function PlanNodeExecution({
           </form>
         ) : null}
 
-        {showIntegrate ? (
+        {!isCapability && showIntegrate ? (
           <form className="plan-entry-form" onSubmit={integrate}>
             <label>
               Integration note
@@ -378,7 +364,9 @@ export function PlanNodeExecution({
           </form>
         ) : null}
 
-        <div className="plan-modal__subsection-label">Attached terminals</div>
+        {!isCapability ? (
+          <div className="plan-modal__subsection-label">Attached terminals</div>
+        ) : null}
         {activeAttachments.length === 0 ? (
           <div className="plan-modal__muted">No terminals attached.</div>
         ) : (
@@ -492,6 +480,44 @@ export function PlanNodeExecution({
           ))}
         </ol>
       </details>
+    </>
+  );
+}
+
+function WorkerStatusBanners({
+  liveActiveWorker,
+  worktree,
+}: {
+  liveActiveWorker: ActiveWorkerSummary | null;
+  worktree: PlanNodeView["worktree"];
+}) {
+  return (
+    <>
+      {liveActiveWorker ? (
+        <div className="plan-modal__worktree">
+          <Icon name="activity" size={12} />
+          <span>
+            Worker{" "}
+            <strong>
+              {liveActiveWorker.role ?? liveActiveWorker.agent ?? "active"}
+            </strong>{" "}
+            ({liveActiveWorker.state})
+            {liveActiveWorker.branch_name
+              ? ` · ${liveActiveWorker.branch_name}`
+              : ""}
+          </span>
+        </div>
+      ) : null}
+      {worktree ? (
+        <div className="plan-modal__worktree">
+          <Icon name="git-branch" size={12} />
+          <span>
+            Worktree <code>{worktree.branch_name ?? worktree.path}</code> ·{" "}
+            {worktree.state}
+            {worktree.merge_target ? ` → ${worktree.merge_target}` : ""}
+          </span>
+        </div>
+      ) : null}
     </>
   );
 }

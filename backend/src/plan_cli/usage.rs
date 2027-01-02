@@ -41,7 +41,7 @@ const PLAN_HELP_TOPICS: &[PlanHelpTopic] = &[
         sub: "",
         usage: "tree [node] [--all]",
         example: "tree --all",
-        detail: "Show the plan hierarchy for the repo or a subtree. Closed roots and canceled nodes are hidden unless --all is passed.",
+        detail: "Show the plan hierarchy for the repo or a subtree. Open capabilities stay visible while closed roots, canceled nodes, and completed tasks directly under a capability are hidden unless --all is passed.",
     },
     PlanHelpTopic {
         cmd: "show",
@@ -62,7 +62,7 @@ const PLAN_HELP_TOPICS: &[PlanHelpTopic] = &[
         sub: "",
         usage: "ready [root]",
         example: "ready",
-        detail: "List dispatchable leaf nodes: state=ready, unclaimed, all dependencies done, and no open blocking questions on self or ancestors.",
+        detail: "List dispatchable leaf task nodes: kind=task, state=ready, unclaimed, all dependencies done, and no open blocking questions on self or ancestors.",
     },
     PlanHelpTopic {
         cmd: "questions",
@@ -81,16 +81,16 @@ const PLAN_HELP_TOPICS: &[PlanHelpTopic] = &[
     PlanHelpTopic {
         cmd: "add",
         sub: "",
-        usage: "add <title> [--under <node>] [--state draft|ready] [--body <text>] [--acceptance <text>] [--size s|m|l] [--role <role>] [--attach]",
+        usage: "add <title> [--kind capability|task] [--under <node>] [--state draft|active|ready] [--body <text>] [--acceptance <text>] [--size s|m|l] [--role <role>] [--attach]",
         example: r#"add "Implement tree API" --under #1 --state ready --size m --role backend"#,
-        detail: "Create a root node (omit --under) or child node under an existing parent. Pass --attach to focus this terminal on the new node.",
+        detail: "Create a root node (omit --under) or child node under an existing parent. Defaults to --kind task (states: draft|ready|in_progress|blocked|done|canceled); use --kind capability for living product areas (states: draft|active|canceled). Pass --attach to focus this terminal on the new node.",
     },
     PlanHelpTopic {
         cmd: "edit",
         sub: "",
-        usage: "edit [node] [--title <text>] [--body <text>] [--acceptance <text>] [--state draft|ready|in_progress|blocked|done|canceled] [--blocked-reason <text>] [--size s|m|l] [--role <role>] [--superseded-by <node>] [--revision <n>] [--note <text>]",
+        usage: "edit [node] [--kind capability|task] [--title <text>] [--body <text>] [--acceptance <text>] [--state draft|active|ready|in_progress|blocked|done|canceled] [--blocked-reason <text>] [--size s|m|l] [--role <role>] [--superseded-by <node>] [--revision <n>] [--note <text>]",
         example: r#"edit --state done --note "All tests passing""#,
-        detail: "Edit a node (defaults to the attached node). Pass empty string to clear size, blocked-reason, or role. Pass --revision for optimistic concurrency.",
+        detail: "Edit a node (defaults to the attached node). Pass --kind to convert between capability and task (within hierarchy and worker-claim rules). Pass empty string to clear size, blocked-reason, or role. Pass --revision for optimistic concurrency.",
     },
     PlanHelpTopic {
         cmd: "move",

@@ -375,10 +375,10 @@ fn print_activity_data(data: &Value) {
 mod tests {
     use super::*;
     use crate::activity::ActivityState;
-    use crate::plans::{BoundaryAttribution, DispatchAgent, EntryKind, NodeState};
+    use crate::plans::{BoundaryAttribution, DispatchAgent, EntryKind, NodeKind, NodeState};
 
     #[test]
-    fn add_parses_parent_state_size_and_role() {
+    fn add_parses_kind_parent_state_size_and_role() {
         let parent = Uuid::new_v4();
         let mut args = vec![
             "Build tree API".to_string(),
@@ -396,12 +396,44 @@ mod tests {
         let ControlRequest::PlanCreateNode { input } = request else {
             panic!("expected PlanCreateNode");
         };
+        assert_eq!(input.kind, NodeKind::Task);
         assert_eq!(input.title, "Build tree API");
         assert_eq!(input.parent_id, Some(parent));
         assert_eq!(input.state, Some(NodeState::Ready));
         assert_eq!(input.size.as_deref(), Some("m"));
         assert_eq!(input.assigned_role.as_deref(), Some("backend"));
         assert!(input.attach_current_pty);
+
+        let mut cap_args = vec![
+            "Rendering".to_string(),
+            "--kind".to_string(),
+            "capability".to_string(),
+            "--state".to_string(),
+            "active".to_string(),
+        ];
+        let cap_req = parse_plan_request("add", &mut cap_args).unwrap();
+        let ControlRequest::PlanCreateNode { input } = cap_req else {
+            panic!("expected PlanCreateNode");
+        };
+        assert_eq!(input.kind, NodeKind::Capability);
+        assert_eq!(input.title, "Rendering");
+        assert_eq!(input.state, Some(NodeState::Active));
+
+        let node = Uuid::new_v4();
+        let mut edit_args = vec![
+            node.to_string(),
+            "--kind".to_string(),
+            "capability".to_string(),
+            "--state".to_string(),
+            "active".to_string(),
+        ];
+        let edit_req = parse_plan_request("edit", &mut edit_args).unwrap();
+        let ControlRequest::PlanEditNode { node_id, input } = edit_req else {
+            panic!("expected PlanEditNode");
+        };
+        assert_eq!(node_id, Some(node));
+        assert_eq!(input.kind, Some(NodeKind::Capability));
+        assert_eq!(input.state, Some(NodeState::Active));
     }
 
     #[test]

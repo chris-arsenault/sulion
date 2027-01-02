@@ -11,10 +11,10 @@ use super::routes::{validate_repo_name, ApiError, ApiResult};
 use crate::plans::dispatch::{self, DispatchLink};
 use crate::plans::{
     self, CreateEntryInput, CreateNodeInput, DispatchAgent, DispatchNodeInput, DispatchResult,
-    EditEntryInput, EditNodeInput, IntegrateNodeInput, IntegrateResult, MoveNodeInput, NodeState,
-    OpenQuestionView, PlanActor, PlanEntryView, PlanEventView, PlanEvidenceView, PlanNodeSummary,
-    PlanNodeView, PlanPatchInput, PlanPatchResult, PlanTreeNode, RecordEvidenceInput,
-    RevisionConflict, WorkerSessionView, WorkerStatusView,
+    EditEntryInput, EditNodeInput, IntegrateNodeInput, IntegrateResult, MoveNodeInput, NodeKind,
+    NodeState, OpenQuestionView, PlanActor, PlanEntryView, PlanEventView, PlanEvidenceView,
+    PlanNodeSummary, PlanNodeView, PlanPatchInput, PlanPatchResult, PlanTreeNode,
+    RecordEvidenceInput, RevisionConflict, WorkerSessionView, WorkerStatusView,
 };
 use crate::AppState;
 
@@ -42,6 +42,8 @@ pub(super) struct RootFilterQuery {
 pub(super) struct CreateRepoNodeRequest {
     #[serde(default)]
     parent_id: Option<Uuid>,
+    #[serde(default)]
+    kind: NodeKind,
     title: String,
     #[serde(default)]
     body: String,
@@ -119,6 +121,7 @@ pub(super) async fn create_repo_node(
         CreateNodeInput {
             repo_name,
             parent_id: request.parent_id,
+            kind: request.kind,
             title: request.title,
             body: request.body,
             acceptance: request.acceptance,

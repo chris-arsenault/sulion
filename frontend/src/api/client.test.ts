@@ -517,9 +517,9 @@ describe("api client", () => {
     await getRepoPlanTree("alpha", { rootId: "r1", includeClosed: true });
     await listRepoReadyNodes("alpha", "r1");
     await listRepoOpenQuestions("alpha", "r1");
-    await createPlanNode("alpha", { title: "Root" });
+    await createPlanNode("alpha", { title: "Root", kind: "capability" });
     await getPlanNode("n1");
-    await editPlanNode("n1", { state: "ready" });
+    await editPlanNode("n1", { kind: "capability", state: "active" });
     await movePlanNode("n1", { to_root: true });
     await addPlanDependency("n1", "n2");
     await removePlanDependency("n1", "n2");

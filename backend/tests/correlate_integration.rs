@@ -14,7 +14,8 @@ use sulion::correlate::{self, ControlRequest, CorrelateMsg, RuntimeEvent, Runtim
 use sulion::db;
 use sulion::plans::{
     BoundaryAttribution, CreateEntryInput, CreateNodeInput, EditEntryInput, EditNodeInput,
-    EntryKind, MoveNodeInput, NodeState, PatchOperation, PlanPatchInput, RecordEvidenceInput,
+    EntryKind, MoveNodeInput, NodeKind, NodeState, PatchOperation, PlanPatchInput,
+    RecordEvidenceInput,
 };
 use sulion::pty::SpawnParams;
 
@@ -691,6 +692,7 @@ async fn control_socket_plan_tree_lifecycle_and_explicit_attention() {
             input: CreateNodeInput {
                 repo_name: String::new(),
                 parent_id: None,
+                kind: NodeKind::Task,
                 title: "Published work".to_string(),
                 body: "Short durable progress".to_string(),
                 acceptance: "All subtasks complete".to_string(),
@@ -1468,6 +1470,7 @@ async fn control_socket_entries_questions_basis_evidence_patch_and_attachments()
                         temp_id: Some("epic".to_string()),
                         parent_id: None,
                         parent_ref: None,
+                        kind: NodeKind::Task,
                         title: "Patched epic".to_string(),
                         body: String::new(),
                         acceptance: String::new(),
@@ -1480,6 +1483,7 @@ async fn control_socket_entries_questions_basis_evidence_patch_and_attachments()
                         temp_id: Some("task".to_string()),
                         parent_id: None,
                         parent_ref: Some("epic".to_string()),
+                        kind: NodeKind::Task,
                         title: "Patched leaf".to_string(),
                         body: String::new(),
                         acceptance: String::new(),
@@ -1775,4 +1779,574 @@ async fn agent_names_follow_the_conversation() {
         .await
         .unwrap();
     assert_eq!(agent_names(&pool, resumed).await, (None, None));
+}
+
+#[tokio::test]
+async fn capability_tree_enforces_hierarchy_states_rollups_filtering_and_conversion() {
+    let pool = fresh_pool().await;
+    let pty_id = insert_live_pty(&pool).await;
+    let sock = tmp_sock();
+    let socket_path = sock.clone();
+    let listener_pool = pool.clone();
+    let listener_task = tokio::spawn(async move {
+        let _ = correlate::run(listener_pool, socket_path).await;
+    });
+    wait_for_socket(&sock).await;
+
+    // Build capability hierarchy: Product -> UI -> Rendering -> Distance Drawing.
+    let product = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanCreateNode {
+            input: CreateNodeInput {
+                kind: NodeKind::Capability,
+                title: "Product".to_string(),
+                body: "Top-level product map.".to_string(),
+                state: Some(NodeState::Active),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(product.ok, "{:?}", product.error);
+    let product_id: Uuid = product.data.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let ui_id: Uuid = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanCreateNode {
+            input: CreateNodeInput {
+                parent_id: Some(product_id),
+                kind: NodeKind::Capability,
+                title: "UI".to_string(),
+                state: Some(NodeState::Active),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap()
+    .data
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let rendering_id: Uuid = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanCreateNode {
+            input: CreateNodeInput {
+                parent_id: Some(ui_id),
+                kind: NodeKind::Capability,
+                title: "Rendering".to_string(),
+                state: Some(NodeState::Active),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap()
+    .data
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let distance_view = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanCreateNode {
+            input: CreateNodeInput {
+                parent_id: Some(rendering_id),
+                kind: NodeKind::Capability,
+                title: "Distance Drawing".to_string(),
+                body: "Renders interactive distance overlays.".to_string(),
+                state: Some(NodeState::Active),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap()
+    .data
+    .unwrap();
+    let distance_id: Uuid = distance_view["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(distance_view["kind"], "capability");
+    assert_eq!(distance_view["dispatchable"], false);
+
+    // Capabilities reject task-only states (`ready`, `done`).
+    for bad_state in [NodeState::Ready, NodeState::Done] {
+        let bad = correlate::send_control(
+            &sock,
+            pty_id,
+            ControlRequest::PlanCreateNode {
+                input: CreateNodeInput {
+                    parent_id: Some(rendering_id),
+                    kind: NodeKind::Capability,
+                    title: "Invalid Cap".to_string(),
+                    state: Some(bad_state),
+                    ..Default::default()
+                },
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!bad.ok);
+        assert!(bad.error.as_deref().unwrap_or("").contains("not valid"));
+
+        let bad_edit = correlate::send_control(
+            &sock,
+            pty_id,
+            ControlRequest::PlanEditNode {
+                node_id: Some(distance_id),
+                input: EditNodeInput {
+                    state: Some(bad_state),
+                    ..Default::default()
+                },
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!bad_edit.ok);
+    }
+
+    // Empty capability tree shows 0/0 leaves and zero ready nodes.
+    let empty_tree = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanTree {
+            node_id: None,
+            include_closed: false,
+        },
+    )
+    .await
+    .unwrap()
+    .data
+    .unwrap();
+    let prod_row = empty_tree
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == product_id.to_string())
+        .unwrap();
+    assert_eq!(prod_row["kind"], "capability");
+    assert_eq!(prod_row["total_leaves"], 0);
+    assert_eq!(prod_row["done_leaves"], 0);
+
+    let ready_empty =
+        correlate::send_control(&sock, pty_id, ControlRequest::PlanReady { root_id: None })
+            .await
+            .unwrap()
+            .data
+            .unwrap();
+    assert!(ready_empty.as_array().unwrap().is_empty());
+
+    // Attach task slices under Distance Drawing.
+    let done_task_id: Uuid = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanCreateNode {
+            input: CreateNodeInput {
+                parent_id: Some(distance_id),
+                title: "Ruler primitive".to_string(),
+                state: Some(NodeState::Done),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap()
+    .data
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let ready_task_id: Uuid = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanCreateNode {
+            input: CreateNodeInput {
+                parent_id: Some(distance_id),
+                title: "Unit-aware labels".to_string(),
+                state: Some(NodeState::Ready),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap()
+    .data
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // A capability cannot be created or moved under a task.
+    let bad_nest = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanCreateNode {
+            input: CreateNodeInput {
+                parent_id: Some(ready_task_id),
+                kind: NodeKind::Capability,
+                title: "Sub-capability".to_string(),
+                state: Some(NodeState::Draft),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!bad_nest.ok);
+    assert!(bad_nest
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("cannot be nested under a task"));
+
+    let bad_move = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanMoveNode {
+            node_id: distance_id,
+            input: MoveNodeInput {
+                parent_id: Some(ready_task_id),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!bad_move.ok);
+
+    // Move a task with a descendant? Wait: test moving a standalone capability under a task.
+    let stray_cap_id: Uuid = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanCreateNode {
+            input: CreateNodeInput {
+                kind: NodeKind::Capability,
+                title: "Stray cap".to_string(),
+                state: Some(NodeState::Draft),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap()
+    .data
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let bad_move_cap = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanMoveNode {
+            node_id: stray_cap_id,
+            input: MoveNodeInput {
+                parent_id: Some(ready_task_id),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!bad_move_cap.ok);
+    assert!(bad_move_cap
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("cannot be nested under a task"));
+
+    // Default tree hides `done` tasks directly under a capability, while preserving rollups (1/2).
+    let default_tree = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanTree {
+            node_id: Some(product_id),
+            include_closed: false,
+        },
+    )
+    .await
+    .unwrap()
+    .data
+    .unwrap();
+    let ids: Vec<&str> = default_tree
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&distance_id.to_string().as_str()));
+    assert!(ids.contains(&ready_task_id.to_string().as_str()));
+    assert!(
+        !ids.contains(&done_task_id.to_string().as_str()),
+        "done task directly under capability should be hidden in default tree"
+    );
+    let dist_row = default_tree
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == distance_id.to_string())
+        .unwrap();
+    assert_eq!(dist_row["total_leaves"], 2);
+    assert_eq!(dist_row["done_leaves"], 1);
+
+    // `tree --all` reveals the done child task, and `show` lists all children.
+    let all_tree = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanTree {
+            node_id: Some(product_id),
+            include_closed: true,
+        },
+    )
+    .await
+    .unwrap()
+    .data
+    .unwrap();
+    assert!(all_tree
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["id"] == done_task_id.to_string()));
+
+    let show_dist = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanShow {
+            node_id: Some(distance_id),
+        },
+    )
+    .await
+    .unwrap()
+    .data
+    .unwrap();
+    assert_eq!(show_dist["children"].as_array().unwrap().len(), 2);
+
+    // Mark the second task done too: capability stays visible in default tree with 2/2 done!
+    assert!(
+        correlate::send_control(
+            &sock,
+            pty_id,
+            ControlRequest::PlanEditNode {
+                node_id: Some(ready_task_id),
+                input: EditNodeInput {
+                    state: Some(NodeState::Done),
+                    ..Default::default()
+                },
+            },
+        )
+        .await
+        .unwrap()
+        .ok
+    );
+
+    let all_done_tree = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanTree {
+            node_id: Some(product_id),
+            include_closed: false,
+        },
+    )
+    .await
+    .unwrap()
+    .data
+    .unwrap();
+    let dist_after = all_done_tree
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == distance_id.to_string())
+        .expect("capability stays visible even when 2/2 child tasks are done");
+    assert_eq!(dist_after["total_leaves"], 2);
+    assert_eq!(dist_after["done_leaves"], 2);
+    assert_eq!(all_done_tree.as_array().unwrap().len(), 4);
+
+    // Kind conversion checks:
+    // 1. Converting capability with non-canceled capability children to task is refused.
+    let bad_conv = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanEditNode {
+            node_id: Some(rendering_id),
+            input: EditNodeInput {
+                kind: Some(NodeKind::Task),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!bad_conv.ok);
+
+    // 2. Converting leaf capability (active) -> task maps active -> in_progress, and back -> active.
+    let conv_to_task = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanEditNode {
+            node_id: Some(stray_cap_id),
+            input: EditNodeInput {
+                state: Some(NodeState::Active),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(conv_to_task.ok);
+    let as_task = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanEditNode {
+            node_id: Some(stray_cap_id),
+            input: EditNodeInput {
+                kind: Some(NodeKind::Task),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(as_task.ok, "{:?}", as_task.error);
+    let as_task_val = as_task.data.unwrap();
+    assert_eq!(as_task_val["kind"], "task");
+    assert_eq!(as_task_val["state"], "in_progress");
+
+    let back_to_cap = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanEditNode {
+            node_id: Some(stray_cap_id),
+            input: EditNodeInput {
+                kind: Some(NodeKind::Capability),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(back_to_cap.ok, "{:?}", back_to_cap.error);
+    let back_val = back_to_cap.data.unwrap();
+    assert_eq!(back_val["kind"], "capability");
+    assert_eq!(back_val["state"], "active");
+
+    // 3. Converting done task -> capability without explicit state is rejected.
+    let bad_done_conv = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanEditNode {
+            node_id: Some(done_task_id),
+            input: EditNodeInput {
+                kind: Some(NodeKind::Capability),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!bad_done_conv.ok);
+
+    // 4. Even after canceling its capability child, converting a capability to a task is refused.
+    let cancel_dist = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanEditNode {
+            node_id: Some(distance_id),
+            input: EditNodeInput {
+                state: Some(NodeState::Canceled),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(cancel_dist.ok, "{:?}", cancel_dist.error);
+    let bad_conv_canceled_child = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanEditNode {
+            node_id: Some(rendering_id),
+            input: EditNodeInput {
+                kind: Some(NodeKind::Task),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!bad_conv_canceled_child.ok);
+
+    // 5. Converting a task with an active plan worktree to a capability is refused.
+    let wt_task_id: Uuid = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanCreateNode {
+            input: CreateNodeInput {
+                kind: NodeKind::Task,
+                title: "Task with worktree".to_string(),
+                state: Some(NodeState::InProgress),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap()
+    .data
+    .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let repo_name: String = sqlx::query_scalar("SELECT repo_name FROM plan_nodes WHERE id = $1")
+        .bind(wt_task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO workspaces (id, repo_name, kind, path, state, plan_node_id) \
+         VALUES ($1, $2, 'worktree', '/tmp/wt-test', 'active', $3)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(&repo_name)
+    .bind(wt_task_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let bad_wt_conv = correlate::send_control(
+        &sock,
+        pty_id,
+        ControlRequest::PlanEditNode {
+            node_id: Some(wt_task_id),
+            input: EditNodeInput {
+                kind: Some(NodeKind::Capability),
+                ..Default::default()
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!bad_wt_conv.ok);
+    assert!(bad_wt_conv
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("active plan worktree"));
+
+    listener_task.abort();
+    let _ = std::fs::remove_file(&sock);
 }

@@ -604,7 +604,7 @@ function planCommand(plan: PlanNodeSummary): PaletteCommand {
   return {
     id: `plan.${plan.id}`,
     label: `Open plan · ${plan.repo_name} / ${plan.title}`,
-    icon: "list",
+    icon: plan.kind === "capability" ? "layers" : "list",
     group: "plan",
     searchOnly: true,
     rank: 10,

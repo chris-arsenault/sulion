@@ -2,7 +2,7 @@ use serde_json::json;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::model::{NodeState, PlanActor, PlanNodeView};
+use super::model::{NodeKind, NodeState, PlanActor, PlanNodeView};
 use super::{
     bump_node_revision, insert_event, lock_visible_node, nodes, validate_actor,
     validate_optional_role,
@@ -246,7 +246,7 @@ pub async fn claim_node_for_worker(
 
     let mut tx = pool.begin().await?;
     let node = lock_visible_node(&mut tx, node_id).await?;
-    ensure_claimable_for_worker(&mut tx, node_id, &node.state).await?;
+    ensure_claimable_for_worker(&mut tx, node_id, &node.kind, &node.state).await?;
 
     let new_revision: i64 = sqlx::query_scalar(
         "UPDATE plan_nodes \
@@ -309,8 +309,14 @@ pub async fn claim_node_for_worker(
 async fn ensure_claimable_for_worker(
     tx: &mut Transaction<'_, Postgres>,
     node_id: Uuid,
+    raw_kind: &str,
     raw_state: &str,
 ) -> anyhow::Result<()> {
+    let kind = NodeKind::parse(raw_kind)?;
+    anyhow::ensure!(
+        kind == NodeKind::Task,
+        "capability node {node_id} cannot be dispatched; create a task slice under it"
+    );
     let state = NodeState::parse(raw_state)?;
     anyhow::ensure!(
         state == NodeState::Ready,

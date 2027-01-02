@@ -7,6 +7,7 @@ branch=$(git rev-parse --abbrev-ref HEAD)
 [[ "$branch" == sulion/plan/* ]]
 
 printf '%s\n' "$PWD" > "$root/worker-$SULION_PTY_ID.pwd"
+printf '%s\n' "$*" > "$root/worker-$SULION_PTY_ID.args"
 "$root/sulion" plan --json current > "$root/worker-$SULION_PTY_ID.node.json"
 
 if [[ "$1" == --print ]]; then

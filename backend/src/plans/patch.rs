@@ -149,6 +149,7 @@ impl PatchState<'_> {
             temp_id,
             parent_id,
             parent_ref,
+            kind,
             title,
             body,
             acceptance,
@@ -178,6 +179,7 @@ impl PatchState<'_> {
             CreateNodeInput {
                 repo_name: self.repo_name.to_string(),
                 parent_id: resolved_parent,
+                kind,
                 title,
                 body,
                 acceptance,

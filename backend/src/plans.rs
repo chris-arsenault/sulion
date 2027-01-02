@@ -28,7 +28,7 @@ pub use evidence::record_evidence;
 pub use model::{
     ActiveWorkerSummary, BoundaryAttribution, CreateEntryInput, CreateNodeInput, DispatchAgent,
     DispatchNodeInput, DispatchResult, EditEntryInput, EditNodeInput, EntryKind,
-    IntegrateNodeInput, IntegrateResult, MoveNodeInput, NodeState, OpenQuestionView,
+    IntegrateNodeInput, IntegrateResult, MoveNodeInput, NodeKind, NodeState, OpenQuestionView,
     PatchOperation, PlanActor, PlanAncestor, PlanAttachmentView, PlanBasisView, PlanDependencyView,
     PlanEntryView, PlanEventView, PlanEvidenceView, PlanNodeSummary, PlanNodeView, PlanPatchInput,
     PlanPatchResult, PlanTreeNode, PlanWorktreeView, RecordEvidenceInput, RevisionConflict,
@@ -45,7 +45,7 @@ pub(crate) const MAX_NOTE_CHARS: usize = 1_000;
 const MAX_ROLE_CHARS: usize = 64;
 
 pub(crate) const NODE_COLUMNS: &str =
-    "id, repo_name, parent_id, position, title, body, acceptance, size, state, \
+    "id, repo_name, parent_id, position, kind, title, body, acceptance, size, state, \
      blocked_reason, assigned_role, superseded_by, revision, owner_id, \
      created_by_pty_id, created_by_agent_session_uuid, \
      started_at, completed_at, created_at, updated_at";
@@ -56,6 +56,7 @@ pub(crate) struct NodeRow {
     pub repo_name: String,
     pub parent_id: Option<Uuid>,
     pub position: i32,
+    pub kind: String,
     pub title: String,
     pub body: String,
     pub acceptance: String,

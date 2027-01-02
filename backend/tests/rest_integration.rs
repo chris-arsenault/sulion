@@ -3152,3 +3152,173 @@ async fn prompt_gate_tracks_launch_scoped_correlation() {
     .unwrap();
     assert_eq!(prompt_gate(&h.state.pool, pty).await.unwrap(), None);
 }
+
+#[tokio::test]
+async fn rest_plan_capabilities_tree_filtering_app_state_and_flow_metrics() {
+    let h = Harness::new().await;
+    let repo_path = h._tmp_repos.path().join("cap-repo");
+    std::fs::create_dir_all(&repo_path).unwrap();
+    let pty = insert_test_pty(&h.state.pool, "cap-repo", &repo_path).await;
+
+    // Create a capability root and attach the PTY to it.
+    let cap_resp = h
+        .client
+        .post(format!("{}/api/repos/cap-repo/plan-nodes", h.base))
+        .json(&serde_json::json!({
+            "kind": "capability",
+            "title": "Rendering",
+            "body": "Core rendering pipeline.",
+            "state": "active",
+            "attach_pty_id": pty,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cap_resp.status(), 201);
+    let cap: serde_json::Value = cap_resp.json().await.unwrap();
+    let cap_id = cap["id"].as_str().unwrap();
+    assert_eq!(cap["kind"], "capability");
+    assert_eq!(cap["state"], "active");
+    assert_eq!(cap["dispatchable"], false);
+
+    // An empty active capability does not count as WIP or burndown work in flow metrics.
+    let metrics_empty: serde_json::Value = h
+        .client
+        .get(format!("{}/api/metrics", h.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(metrics_empty["flow"]["wip"], 0);
+    assert!(metrics_empty["flow"]["burndowns"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // Dispatching a capability via REST returns 400.
+    let bad_dispatch = h
+        .client
+        .post(format!("{}/api/plan-nodes/{cap_id}/dispatch", h.base))
+        .json(&serde_json::json!({ "agent": "claude" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_dispatch.status(), 400);
+
+    // Add one done task and one in_progress task under the capability.
+    let done_task: serde_json::Value = h
+        .client
+        .post(format!("{}/api/repos/cap-repo/plan-nodes", h.base))
+        .json(&serde_json::json!({
+            "parent_id": cap_id,
+            "title": "Initial canvas",
+            "state": "done",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let done_task_id = done_task["id"].as_str().unwrap();
+
+    let wip_task: serde_json::Value = h
+        .client
+        .post(format!("{}/api/repos/cap-repo/plan-nodes", h.base))
+        .json(&serde_json::json!({
+            "parent_id": cap_id,
+            "title": "Zoom controls",
+            "state": "in_progress",
+            "size": "m",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let wip_task_id = wip_task["id"].as_str().unwrap();
+
+    // Default tree hides the done task under the capability, keeping rollup 1/2.
+    let tree: serde_json::Value = h
+        .client
+        .get(format!("{}/api/repos/cap-repo/plan-nodes/tree", h.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let tree_nodes = tree.as_array().unwrap();
+    assert!(tree_nodes.iter().any(|n| n["id"] == cap_id
+        && n["kind"] == "capability"
+        && n["done_leaves"] == 1
+        && n["total_leaves"] == 2));
+    assert!(tree_nodes
+        .iter()
+        .any(|n| n["id"] == wip_task_id && n["kind"] == "task"));
+    assert!(!tree_nodes.iter().any(|n| n["id"] == done_task_id));
+
+    // `?include_closed=true` reveals the done task.
+    let tree_all: serde_json::Value = h
+        .client
+        .get(format!(
+            "{}/api/repos/cap-repo/plan-nodes/tree?include_closed=true",
+            h.base
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(tree_all
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["id"] == done_task_id));
+
+    // App state carries `kind` on both top-level `plans` and `sessions[*].current_plan`.
+    let app_state: serde_json::Value = h
+        .client
+        .get(format!("{}/api/app-state", h.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let plan_root = app_state["plans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == cap_id)
+        .unwrap();
+    assert_eq!(plan_root["kind"], "capability");
+    assert_eq!(plan_root["done_leaves"], 1);
+    assert_eq!(plan_root["total_leaves"], 2);
+
+    let session_view = app_state["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == pty.to_string())
+        .unwrap();
+    assert_eq!(session_view["current_plan"]["kind"], "capability");
+    assert_eq!(session_view["current_plan"]["done_leaves"], 1);
+    assert_eq!(session_view["current_plan"]["total_leaves"], 2);
+
+    // Metrics flow counts only the task leaves (wip=1 from Zoom controls).
+    let metrics: serde_json::Value = h
+        .client
+        .get(format!("{}/api/metrics", h.base))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(metrics["flow"]["wip"], 1);
+}

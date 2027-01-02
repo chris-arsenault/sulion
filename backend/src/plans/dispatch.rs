@@ -18,8 +18,8 @@ mod prompt;
 use prompt::{build_worker_assignment, build_worker_instructions, ensure_dispatchable};
 
 use super::model::{
-    DispatchNodeInput, DispatchResult, IntegrateNodeInput, IntegrateResult, NodeState, PlanActor,
-    WorkerSessionView, WorkerStatusView,
+    DispatchNodeInput, DispatchResult, IntegrateNodeInput, IntegrateResult, NodeKind, NodeState,
+    PlanActor, PlanNodeView, WorkerSessionView, WorkerStatusView,
 };
 use crate::correlate::ControlResponse;
 use crate::db::Pool;
@@ -413,7 +413,8 @@ async fn dispatch_node_local(
         None => node.assigned_role.clone(),
     };
     let instructions = build_worker_instructions(&node, input.instructions.as_deref());
-    let assignment = build_worker_assignment(&node);
+    let delivered_siblings = load_delivered_capability_tasks(pool, &node).await?;
+    let assignment = build_worker_assignment(&node, &delivered_siblings);
 
     let target_node = control.first_available_node().await?;
     let session_id = Uuid::new_v4();
@@ -543,6 +544,12 @@ async fn integrate_node_local(
         node.id,
         node.repo_name
     );
+    anyhow::ensure!(
+        node.kind == NodeKind::Task,
+        "only task nodes can be integrated; node {} is a {}",
+        node.id,
+        node.kind
+    );
 
     let ws: Option<(Uuid, Option<Uuid>)> = sqlx::query_as(
         "SELECT id, node_id \
@@ -649,6 +656,35 @@ async fn integrate_node_local(
         workspace_deleted: integrated.workspace_deleted,
         node_state: NodeState::Done,
     })
+}
+
+async fn load_delivered_capability_tasks(
+    pool: &Pool,
+    node: &PlanNodeView,
+) -> anyhow::Result<Vec<String>> {
+    let Some(cap) = node
+        .ancestors
+        .iter()
+        .rev()
+        .find(|anc| anc.kind == NodeKind::Capability)
+    else {
+        return Ok(Vec::new());
+    };
+    Ok(sqlx::query_scalar(
+        "SELECT title \
+           FROM visible_plan_nodes($3) \
+          WHERE parent_id = $1 \
+            AND id <> $2 \
+            AND kind = 'task' \
+            AND state = 'done' \
+          ORDER BY COALESCE(completed_at, updated_at) DESC, id ASC \
+          LIMIT 10",
+    )
+    .bind(cap.id)
+    .bind(node.id)
+    .bind(crate::tenant::current())
+    .fetch_all(pool)
+    .await?)
 }
 
 fn decode_response<T: serde::de::DeserializeOwned>(response: ControlResponse) -> anyhow::Result<T> {

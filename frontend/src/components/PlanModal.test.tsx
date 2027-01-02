@@ -52,6 +52,7 @@ function makeTreeNode(overrides: Partial<PlanTreeNode> = {}): PlanTreeNode {
     id: "node-1",
     repo_name: "alpha",
     title: ROOT_TITLE,
+    kind: "task",
     state: "in_progress",
     size: "m",
     assigned_role: null,
@@ -75,6 +76,7 @@ function makeSummary(overrides: Partial<PlanNodeSummary> = {}): PlanNodeSummary 
     parent_id: null,
     position: 1,
     title: ROOT_TITLE,
+    kind: "task",
     state: "in_progress",
     size: "m",
     assigned_role: null,
@@ -123,6 +125,7 @@ function makeNode(overrides: Partial<PlanNodeView> = {}): PlanNodeView {
     depth: 0,
     position: 1,
     title: ROOT_TITLE,
+    kind: "task",
     body: "Implement unified plan nodes end-to-end.",
     acceptance: "All unit tests pass.",
     size: "m",
@@ -227,7 +230,16 @@ describe("PlanModal", () => {
 
     render(<PlanModal open repo="alpha" onClose={noop} />);
     const user = userEvent.setup();
-    await user.type(await screen.findByLabelText("Title"), ROOT_TITLE);
+    const kindGroup = await screen.findByRole("radiogroup", {
+      name: "Plan kind",
+    });
+    expect(
+      within(kindGroup)
+        .getByRole("radio", { name: "Capability" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    await user.click(within(kindGroup).getByRole("radio", { name: "Task" }));
+    await user.type(screen.getByLabelText("Title"), ROOT_TITLE);
     await user.type(
       screen.getByLabelText("Body (Markdown)"),
       "Implement unified plan nodes end-to-end.",
@@ -238,10 +250,11 @@ describe("PlanModal", () => {
     );
     await user.selectOptions(screen.getByLabelText("Size"), "m");
     await user.selectOptions(screen.getByLabelText("Attach to terminal"), "pty-1");
-    await user.click(screen.getByRole("button", { name: "Create plan" }));
+    await user.click(screen.getByRole("button", { name: "Create task" }));
 
     await waitFor(() =>
       expect(requests.find((r) => r.method === "POST")?.body).toEqual({
+        kind: "task",
         title: ROOT_TITLE,
         body: "Implement unified plan nodes end-to-end.",
         acceptance: "All unit tests pass.",
@@ -322,7 +335,8 @@ describe("PlanModal", () => {
         {
           id: "node-1",
           title: ROOT_TITLE,
-          state: "in_progress",
+          kind: "capability",
+          state: "active",
           depth: 0,
           revision: 4,
           entries: [
@@ -778,6 +792,7 @@ describe("PlanModal", () => {
         root_id: "node-1",
         root_title: ROOT_TITLE,
         title: ROOT_TITLE,
+        kind: "task",
         state: "in_progress",
         revision: 2,
         claimed: true,
@@ -920,5 +935,245 @@ describe("PlanModal", () => {
     const optionTexts = Array.from(select.options).map((o) => o.textContent);
     expect(optionTexts).toContain("Confirmed HTTP polling");
     expect(optionTexts).not.toContain("Tentative websocket");
+  });
+
+  it("renders capability living spec, hides task fields and dispatch controls, and groups delivered tasks collapsibly", async () => {
+    const capability = makeNode({
+      id: "cap-1",
+      root_id: "cap-1",
+      title: "Authentication",
+      kind: "capability",
+      state: "active",
+      body: "Maintains session tokens and refresh flows.",
+      acceptance: "Should stay hidden on capabilities",
+      size: "l",
+      assigned_role: "backend",
+      dispatchable: true,
+      worktree: {
+        workspace_id: "ws-1",
+        branch_name: WORKTREE_BRANCH,
+        path: "/tmp/ws-1",
+        state: "active",
+        merge_target: "main",
+      },
+      children: [
+        makeSummary({
+          id: "cap-sub",
+          parent_id: "cap-1",
+          title: "OAuth providers",
+          kind: "capability",
+          state: "active",
+        }),
+        makeSummary({
+          id: "task-open",
+          parent_id: "cap-1",
+          title: "Rotate signing keys",
+          kind: "task",
+          state: "ready",
+        }),
+        makeSummary({
+          id: "task-done-1",
+          parent_id: "cap-1",
+          title: "Ship PKCE login",
+          kind: "task",
+          state: "done",
+        }),
+        makeSummary({
+          id: "task-done-2",
+          parent_id: "cap-1",
+          title: "Add logout revocation",
+          kind: "task",
+          state: "done",
+        }),
+      ],
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo) => {
+        const url = typeof input === "string" ? input : input.url;
+        if (url.startsWith(TREE_URL)) {
+          return jsonResponse([
+            makeTreeNode({
+              id: "cap-1",
+              root_id: "cap-1",
+              title: "Authentication",
+              kind: "capability",
+              state: "active",
+              is_leaf: false,
+            }),
+          ]);
+        }
+        if (url.endsWith("/events")) return jsonResponse([]);
+        return jsonResponse(capability);
+      }),
+    );
+
+    render(<PlanModal open repo="alpha" nodeId="cap-1" onClose={noop} />);
+
+    expect(
+      await screen.findByText("Maintains session tokens and refresh flows."),
+    ).toBeDefined();
+    expect(screen.getByText("Living spec")).toBeDefined();
+    expect(screen.queryByText("Acceptance")).toBeNull();
+    expect(screen.queryByText("size l")).toBeNull();
+    expect(screen.queryByText("role: backend")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dispatch" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Integrate" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Interrupt worker" })).toBeNull();
+
+    // Interactive attach, evidence, and history remain available
+    expect(screen.getByRole("button", { name: "Attach" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Record" })).toBeDefined();
+    expect(screen.getByText("History · 0")).toBeDefined();
+
+    // Sub-capabilities, open tasks, and collapsible Delivered tasks (2)
+    expect(screen.getByText("OAuth providers")).toBeDefined();
+    expect(screen.getByText("Rotate signing keys")).toBeDefined();
+    const deliveredSummary = screen.getByText("Delivered tasks (2)");
+    const deliveredDetails = deliveredSummary.closest("details")!;
+    expect(deliveredDetails.open).toBe(false);
+
+    const user = userEvent.setup();
+    await user.click(deliveredSummary);
+    expect(deliveredDetails.open).toBe(true);
+    expect(within(deliveredDetails).getByText("Ship PKCE login")).toBeDefined();
+    expect(
+      within(deliveredDetails).getByText("Add logout revocation"),
+    ).toBeDefined();
+  });
+
+  it("updates valid state options and hides task fields when switching kind in edit form, and blocks capability children under tasks", async () => {
+    let current = makeNode({
+      id: "node-1",
+      kind: "task",
+      state: "in_progress",
+    });
+    const patchBodies: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.url;
+        if (url === APP_STATE_URL) return jsonResponse(appStatePayload());
+        if (url.startsWith(TREE_URL)) return jsonResponse([makeTreeNode()]);
+        if (url.endsWith("/events")) return jsonResponse([]);
+        if (init?.method === "PATCH" && url.endsWith("/plan-nodes/node-1")) {
+          const body = JSON.parse(init.body as string);
+          patchBodies.push(body);
+          current = { ...current, ...body, revision: current.revision + 1 };
+          return jsonResponse(current);
+        }
+        return jsonResponse(current);
+      }),
+    );
+
+    render(<PlanModal open repo="alpha" nodeId="node-1" onClose={noop} />);
+    const user = userEvent.setup();
+
+    // Creating a child under a task disables Capability
+    await user.click(await screen.findByRole("button", { name: "Add child" }));
+    const childKindGroup = screen.getByRole("radiogroup", {
+      name: "Child kind",
+    });
+    const capChildRadio = within(childKindGroup).getByRole("radio", {
+      name: "Capability",
+    }) as HTMLButtonElement;
+    expect(capChildRadio.disabled).toBe(true);
+    expect(
+      within(childKindGroup)
+        .getByRole("radio", { name: "Task" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    // Edit node: task starts with task states
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const stateSelect = screen.getByLabelText("Node state") as HTMLSelectElement;
+    expect(Array.from(stateSelect.options).map((o) => o.value)).toEqual([
+      "draft",
+      "ready",
+      "in_progress",
+      "blocked",
+      "done",
+      "canceled",
+    ]);
+    expect(screen.getByLabelText("Acceptance criteria")).toBeDefined();
+    expect(screen.getByLabelText("Node size")).toBeDefined();
+    expect(screen.getByLabelText("Assigned role")).toBeDefined();
+
+    // Switch kind to capability -> states update to draft | active | canceled, task fields hide
+    const editKindGroup = screen.getByRole("radiogroup", { name: "Node kind" });
+    await user.click(
+      within(editKindGroup).getByRole("radio", { name: "Capability" }),
+    );
+    expect(Array.from(stateSelect.options).map((o) => o.value)).toEqual([
+      "draft",
+      "active",
+      "canceled",
+    ]);
+    expect(stateSelect.value).toBe("active");
+    expect(screen.queryByLabelText("Acceptance criteria")).toBeNull();
+    expect(screen.queryByLabelText("Node size")).toBeNull();
+    expect(screen.queryByLabelText("Assigned role")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(patchBodies).toHaveLength(1));
+    expect(patchBodies[0]).toEqual({
+      title: ROOT_TITLE,
+      kind: "capability",
+      state: "active",
+      body: "Implement unified plan nodes end-to-end.",
+      revision: 2,
+    });
+  });
+
+  it("defaults new root plans to capability and omits task-only fields", async () => {
+    const requests: Array<{ url: string; method: string; body?: unknown }> = [];
+    const created = makeNode({
+      id: "cap-root",
+      root_id: "cap-root",
+      title: "Billing system",
+      kind: "capability",
+      state: "draft",
+      body: "Owns invoices and subscriptions.",
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.url;
+        const method = init?.method ?? "GET";
+        if (url === APP_STATE_URL) return jsonResponse(appStatePayload());
+        requests.push({
+          url,
+          method,
+          body: init?.body ? JSON.parse(init.body as string) : undefined,
+        });
+        if (method === "POST" && url === NODES_URL) {
+          return jsonResponse(created, 201);
+        }
+        if (url.endsWith("/events")) return jsonResponse([]);
+        if (url.endsWith("/plan-nodes/cap-root")) return jsonResponse(created);
+        return jsonResponse([]);
+      }),
+    );
+
+    render(<PlanModal open repo="alpha" onClose={noop} />);
+    const user = userEvent.setup();
+
+    await user.type(await screen.findByLabelText("Title"), "Billing system");
+    expect(screen.queryByLabelText("Acceptance criteria")).toBeNull();
+    expect(screen.queryByLabelText("Size")).toBeNull();
+    await user.type(
+      screen.getByLabelText("Living spec (Markdown)"),
+      "Owns invoices and subscriptions.",
+    );
+    await user.click(screen.getByRole("button", { name: "Create capability" }));
+
+    await waitFor(() =>
+      expect(requests.find((r) => r.method === "POST")?.body).toEqual({
+        kind: "capability",
+        title: "Billing system",
+        body: "Owns invoices and subscriptions.",
+      }),
+    );
   });
 });

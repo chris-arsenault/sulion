@@ -31,10 +31,36 @@ fn uses_cli_argument_grammar_for_edit_and_node_metadata() {
     );
     let metadata = &input["plan_commands"][0];
     assert_eq!(metadata["action"], "add");
+    assert_eq!(metadata["kind"], "task");
     assert_eq!(metadata["title"], "Ship \"plans\"");
     assert_eq!(metadata["size"], "m");
     assert_eq!(metadata["state"], "ready");
     assert_eq!(metadata["assigned_role"], "implementer");
+
+    let (input, _, _) =
+        project_command("sulion plan add 'Distance Drawing' --kind capability --state active");
+    assert_eq!(
+        input["plan_commands"][0],
+        json!({
+            "action": "add",
+            "kind": "capability",
+            "title": "Distance Drawing",
+            "state": "active"
+        })
+    );
+
+    let (input, _, _) = project_command(&format!(
+        "sulion plan edit {node_id} --kind capability --state active"
+    ));
+    assert_eq!(
+        input["plan_commands"][0],
+        json!({
+            "action": "edit",
+            "node_id": node_id,
+            "kind": "capability",
+            "state": "active"
+        })
+    );
 }
 
 #[test]
@@ -178,11 +204,23 @@ fn preserves_metadata_when_node_refs_are_short_prefixes_or_root_indices() {
         input["plan_commands"][0],
         json!({
             "action": "add",
+            "kind": "task",
             "title": "Implement API",
             "parent_id": "#1",
             "size": "l",
             "state": "ready",
             "assigned_role": "backend"
+        })
+    );
+
+    let (input, _, _) = project_command("sulion plan edit a1b2c3 --kind capability --state active");
+    assert_eq!(
+        input["plan_commands"][0],
+        json!({
+            "action": "edit",
+            "node_id": "a1b2c3",
+            "kind": "capability",
+            "state": "active"
         })
     );
 

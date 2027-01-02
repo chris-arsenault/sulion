@@ -32,8 +32,13 @@ interface PlanTreeProps {
   onOpenNode: (id: string) => void;
 }
 
-function isClosedState(state: NodeState): boolean {
-  return state === "done" || state === "canceled";
+function isNodeClosed(
+  node: Pick<NavigablePlanNode, "kind" | "state">,
+): boolean {
+  if (node.kind === "capability") {
+    return node.state === "canceled";
+  }
+  return node.state === "done" || node.state === "canceled";
 }
 
 function formatStateLabel(state: NodeState): string {
@@ -78,7 +83,7 @@ export function PlanTree({
     const branches = new Map<string, TreeBranch>();
     for (const node of nodes) {
       const matchesStatus =
-        showClosed || !isClosedState(node.state) || node.id === selectedNodeId;
+        showClosed || !isNodeClosed(node) || node.id === selectedNodeId;
       if (
         !matchesStatus ||
         (search && !node.title.toLocaleLowerCase().includes(search))
@@ -330,6 +335,7 @@ function PlanTreeRow({
   const workerLabel = node.active_worker
     ? node.active_worker.role || node.active_worker.agent || "worker"
     : null;
+  const isCapability = node.kind === "capability";
 
   return (
     <div
@@ -343,12 +349,12 @@ function PlanTreeRow({
       aria-expanded={children.length ? expanded : undefined}
       tabIndex={node.id === tabStop ? 0 : -1}
       data-node-id={node.id}
-      className="plan-tree__node"
+      className={`plan-tree__node plan-tree__node--${node.kind}`}
       onClick={open}
       onKeyDown={onKeyDown}
       onFocus={focus}
     >
-      <div className="plan-tree__row">
+      <div className="plan-tree__row" data-node-kind={node.kind}>
         {children.length ? (
           <button
             type="button"
@@ -364,12 +370,22 @@ function PlanTreeRow({
             />
           </button>
         ) : (
-          <span className="plan-tree__leaf">
-            <Icon name="list-checks" size={12} />
+          <span
+            className={`plan-tree__leaf${isCapability ? " plan-tree__leaf--capability" : ""}`}
+          >
+            <Icon name={isCapability ? "layers" : "list-checks"} size={12} />
           </span>
         )}
         <span className="plan-tree__body">
-          <strong>{node.title}</strong>
+          <span className="plan-tree__title-row">
+            {isCapability ? (
+              <span className="plan-tree__kind plan-tree__kind--capability">
+                <Icon name="layers" size={12} />
+                cap
+              </span>
+            ) : null}
+            <strong>{node.title}</strong>
+          </span>
           <span id={metadataId} className="plan-tree__meta">
             <span
               className={`plan-tree__status plan-tree__status--${node.state}`}

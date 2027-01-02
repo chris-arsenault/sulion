@@ -20,8 +20,8 @@ use crate::{
     db::Pool,
     plans::{
         self, diagrams, CreateEntryInput, CreateNodeInput, EditEntryInput, EditNodeInput,
-        MoveNodeInput, NodeState, PatchOperation, PlanActor, PlanNodeView, PlanPatchInput,
-        RecordEvidenceInput,
+        MoveNodeInput, NodeKind, NodeState, PatchOperation, PlanActor, PlanNodeView,
+        PlanPatchInput, RecordEvidenceInput,
     },
 };
 
@@ -110,6 +110,9 @@ struct CreatePlanNode {
     /// Parent node UUID. Omit to create a top-level root node.
     #[serde(default)]
     parent_id: Option<Uuid>,
+    /// Node kind: capability (living product area) or task (executable work item). Defaults to task.
+    #[serde(default)]
+    kind: NodeKind,
     title: String,
     #[serde(default)]
     body: String,
@@ -419,6 +422,7 @@ impl PlanTools {
                     CreateNodeInput {
                         repo_name: args.repo,
                         parent_id: args.parent_id,
+                        kind: args.kind,
                         title: args.title,
                         body: args.body,
                         acceptance: args.acceptance,
@@ -606,13 +610,13 @@ fn plan_tools() -> Vec<Tool> {
         ),
         tool::<CreatePlanNode>(
             "create_plan_node",
-            "Create a new root or child plan node in a repository.",
+            "Create a new root or child plan node in a repository. Pass kind='capability' for living product areas (states: draft, active, canceled) or omit/use kind='task' for executable work slices.",
             false,
             false,
         ),
         tool::<EditPlanNode>(
             "edit_plan_node",
-            "Edit fields on a plan node (title, body, acceptance, size, state, blocked_reason, assigned_role, superseded_by) with optional optimistic revision check.",
+            "Edit fields on a plan node (kind, title, body, acceptance, size, state, blocked_reason, assigned_role, superseded_by) with optional optimistic revision check.",
             false,
             false,
         ),

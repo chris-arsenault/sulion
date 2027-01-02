@@ -249,12 +249,23 @@
   background: var(--canvas-1);
 }
 
+.plan-modal__spec {
+  padding: 10px 12px;
+  border-left: 2px solid var(--cat-inspect);
+  background: var(--canvas-1);
+}
+
+.plan-modal__spec h4,
 .plan-modal__acceptance h4 {
   margin: 0 0 4px;
   font-size: var(--t-meta);
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--text-lo);
+}
+
+.plan-modal__spec h4 {
+  color: var(--cat-inspect);
 }
 
 .plan-modal__status-row {
@@ -282,6 +293,72 @@
   margin-left: auto;
 }
 
+/* ---- Kind badges & segmented toggle ---- */
+
+.plan-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  padding: 2px 6px;
+  border-radius: var(--r-1);
+  font-family: var(--font-mono);
+  font-size: var(--t-meta);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.plan-kind--compact {
+  padding: 1px 5px;
+}
+
+.plan-kind--capability {
+  color: var(--cat-inspect);
+  background: color-mix(in oklab, var(--cat-inspect) 14%, var(--canvas-1));
+  border: 1px solid color-mix(in oklab, var(--cat-inspect) 35%, transparent);
+}
+
+.plan-kind--task {
+  color: var(--text-mid);
+  background: var(--canvas-2);
+  border: 1px solid var(--hairline);
+}
+
+.plan-kind-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.plan-kind-toggle {
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-1);
+  background: var(--canvas-0);
+}
+
+.plan-kind-toggle button {
+  justify-content: center;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-mid);
+}
+
+.plan-kind-toggle button.is-selected {
+  background: var(--accent-lo);
+  border-color: var(--accent);
+  color: var(--accent-hi);
+}
+
+.plan-kind-field__hint {
+  color: var(--text-lo);
+  font-family: var(--font-mono);
+  font-size: var(--t-meta);
+}
+
 /* ---- State badges (unified NodeState) ---- */
 
 .plan-status {
@@ -299,6 +376,12 @@
 .plan-status--draft {
   color: var(--mute-fg);
   background: var(--mute-bg);
+}
+
+.plan-status--active {
+  color: var(--ok-fg);
+  background: var(--ok-bg);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ok-mark) 45%, transparent);
 }
 
 .plan-status--ready {
@@ -627,6 +710,26 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.plan-modal__delivered {
+  padding: 6px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-1);
+  background: var(--canvas-1);
+}
+
+.plan-modal__delivered summary {
+  cursor: pointer;
+  color: var(--text-mid);
+  font-family: var(--font-mono);
+  font-size: var(--t-meta);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.plan-modal__delivered .plan-child-list {
+  margin-top: 8px;
 }
 
 /* ---- Execution, Worktrees, Evidence & History ---- */

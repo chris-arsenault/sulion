@@ -157,15 +157,19 @@ async fn plan_dispatch_workers_integrate_conflict_abort_and_worktree_reaping_ove
     .await
     .unwrap();
 
-    // Build plan tree: root + 4 ready leaf tasks (clean, sleep/interrupt, conflict, cancel).
+    // Build plan tree: root capability + child capability + delivered sibling + 4 ready leaf tasks.
     let root_node = plan_cli(
         root,
         &coord_str,
         &[
             "add",
             "Ship release",
+            "--kind",
+            "capability",
+            "--state",
+            "active",
             "--body",
-            "Coordinated workers",
+            "Coordinated workers for the living product subsystem.",
             "--attach",
         ],
         Value::Null,
@@ -173,6 +177,7 @@ async fn plan_dispatch_workers_integrate_conflict_abort_and_worktree_reaping_ove
     .await
     .unwrap();
     let root_id = root_node["id"].as_str().unwrap();
+    assert_eq!(root_node["kind"], "capability");
 
     // Add an inherited boundary on root to verify workers see ancestor guidance.
     plan_cli(
@@ -185,6 +190,23 @@ async fn plan_dispatch_workers_integrate_conflict_abort_and_worktree_reaping_ove
             "Keep commits small and clean",
             "--attribution",
             "user_requirement",
+        ],
+        Value::Null,
+    )
+    .await
+    .unwrap();
+
+    // Pre-existing delivered sibling task under the capability root.
+    plan_cli(
+        root,
+        &coord_str,
+        &[
+            "add",
+            "Delivered baseline feature",
+            "--under",
+            root_id,
+            "--state",
+            "done",
         ],
         Value::Null,
     )
@@ -265,7 +287,7 @@ async fn plan_dispatch_workers_integrate_conflict_abort_and_worktree_reaping_ove
     .unwrap();
     let cancel_id = cancel_leaf["id"].as_str().unwrap();
 
-    // Non-leaf container node cannot be dispatched.
+    // Capability node cannot be dispatched.
     let err = plan_cli(
         root,
         &coord_str,
@@ -274,7 +296,7 @@ async fn plan_dispatch_workers_integrate_conflict_abort_and_worktree_reaping_ove
     )
     .await
     .unwrap_err();
-    assert!(err.contains("leaf"), "{err}");
+    assert!(err.contains("capability"), "{err}");
 
     // 1. Dispatch clean worker in `personal` tenant -> isolated worktree, commit, clean exit.
     let dispatched = plan_cli(
@@ -331,6 +353,28 @@ async fn plan_dispatch_workers_integrate_conflict_abort_and_worktree_reaping_ove
     assert_eq!(
         worker_node["ancestors"][0]["entries"][0]["text"],
         "Keep commits small and clean"
+    );
+    let worker_args =
+        std::fs::read_to_string(root.join(format!("worker-{clean_pty}.args"))).unwrap();
+    assert!(
+        worker_args.contains("## Capability Context"),
+        "expected capability context in worker prompt: {worker_args}"
+    );
+    assert!(
+        worker_args.contains("Coordinated workers for the living product subsystem."),
+        "expected ancestor capability body in worker prompt: {worker_args}"
+    );
+    assert!(
+        worker_args.contains("## Existing delivered work in this capability"),
+        "expected delivered siblings section in worker prompt: {worker_args}"
+    );
+    assert!(
+        worker_args.contains("- Delivered baseline feature"),
+        "expected delivered sibling title in worker prompt: {worker_args}"
+    );
+    assert!(
+        worker_args.contains("keep the parent capability's body up to date"),
+        "expected capability update reminder in worker prompt: {worker_args}"
     );
 
     // `workers` lists the worker and `worker status` exposes timeline operations/turns.

@@ -496,7 +496,8 @@ describe("Sidebar", () => {
       title: depth
         ? `Sub-node ${depth}: investigate regional terrain generation`
         : "World relief: make the built mechanism visible",
-      state: "in_progress",
+      kind: depth === 0 ? "capability" : "task",
+      state: depth === 0 ? "active" : "in_progress",
       size: "m",
       assigned_role: null,
       revision: 1,

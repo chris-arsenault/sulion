@@ -1,6 +1,6 @@
 # 0046. Unified relational Plan Tree and worktree-isolated worker dispatch
 
-Accepted 2027-01-01. Supersedes [0014](0014-published-plans-and-branch-plans.md), [0031](0031-revisioned-plan-authoring.md), [0033](0033-plan-cli-revision-defaults.md), [0040](0040-project-phase-assignments.md), [0041](0041-plan-rollover.md), and [0042](0042-project-vision.md); amends [0039](0039-project-sessions.md) (retaining `agent_messages` and `session_owners.project_role`).
+Accepted 2027-01-01; amended 2027-01-02 (`0126_plan_node_kind.sql`: `capability` vs. `task` node kind). Supersedes [0014](0014-published-plans-and-branch-plans.md), [0031](0031-revisioned-plan-authoring.md), [0033](0033-plan-cli-revision-defaults.md), [0040](0040-project-phase-assignments.md), [0041](0041-plan-rollover.md), and [0042](0042-project-vision.md); amends [0039](0039-project-sessions.md) (retaining `agent_messages` and `session_owners.project_role`).
 
 ## Context
 
@@ -85,3 +85,23 @@ so external references, Brain evidence, and event IDs remain valid.
 Because parentage is mutable, the service must check for cycles on reparenting
 and compute subtree rollups with recursive CTEs. In return, rollover, branch
 anchors, dual revisions, and standalone vision revisions disappear completely.
+
+## Amendment (2027-01-02): `capability` vs. `task` separation (`0126_plan_node_kind.sql`)
+
+An undifferentiated node kind blurred durable product subsystems (which stay
+open and evolve over months) with finite executable work deltas (which close to
+`done` and fold away once delivered). Migration `0126_plan_node_kind.sql` adds
+an explicit `kind` column (`capability | task`, default `task`) on `plan_nodes`
+and the `active` state for capabilities, preserving the single unified table
+while enforcing clean product-tree semantics:
+
+- **`capability` nodes** (`draft | active | canceled`) model durable product
+  subsystems/features (nouns), hold living specs (`body`) and guidance entries,
+  may contain child `capability` and `task` nodes, never close to `done`, are
+  never dispatchable, and remain visible in default `sulion plan tree`.
+- **`task` nodes** (`draft | ready | in_progress | blocked | done | canceled`)
+  model finite work deltas (verbs) under their owning capability, cannot
+  contain child `capability` nodes, are the only dispatchable leaves
+  (`sulion plan ready` / `dispatch` / `integrate`), and fold out of default
+  `sulion plan tree` once `done` (remaining accessible via
+  `sulion plan show <capability>` and `sulion plan tree --all`).

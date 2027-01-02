@@ -11,12 +11,12 @@ pub use read::get_node;
 pub(crate) use read::read_node_in_tx;
 
 use super::model::{
-    CreateNodeInput, EditNodeInput, MoveNodeInput, NodeState, PlanActor, PlanNodeView,
+    CreateNodeInput, EditNodeInput, MoveNodeInput, NodeKind, NodeState, PlanActor, PlanNodeView,
     RevisionConflict,
 };
 use super::{
     attachments, clean_note, insert_event, lock_visible_node, required_text, validate_actor,
-    validate_optional_role, validate_optional_size, MAX_NOTE_CHARS, MAX_TITLE_CHARS,
+    validate_optional_role, validate_optional_size, NodeRow, MAX_NOTE_CHARS, MAX_TITLE_CHARS,
 };
 use crate::db::Pool;
 
@@ -55,7 +55,13 @@ pub(crate) async fn create_node_in_tx(
     let acceptance = input.acceptance.trim().to_string();
     let size = validate_optional_size(input.size.as_deref())?;
     let assigned_role = validate_optional_role(input.assigned_role.as_deref())?;
+    let kind = input.kind;
     let state = input.state.unwrap_or(NodeState::Draft);
+    anyhow::ensure!(
+        state.valid_for(kind),
+        "state '{state}' is not valid for {kind} nodes (allowed: {})",
+        NodeState::allowed_for(kind)
+    );
     let note = clean_note(input.note.as_deref())?;
 
     if let Some(parent_id) = input.parent_id {
@@ -68,6 +74,11 @@ pub(crate) async fn create_node_in_tx(
         anyhow::ensure!(
             parent.state != "canceled",
             "cannot create a child under canceled node {parent_id}"
+        );
+        let parent_kind = NodeKind::parse(&parent.kind)?;
+        anyhow::ensure!(
+            !(kind == NodeKind::Capability && parent_kind == NodeKind::Task),
+            "a capability cannot be nested under a task"
         );
     }
 
@@ -87,20 +98,20 @@ pub(crate) async fn create_node_in_tx(
 
     sqlx::query(
         "INSERT INTO plan_nodes ( \
-             id, repo_name, parent_id, position, title, body, acceptance, \
+             id, repo_name, parent_id, position, kind, title, body, acceptance, \
              size, state, assigned_role, revision, owner_id, \
              created_by_pty_id, created_by_agent_session_uuid, \
              started_at, completed_at, created_at, updated_at \
          ) VALUES ( \
-             $1, $2, $3, $4, $5, $6, $7, \
-             $8, $9, $10, 1, \
+             $1, $2, $3, $4, $5, $6, $7, $8, \
+             $9, $10, $11, 1, \
              COALESCE( \
-                 (SELECT id FROM session_owners WHERE id = $11), \
-                 tenant_root($12) \
+                 (SELECT id FROM session_owners WHERE id = $12), \
+                 tenant_root($13) \
              ), \
-             $11, $13, \
-             CASE WHEN $14 THEN NOW() ELSE NULL END, \
+             $12, $14, \
              CASE WHEN $15 THEN NOW() ELSE NULL END, \
+             CASE WHEN $16 THEN NOW() ELSE NULL END, \
              NOW(), NOW() \
          )",
     )
@@ -108,6 +119,7 @@ pub(crate) async fn create_node_in_tx(
     .bind(&repo_name)
     .bind(input.parent_id)
     .bind(position)
+    .bind(kind.as_str())
     .bind(&title)
     .bind(&body)
     .bind(&acceptance)
@@ -136,6 +148,7 @@ pub(crate) async fn create_node_in_tx(
         Some(json!({
             "parent_id": input.parent_id,
             "position": position,
+            "kind": kind.as_str(),
         })),
     )
     .await?;
@@ -174,8 +187,8 @@ pub(crate) async fn edit_node_in_tx(
         }
     }
 
-    let current_state = NodeState::parse(&current.state)?;
-    let new_state = input.state.unwrap_or(current_state);
+    let (current_kind, new_kind, current_state, new_state) =
+        resolve_kind_and_state(tx, node_id, &current, input.kind, input.state).await?;
 
     let new_title = match input.title.as_deref() {
         Some(value) => required_text(value, "node title", MAX_TITLE_CHARS)?,
@@ -224,22 +237,24 @@ pub(crate) async fn edit_node_in_tx(
 
     let new_revision: i64 = sqlx::query_scalar(
         "UPDATE plan_nodes \
-            SET title = $2, \
-                body = $3, \
-                acceptance = $4, \
-                size = $5, \
-                state = $6, \
-                blocked_reason = $7, \
-                assigned_role = $8, \
-                superseded_by = $9, \
+            SET kind = $2, \
+                title = $3, \
+                body = $4, \
+                acceptance = $5, \
+                size = $6, \
+                state = $7, \
+                blocked_reason = $8, \
+                assigned_role = $9, \
+                superseded_by = $10, \
                 revision = revision + 1, \
-                started_at = CASE WHEN $10 THEN NOW() ELSE started_at END, \
-                completed_at = CASE WHEN $11 THEN COALESCE(completed_at, NOW()) ELSE NULL END, \
+                started_at = CASE WHEN $11 THEN NOW() ELSE started_at END, \
+                completed_at = CASE WHEN $12 THEN COALESCE(completed_at, NOW()) ELSE NULL END, \
                 updated_at = NOW() \
           WHERE id = $1 \
           RETURNING revision",
     )
     .bind(node_id)
+    .bind(new_kind.as_str())
     .bind(&new_title)
     .bind(&new_body)
     .bind(&new_acceptance)
@@ -254,12 +269,19 @@ pub(crate) async fn edit_node_in_tx(
     .await?;
 
     let state_changed = new_state != current_state;
+    let kind_changed = new_kind != current_kind;
     let renamed = new_title != current.title;
     let event_type = if state_changed {
         "node_state_changed"
     } else {
         "node_edited"
     };
+    let change_detail = kind_changed.then(|| {
+        json!({
+            "from_kind": current_kind.as_str(),
+            "to_kind": new_kind.as_str(),
+        })
+    });
 
     insert_event(
         tx,
@@ -272,11 +294,103 @@ pub(crate) async fn edit_node_in_tx(
         renamed.then_some(current.title.as_str()),
         renamed.then_some(new_title.as_str()),
         Some(new_revision),
-        None,
+        change_detail,
     )
     .await?;
 
     Ok(())
+}
+
+async fn resolve_kind_and_state(
+    tx: &mut Transaction<'_, Postgres>,
+    node_id: Uuid,
+    current: &NodeRow,
+    requested_kind: Option<NodeKind>,
+    requested_state: Option<NodeState>,
+) -> anyhow::Result<(NodeKind, NodeKind, NodeState, NodeState)> {
+    let current_kind = NodeKind::parse(&current.kind)?;
+    let current_state = NodeState::parse(&current.state)?;
+    let new_kind = requested_kind.unwrap_or(current_kind);
+
+    let new_state = if new_kind != current_kind {
+        match (current_kind, new_kind) {
+            (NodeKind::Capability, NodeKind::Task) => {
+                let has_cap_child: bool = sqlx::query_scalar(
+                    "SELECT EXISTS( \
+                         SELECT 1 FROM plan_nodes \
+                          WHERE parent_id = $1 AND kind = 'capability' \
+                     )",
+                )
+                .bind(node_id)
+                .fetch_one(&mut **tx)
+                .await?;
+                anyhow::ensure!(
+                    !has_cap_child,
+                    "cannot convert capability {node_id} to a task while it has capability children"
+                );
+                requested_state.unwrap_or(match current_state {
+                    NodeState::Active => NodeState::InProgress,
+                    other => other,
+                })
+            }
+            (NodeKind::Task, NodeKind::Capability) => {
+                if let Some(parent_id) = current.parent_id {
+                    let parent_kind: String =
+                        sqlx::query_scalar("SELECT kind FROM plan_nodes WHERE id = $1")
+                            .bind(parent_id)
+                            .fetch_one(&mut **tx)
+                            .await?;
+                    anyhow::ensure!(
+                        parent_kind != "task",
+                        "a capability cannot be nested under a task"
+                    );
+                }
+                let has_active_claim: bool = sqlx::query_scalar(
+                    "SELECT EXISTS( \
+                         SELECT 1 FROM plan_attachments \
+                          WHERE node_id = $1 AND detached_at IS NULL AND claimed = TRUE \
+                     )",
+                )
+                .bind(node_id)
+                .fetch_one(&mut **tx)
+                .await?;
+                anyhow::ensure!(
+                    !has_active_claim,
+                    "cannot convert task {node_id} to a capability while an active worker holds a claim on it"
+                );
+                let has_active_worktree: bool = sqlx::query_scalar(
+                    "SELECT EXISTS( \
+                         SELECT 1 FROM workspaces \
+                          WHERE plan_node_id = $1 AND kind = 'worktree' AND state <> 'deleted' \
+                     )",
+                )
+                .bind(node_id)
+                .fetch_one(&mut **tx)
+                .await?;
+                anyhow::ensure!(
+                    !has_active_worktree,
+                    "cannot convert task {node_id} to a capability while it has an active plan worktree"
+                );
+                requested_state.unwrap_or(match current_state {
+                    NodeState::Ready | NodeState::InProgress | NodeState::Blocked => {
+                        NodeState::Active
+                    }
+                    other => other,
+                })
+            }
+            _ => requested_state.unwrap_or(current_state),
+        }
+    } else {
+        requested_state.unwrap_or(current_state)
+    };
+
+    anyhow::ensure!(
+        new_state.valid_for(new_kind),
+        "state '{new_state}' is not valid for {new_kind} nodes (allowed: {})",
+        NodeState::allowed_for(new_kind)
+    );
+
+    Ok((current_kind, new_kind, current_state, new_state))
 }
 
 async fn resolve_superseded_by(
@@ -448,6 +562,27 @@ async fn validate_move_target(
         parent.state != "canceled",
         "cannot move a node under canceled parent {target_parent_id}"
     );
+
+    if NodeKind::parse(&parent.kind)? == NodeKind::Task {
+        let has_capability_in_subtree: bool = sqlx::query_scalar(
+            "WITH RECURSIVE sub AS ( \
+                 SELECT id, kind, ARRAY[id] AS path \
+                   FROM plan_nodes WHERE id = $1 \
+                 UNION ALL \
+                 SELECT c.id, c.kind, s.path || c.id \
+                   FROM sub s JOIN plan_nodes c ON c.parent_id = s.id \
+                  WHERE NOT (c.id = ANY(s.path)) \
+             ) \
+             SELECT EXISTS(SELECT 1 FROM sub WHERE kind = 'capability')",
+        )
+        .bind(node_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        anyhow::ensure!(
+            !has_capability_in_subtree,
+            "a capability cannot be nested under a task"
+        );
+    }
 
     // Cycle check via recursive CTE: walk ancestors of target_parent_id.
     let creates_cycle: bool = sqlx::query_scalar(

@@ -9,6 +9,7 @@ function hierarchy(): PlanTreeNode[] {
   return Array.from({ length: 9 }, (_, depth) => ({
     id: `node-${depth}`,
     title: `Depth ${depth}`,
+    kind: "task",
     depth,
     parent_id: depth ? `node-${depth - 1}` : null,
     root_id: "node-0",
@@ -48,6 +49,65 @@ function blockedNodeList(): PlanTreeNode[] {
         session_uuid: null,
         started_at: "2026-11-06T00:00:00Z",
       },
+    },
+  ];
+}
+
+function capabilityTreeList(): PlanTreeNode[] {
+  const base = hierarchy()[0]!;
+  return [
+    {
+      ...base,
+      id: "cap-1",
+      root_id: "cap-1",
+      parent_id: null,
+      title: "Auth capability",
+      kind: "capability",
+      state: "active",
+      is_leaf: false,
+      total_leaves: 2,
+      done_leaves: 1,
+    },
+    {
+      ...base,
+      id: "task-open",
+      root_id: "cap-1",
+      parent_id: "cap-1",
+      depth: 1,
+      position: 1,
+      title: "Add refresh tokens",
+      kind: "task",
+      state: "ready",
+      is_leaf: true,
+      total_leaves: 1,
+      done_leaves: 0,
+    },
+    {
+      ...base,
+      id: "task-done",
+      root_id: "cap-1",
+      parent_id: "cap-1",
+      depth: 1,
+      position: 2,
+      title: "Ship login endpoint",
+      kind: "task",
+      state: "done",
+      is_leaf: true,
+      total_leaves: 1,
+      done_leaves: 1,
+    },
+    {
+      ...base,
+      id: "cap-canceled",
+      root_id: "cap-canceled",
+      parent_id: null,
+      position: 2,
+      title: "Legacy auth",
+      kind: "capability",
+      state: "canceled",
+      is_leaf: true,
+      total_leaves: 0,
+      done_leaves: 0,
     },
   ];
 }
@@ -201,5 +261,35 @@ describe("PlanTree", () => {
     const progress = screen.getByRole("progressbar") as HTMLProgressElement;
     expect(progress.value).toBe(2);
     expect(progress.max).toBe(5);
+  });
+
+  it("distinguishes capability nodes from tasks and hides done tasks under active capabilities until showClosed", () => {
+    const { rerender } = render(
+      <PlanTree
+        nodes={capabilityTreeList()}
+        showClosed={false}
+        onOpenNode={vi.fn()}
+      />,
+    );
+
+    const capItem = screen.getByRole("treeitem", { name: "Auth capability" });
+    expect(capItem.className).toContain("plan-tree__node--capability");
+    expect(capItem.textContent).toContain("cap");
+    expect(capItem.textContent).toContain("active");
+
+    const openTask = screen.getByRole("treeitem", {
+      name: "Add refresh tokens",
+    });
+    expect(openTask.className).toContain("plan-tree__node--task");
+    expect(screen.queryByRole("treeitem", { name: "Ship login endpoint" })).toBeNull();
+    expect(screen.queryByRole("treeitem", { name: "Legacy auth" })).toBeNull();
+
+    rerender(
+      <PlanTree nodes={capabilityTreeList()} showClosed onOpenNode={vi.fn()} />,
+    );
+    expect(
+      screen.getByRole("treeitem", { name: "Ship login endpoint" }),
+    ).toBeDefined();
+    expect(screen.getByRole("treeitem", { name: "Legacy auth" })).toBeDefined();
   });
 });

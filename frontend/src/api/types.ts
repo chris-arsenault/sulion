@@ -56,13 +56,31 @@ export interface SessionActivity {
   updated_at: string | null;
 }
 
+export type NodeKind = "capability" | "task";
+
 export type NodeState =
   | "draft"
+  | "active"
   | "ready"
   | "in_progress"
   | "blocked"
   | "done"
   | "canceled";
+
+export const CAPABILITY_STATES: readonly NodeState[] = [
+  "draft",
+  "active",
+  "canceled",
+] as const;
+
+export const TASK_STATES: readonly NodeState[] = [
+  "draft",
+  "ready",
+  "in_progress",
+  "blocked",
+  "done",
+  "canceled",
+] as const;
 
 export type EntryKind =
   | "requirement"
@@ -83,6 +101,7 @@ export interface AppCurrentPlanView {
   root_id: string;
   root_title: string;
   title: string;
+  kind: NodeKind;
   state: NodeState;
   revision: number;
   claimed: boolean;
@@ -465,6 +484,7 @@ export interface PlanNodeSummary {
   parent_id: string | null;
   position: number;
   title: string;
+  kind: NodeKind;
   state: NodeState;
   size: string | null;
   assigned_role: string | null;
@@ -488,6 +508,7 @@ export interface PlanTreeNode {
   id: string;
   repo_name: string;
   title: string;
+  kind: NodeKind;
   state: NodeState;
   size: string | null;
   assigned_role: string | null;
@@ -524,15 +545,18 @@ export interface PlanEntryView {
 export interface PlanAncestor {
   id: string;
   title: string;
+  kind: NodeKind;
   state: NodeState;
   depth: number;
   revision: number;
+  body?: string;
   entries: PlanEntryView[];
 }
 
 export interface PlanDependencyView {
   node_id: string;
   title: string;
+  kind?: NodeKind;
   state: NodeState;
 }
 
@@ -595,6 +619,7 @@ export interface PlanNodeView {
   depth: number;
   position: number;
   title: string;
+  kind: NodeKind;
   body: string;
   acceptance: string;
   size: string | null;
@@ -689,6 +714,7 @@ export interface IntegrateResult {
 export interface CreatePlanNodeInput {
   parent_id?: string | null;
   title: string;
+  kind?: NodeKind;
   body?: string;
   acceptance?: string;
   size?: string | null;
@@ -700,6 +726,7 @@ export interface CreatePlanNodeInput {
 
 export interface EditPlanNodeInput {
   title?: string;
+  kind?: NodeKind;
   body?: string;
   acceptance?: string;
   size?: string;

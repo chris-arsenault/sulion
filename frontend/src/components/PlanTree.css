@@ -68,12 +68,48 @@
   cursor: pointer;
 }
 
+.plan-tree__leaf--capability {
+  color: var(--cat-inspect);
+}
+
 .plan-tree__body {
   display: flex;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
   flex: 1;
+}
+
+.plan-tree__title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.plan-tree__kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: var(--r-1);
+  font-family: var(--font-mono);
+  font-size: var(--t-meta);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.plan-tree__kind--capability {
+  color: var(--cat-inspect);
+  background: color-mix(in oklab, var(--cat-inspect) 14%, var(--canvas-1));
+  border: 1px solid color-mix(in oklab, var(--cat-inspect) 35%, transparent);
+}
+
+.plan-tree__node--capability > .plan-tree__row .plan-tree__body strong {
+  color: var(--text-hi);
+  font-weight: var(--w-600);
 }
 
 .plan-tree__body strong {
@@ -117,6 +153,12 @@
 .plan-tree__status--draft {
   color: var(--mute-fg);
   background: var(--mute-bg);
+}
+
+.plan-tree__status--active {
+  color: var(--ok-fg);
+  background: var(--ok-bg);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ok-mark) 45%, transparent);
 }
 
 .plan-tree__status--ready {

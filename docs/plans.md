@@ -2,10 +2,10 @@
 
 Sulion plans are durable, repo-scoped relational trees for product direction,
 design, slicing, and autonomous worker delivery. Every planning artifact — a
-long-lived product vision, an epic, a feature spec, a sub-plan, or an
-executable leaf slice — is a node in `plan_nodes`. An agent or human can
-inspect, refine, reparent, or dispatch work across terminal sessions, Plan MCP,
-and the browser without sidecar files or compatibility shims.
+long-lived product subsystem (`capability`) or a concrete, finite work delta
+(`task`) — is a node in `plan_nodes`. An agent or human can inspect, refine,
+reparent, or dispatch work across terminal sessions, Plan MCP, and the browser
+without sidecar files or compatibility shims.
 
 ## Data model
 
@@ -15,17 +15,32 @@ visibility (`visible_plan_nodes(scope)`):
 - **`plan_nodes`:** multiple named root nodes (`parent_id IS NULL`) per
   repository, arbitrary nesting depth, and mutable `parent_id` (enabling
   reparenting and reordering with cycle checks). Each node carries:
+  - `kind`: `capability | task` (default `task`)
   - `title`, uncapped Markdown `body`, and uncapped Markdown `acceptance`
   - single optimistic-concurrency `revision` counter
-  - canonical `state`: `draft | ready | in_progress | blocked | done | canceled`
+  - canonical `state` (validated by `kind`):
+    - **`capability`** (`draft | active | canceled`): durable product
+      subsystems or features (nouns, e.g., `Symbiotic Requiem`, `UI`,
+      `Rendering Engine`) that hold living product vision/specs (`body`) and
+      guidance entries. Capabilities can contain child `capability` and child
+      `task` nodes, never close to `done`, are never dispatchable, and always
+      remain visible in `sulion plan tree` as the living product skeleton.
+    - **`task`** (`draft | ready | in_progress | blocked | done | canceled`):
+      concrete, finite work deltas (verbs, e.g., `Extract Perilune engine`,
+      `Spike: benchmark 60fps NN learning`) attached under the `capability`
+      they build or extend. Tasks cannot contain child `capability` nodes.
+      Completed (`done`) tasks under a `capability` fold out of default
+      `sulion plan tree` (viewable via `sulion plan show <capability>` or
+      `sulion plan tree --all`), keeping the active product tree clean over
+      months of evolution.
   - optional t-shirt `size` (`s | m | l`, weighted 1 / 2 / 3 in flow metrics;
     unsized leaves count as weight 1), `blocked_reason`, `assigned_role`, and
     `superseded_by`
-  - **Container vs. leaf semantics:** a node with active children is a container
-    whose progress (`total_leaves`, `done_leaves`, `blocked_leaves`,
-    `ready_leaves`) rolls up recursively from its subtree. Adding children to a
-    leaf turns it into a container automatically; only leaf nodes are eligible
-    for worker dispatch.
+  - **Container vs. leaf semantics:** progress (`total_leaves`, `done_leaves`,
+    `blocked_leaves`, `ready_leaves`) rolls up recursively from leaf `task`
+    descendants onto parent tasks and capabilities. Adding child tasks to a
+    leaf task turns it into a container automatically; only leaf `task` nodes
+    are eligible for worker dispatch.
 - **`plan_dependencies`:** cross-tree directed acyclic graph within a
   repository (`node_id` depends on `depends_on_id`), with cycle rejection.
 - **`plan_entries`:** five canonical typed entries attached to any node, with
@@ -91,8 +106,8 @@ from `sulion plan questions`.
 
 ```sh
 # Read & orient
-sulion plan tree
-sulion plan tree --all
+sulion plan tree             # living capability skeleton + active tasks (folds done tasks)
+sulion plan tree --all       # includes completed (done) task history and canceled nodes
 sulion plan show #1
 sulion plan current
 sulion plan ready
@@ -100,8 +115,10 @@ sulion plan questions
 sulion plan history
 
 # Author nodes, hierarchy, and cross-tree dependencies
-sulion plan add "Unified search" --state draft --body "Product vision..." --attach
-sulion plan add "Query parser" --under #1 --state ready --size m --role backend \
+sulion plan add "Unified search" --kind capability --state draft \
+  --body "Product vision..." --attach
+sulion plan edit #1 --state active
+sulion plan add "Query parser" --kind task --under #1 --state ready --size m --role backend \
   --body "Support prefix and quoted terms" \
   --acceptance "Parser unit tests and search integration suite pass"
 sulion plan edit abcdef --state in_progress --note "Starting implementation"
@@ -138,10 +155,16 @@ sulion plan patch --schema
 sulion plan patch - < patch.json
 ```
 
-`sulion plan edit` accepts `--title`, `--body`, `--acceptance`, `--state`,
-`--blocked-reason`, `--size`, `--role`, `--superseded-by`, `--revision`, and
-`--note`. Pass an empty string (`""`) to clear `--size`, `--blocked-reason`, or
-`--role`. Pass `--revision <n>` for optimistic concurrency.
+`sulion plan add` accepts `--kind capability|task` (default `task`), `--under`,
+`--state` (`draft|active|ready`, validated by kind), `--body`, `--acceptance`,
+`--size`, `--role`, and `--attach`.
+
+`sulion plan edit` accepts `--title`, `--kind` (`capability|task`), `--body`,
+`--acceptance`, `--state` (`draft|active|ready|in_progress|blocked|done|canceled`,
+validated by kind), `--blocked-reason`, `--size`, `--role`, `--superseded-by`,
+`--revision`, and `--note`. Pass an empty string (`""`) to clear `--size`,
+`--blocked-reason`, or `--role`. Pass `--revision <n>` for optimistic
+concurrency.
 
 `sulion plan patch -` reads a JSON `PlanPatchInput` from stdin and executes all
 operations in a single Postgres transaction (supporting `temp_id` and
@@ -156,10 +179,11 @@ refused by the service). Run `sulion plan help` or
 
 ## Worktree-isolated worker dispatch
 
-A leaf node is **dispatchable** (`dispatchable = true`, listed by
-`sulion plan ready`) when all of the following hold:
+A node is **dispatchable** (`dispatchable = true`, listed by `sulion plan ready`)
+when all of the following hold:
 
-1. It is a leaf node (no active children).
+1. It is a leaf `task` node (`kind = task` with no active children; `capability`
+   nodes are never dispatchable).
 2. Its `state` is `ready` and no ancestor is `canceled`.
 3. It has no active claimed worker attachment (`claimed = TRUE`).
 4. Every node it depends on in `plan_dependencies` has `state = done`.
@@ -202,9 +226,11 @@ worktree branch without merging into `main`.
 
 `sulion plan integrate <node>` requires that no worker PTY is still live in the
 node's worktree. On success, it merges the worktree branch into its target
-branch, deletes the plan-managed worktree and branch, sets the node's state to
-`done`, and appends a `plan_integrated` event. If Git reports a merge conflict,
-the merge is aborted cleanly and the worktree stays intact so the branch can be
+branch, deletes the plan-managed worktree and branch, sets the `task` node's
+state to `done` (folding it out of default `sulion plan tree` while preserving
+history under `sulion plan show <capability>` and `sulion plan tree --all`),
+and appends a `plan_integrated` event. If Git reports a merge conflict, the
+merge is aborted cleanly and the worktree stays intact so the branch can be
 rebased or resolved and re-integrated.
 
 ## Plan commands in the timeline
@@ -260,12 +286,14 @@ session ID.
 ## Browser surfaces
 
 Each repo has a **Plans** subsection in the sidebar showing its collapsible
-`plan_nodes` tree with leaf rollup progress and active worker indicators.
-Selecting a node opens its detail workspace: hierarchy breadcrumb, inherited
-guidance, typed entries, basis staleness badges, cross-tree dependencies,
-evidence, attached Arconis diagrams, child nodes, live worker/worktree panel,
-and audit history. Closing or showing closed roots toggles completed and
-canceled subtrees while keeping ancestors visible for context.
+`plan_nodes` tree — the living `capability` skeleton with active `task` nodes,
+leaf rollup progress, and active worker indicators. Selecting a node opens its
+detail workspace: hierarchy breadcrumb, inherited guidance, typed entries, basis
+staleness badges, cross-tree dependencies, evidence, attached Arconis diagrams,
+child nodes (including delivered `done` task history under a capability), live
+worker/worktree panel, and audit history. Completed (`done`) tasks fold out of
+the default tree while capabilities remain visible; showing closed items
+reveals delivered task history and canceled subtrees.
 
 The **Metrics** tab (`/api/metrics`) aggregates portfolio telemetry:
 non-overlapping input, cached-input, and output token rollups from
@@ -317,14 +345,16 @@ one transaction via `temp_id` and `parent_ref`), call `patch_plan`:
   "operations": [
     {
       "op": "create_node",
-      "temp_id": "epic",
+      "temp_id": "search_cap",
+      "kind": "capability",
       "title": "Unified search",
       "state": "draft",
       "body": "Full-text search across notes and plans."
     },
     {
       "op": "create_node",
-      "parent_ref": "epic",
+      "parent_ref": "search_cap",
+      "kind": "task",
       "title": "Trigram search API and results list",
       "state": "ready",
       "size": "m",

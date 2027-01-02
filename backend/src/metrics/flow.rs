@@ -80,6 +80,7 @@ struct FlowNode {
     repo_name: String,
     root_id: Uuid,
     depth: i32,
+    kind: String,
     title: String,
     state: String,
     size: Option<String>,
@@ -113,13 +114,13 @@ pub(super) async fn flow_metrics(pool: &Pool) -> anyhow::Result<FlowMetrics> {
     let nodes: Vec<FlowNode> = sqlx::query_as(
         "WITH RECURSIVE full_tree AS ( \
              SELECT n.id, n.repo_name, n.parent_id, n.id AS root_id, 0 AS depth, \
-                    n.title, n.state, n.size, n.created_at, n.started_at, \
+                    n.kind, n.title, n.state, n.size, n.created_at, n.started_at, \
                     n.completed_at, n.updated_at, ARRAY[n.id] AS path \
                FROM visible_plan_nodes('personal') n \
               WHERE n.parent_id IS NULL \
              UNION ALL \
              SELECT c.id, c.repo_name, c.parent_id, t.root_id, t.depth + 1, \
-                    c.title, c.state, c.size, c.created_at, c.started_at, \
+                    c.kind, c.title, c.state, c.size, c.created_at, c.started_at, \
                     c.completed_at, c.updated_at, t.path || c.id \
                FROM visible_plan_nodes('personal') c \
                JOIN full_tree t ON c.parent_id = t.id \
@@ -135,7 +136,7 @@ pub(super) async fn flow_metrics(pool: &Pool) -> anyhow::Result<FlowMetrics> {
               ORDER BY touched DESC \
               LIMIT 100 \
          ) \
-         SELECT t.id, t.repo_name, t.root_id, t.depth, t.title, t.state, t.size, \
+         SELECT t.id, t.repo_name, t.root_id, t.depth, t.kind, t.title, t.state, t.size, \
                 t.created_at, t.started_at, t.completed_at, \
                 NOT EXISTS ( \
                     SELECT 1 FROM plan_nodes c \
@@ -159,7 +160,10 @@ pub(super) async fn flow_metrics(pool: &Pool) -> anyhow::Result<FlowMetrics> {
         });
     }
 
-    let leaves: Vec<&FlowNode> = nodes.iter().filter(|node| node.is_leaf).collect();
+    let leaves: Vec<&FlowNode> = nodes
+        .iter()
+        .filter(|node| node.is_leaf && node.kind == "task")
+        .collect();
     let leaf_ids: Vec<Uuid> = leaves.iter().map(|node| node.id).collect();
     let events: Vec<FlowEvent> = if leaf_ids.is_empty() {
         Vec::new()
